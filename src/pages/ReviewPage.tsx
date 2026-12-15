@@ -1,0 +1,542 @@
+import HanziWriter from 'hanzi-writer';
+import {
+  CheckCircle2,
+  Eye,
+  Keyboard,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ToneColoredWord } from '../components/ToneText.tsx';
+import { LEXEME_MAP, UNIT1_LESSONS } from '../data/curriculum.ts';
+import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
+import { db, logStudyActivity, type AppSettings } from '../lib/db.ts';
+import {
+  formatIntervalShort,
+  gradeRecord,
+  Grades,
+  previewSchedules,
+  Rating,
+  type DailyQueueResult,
+  type Grade,
+  type StudyRecord,
+} from '../lib/fsrs.ts';
+import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
+import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
+
+interface ReviewPageProps {
+  queueInfo: DailyQueueResult;
+  records: StudyRecord[];
+  settings: AppSettings;
+  onRefreshData: () => void;
+  onEnrollLesson: (lessonId: string) => void;
+  onUpdateSettings: (partial: Partial<AppSettings>) => void;
+}
+
+const RATING_BUTTONS: Array<{
+  grade: Grade;
+  keyHint: string;
+  label: string;
+  cls: string;
+}> = [
+  { grade: Rating.Again, keyHint: '1', label: 'Again', cls: 'border-[var(--seal)] text-[var(--seal)] bg-[var(--seal-soft)]' },
+  { grade: Rating.Hard, keyHint: '2', label: 'Hard', cls: 'border-[var(--amber)] text-[var(--amber)] bg-[var(--amber-soft)]' },
+  { grade: Rating.Good, keyHint: '3', label: 'Good', cls: 'border-[var(--jade)] text-[var(--jade)] bg-[var(--jade-soft)]' },
+  { grade: Rating.Easy, keyHint: '4', label: 'Easy', cls: 'border-[var(--tone-4)] text-[var(--tone-4)] bg-[var(--surface-muted)]' },
+];
+
+export function ReviewPage({
+  queueInfo,
+  records,
+  settings,
+  onRefreshData,
+  onEnrollLesson,
+  onUpdateSettings,
+}: ReviewPageProps) {
+  const [revealed, setRevealed] = useState(false);
+  const [selectedToneChoice, setSelectedToneChoice] = useState<string | null>(null);
+  const [produceInput, setProduceInput] = useState('');
+  const [produceMode, setProduceMode] = useState<'pinyin' | 'stroke'>('pinyin');
+  const [produceCheck, setProduceCheck] = useState<{ ok: boolean; msg: string } | null>(null);
+  const cardStartRef = useRef<number>(Date.now());
+  const strokeTargetRef = useRef<HTMLDivElement>(null);
+  const strokeWriterRef = useRef<HanziWriter | null>(null);
+  const [strokeSummary, setStrokeSummary] = useState<string | null>(null);
+
+  const currentRecord = queueInfo.queue[0];
+  const lexeme = currentRecord ? LEXEME_MAP.get(currentRecord.lexemeId) : undefined;
+  const now = useMemo(() => new Date(), [currentRecord?.lexemeId, revealed]);
+
+  const schedulePreview = useMemo(() => {
+    if (!currentRecord) return null;
+    return previewSchedules(currentRecord, now, settings.desiredRetention);
+  }, [currentRecord, now, settings.desiredRetention]);
+
+  const isSingleChar = Boolean(lexeme && lexeme.word.length === 1);
+
+  const toneChoices = useMemo(() => {
+    if (!lexeme) return [];
+    const expected = lexeme.tones.join('-');
+    const set = new Set<string>([expected]);
+    const pool =
+      lexeme.tones.length === 1
+        ? ['1', '2', '3', '4']
+        : ['1-4', '2-1', '2-4', '3-1', '3-2', '3-4', '4-1', '4-2', '4-4', '4-5'];
+    for (const candidate of pool) {
+      if (set.size >= 4) break;
+      set.add(candidate);
+    }
+    return Array.from(set).sort();
+  }, [lexeme]);
+
+  // Reset card transient state whenever active card changes
+  useEffect(() => {
+    setRevealed(false);
+    setSelectedToneChoice(null);
+    setProduceInput('');
+    setProduceCheck(null);
+    setStrokeSummary(null);
+    setProduceMode('pinyin');
+    cardStartRef.current = Date.now();
+    stopAllAudio();
+
+    if (currentRecord && lexeme && currentRecord.skillStage === 'listen-tone') {
+      playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+    }
+  }, [currentRecord?.lexemeId]);
+
+  // Mount HanziWriter only when user is in produce+stroke mode
+  useEffect(() => {
+    if (
+      !currentRecord ||
+      !lexeme ||
+      currentRecord.skillStage !== 'produce' ||
+      produceMode !== 'stroke' ||
+      !isSingleChar ||
+      !strokeTargetRef.current
+    ) {
+      return;
+    }
+
+    const el = strokeTargetRef.current;
+    el.innerHTML = '';
+    const isDark = settings.theme === 'dark';
+    const writer = HanziWriter.create(el, lexeme.word, {
+      width: 176,
+      height: 176,
+      padding: 12,
+      showOutline: false,
+      showCharacter: false,
+      strokeColor: isDark ? '#F2EFE9' : '#1C1917',
+      outlineColor: isDark ? '#3F3A34' : '#D6CFC4',
+      drawingColor: isDark ? '#60A5FA' : '#1D4ED8',
+      drawingWidth: 16,
+      charDataLoader: offlineCharDataLoader,
+    });
+    strokeWriterRef.current = writer;
+
+    writer.quiz({
+      leniency: 1.2,
+      showHintAfterMisses: 2,
+      onComplete: (sum) => {
+        setStrokeSummary(`Completed “${sum.character}” with ${sum.totalMistakes} mistake(s).`);
+        setRevealed(true);
+      },
+    });
+
+    return () => {
+      writer.cancelQuiz();
+      el.innerHTML = '';
+      strokeWriterRef.current = null;
+    };
+  }, [currentRecord?.lexemeId, produceMode, isSingleChar, settings.theme]);
+
+  const handleGrade = useCallback(
+    async (grade: Grade) => {
+      if (!currentRecord || !lexeme) return;
+      const elapsedSec = Math.max(2, Math.round((Date.now() - cardStartRef.current) / 1000));
+      const { updated } = gradeRecord(currentRecord, grade, new Date(), settings.desiredRetention);
+      await db.studyRecords.put(updated);
+      await logStudyActivity(
+        currentRecord.lexemeId,
+        currentRecord.skillStage === 'listen-tone' ? 'fluency' : 'language',
+        elapsedSec,
+        grade
+      );
+      onRefreshData();
+    },
+    [currentRecord, lexeme, settings.desiredRetention, onRefreshData]
+  );
+
+  // Keyboard shortcuts: Space (flip), 1-4 (grade), R (audio), P (toggle pinyin)
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (currentRecord && !revealed) {
+          setRevealed(true);
+          if (lexeme) playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+        }
+      } else if (e.key.toLowerCase() === 'r') {
+        if (lexeme) playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+      } else if (e.key.toLowerCase() === 'p') {
+        onUpdateSettings({
+          pinyinMode: settings.pinyinMode === 'off' ? 'adaptive' : 'off',
+        });
+      } else if (revealed && currentRecord) {
+        if (e.key === '1') handleGrade(Rating.Again);
+        else if (e.key === '2') handleGrade(Rating.Hard);
+        else if (e.key === '3') handleGrade(Rating.Good);
+        else if (e.key === '4') handleGrade(Rating.Easy);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [currentRecord, lexeme, revealed, settings.pinyinMode, settings.voiceGender, handleGrade, onUpdateSettings]);
+
+  const handleVerifyProducePinyin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lexeme) return;
+    const expectedTone = lexeme.tones.length === 1 ? lexeme.tones[0] : undefined;
+    const res = matchToneNumberedPinyin(produceInput, lexeme.pinyin, expectedTone);
+    setProduceCheck({
+      ok: res.matches,
+      msg: res.matches
+        ? `Exact match: ${res.markedInput}`
+        : `Entered “${res.markedInput || produceInput}” — expected ${lexeme.pinyin}`,
+    });
+    setRevealed(true);
+    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+  };
+
+  if (!currentRecord || !lexeme) {
+    const enrolledIds = new Set(records.map((r) => r.lexemeId));
+    const unenrolledLessons = UNIT1_LESSONS.filter((l) =>
+      [...l.hanzi.map((h) => `c-${h.char}`), ...l.vocab.map((v) => v.id)].some(
+        (id) => !enrolledIds.has(id)
+      )
+    );
+
+    return (
+      <div className="max-w-xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-[var(--jade-soft)] text-[var(--jade)] flex items-center justify-center mx-auto">
+          <CheckCircle2 className="w-6 h-6" />
+        </div>
+        <h2 className="text-xl font-bold">All Caught Up for Today</h2>
+        <p className="text-sm text-[var(--ink-muted)]">
+          You completed {queueInfo.reviewedTodayCount} review(s) today. FSRS spaced your intervals to
+          prevent burnout. Next step: read a lesson in 课文 or write sentences in 造句.
+        </p>
+
+        {unenrolledLessons.length > 0 && (
+          <div className="pt-3 border-t border-[var(--border)] space-y-2">
+            <div className="text-xs font-semibold text-[var(--ink-muted)]">
+              Ready for more? Enroll another Unit 1 lesson into FSRS:
+            </div>
+            <div className="flex flex-wrap justify-center gap-2">
+              {unenrolledLessons.map((l) => (
+                <button
+                  key={l.id}
+                  type="button"
+                  onClick={() => onEnrollLesson(l.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Enroll L{l.number} · {l.title}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const clozeSentence = (() => {
+    if (!lexeme.exampleSentence) return null;
+    if (lexeme.exampleSentence.includes(lexeme.word)) {
+      return lexeme.exampleSentence.replace(lexeme.word, '____');
+    }
+    return `____ (${lexeme.exampleSentence})`;
+  })();
+
+  return (
+    <div className="max-w-2xl mx-auto space-y-4">
+      {/* Calm Session Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+        <div className="flex items-center gap-2">
+          <span className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] font-mono font-semibold text-[var(--ink)]">
+            {queueInfo.queue.length} remaining
+          </span>
+          <span>Stage: <strong className="text-[var(--seal)] uppercase">{currentRecord.skillStage}</strong></span>
+        </div>
+        <div className="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+          <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·<span>[P] Pinyin</span>
+        </div>
+      </div>
+
+      {/* Review Card */}
+      <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 shadow-xs space-y-6">
+        {/* PROMPT SECTION BY SKILL STAGE */}
+        {currentRecord.skillStage === 'recognize' && (
+          <div className="text-center space-y-3">
+            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              Recognition — Recall Pronunciation &amp; Meaning
+            </div>
+            <div className="font-kaiti text-6xl sm:text-7xl font-bold tracking-wide">
+              {lexeme.word}
+            </div>
+            {lexeme.exampleSentence && lexeme.exampleSentence !== lexeme.word && (
+              <div className="text-sm text-[var(--ink-muted)] pt-1">{lexeme.exampleSentence}</div>
+            )}
+          </div>
+        )}
+
+        {currentRecord.skillStage === 'listen-tone' && (
+          <div className="text-center space-y-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              Tone-Pair Discrimination — Listen &amp; Identify Tones
+            </div>
+            <button
+              type="button"
+              onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
+              className="mx-auto inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-[var(--seal)] text-white text-sm font-semibold shadow-xs"
+            >
+              <Volume2 className="w-5 h-5" />
+              Play Audio ({lexeme.tones.length} syllable{lexeme.tones.length > 1 ? 's' : ''})
+            </button>
+            <div className="text-xs text-[var(--ink-muted)]">Meaning hint: {lexeme.gloss}</div>
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              {toneChoices.map((tc) => {
+                const expected = lexeme.tones.join('-');
+                const chosen = selectedToneChoice === tc;
+                const correct = tc === expected;
+                return (
+                  <button
+                    key={tc}
+                    type="button"
+                    onClick={() => {
+                      setSelectedToneChoice(tc);
+                      setRevealed(true);
+                    }}
+                    className={`px-4 py-2 rounded-xl border font-mono text-sm font-semibold ${
+                      selectedToneChoice
+                        ? correct
+                          ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                          : chosen
+                            ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                            : 'border-[var(--border)] opacity-50'
+                        : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--seal)]'
+                    }`}
+                  >
+                    Tone {tc}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {currentRecord.skillStage === 'cloze' && (
+          <div className="text-center space-y-3">
+            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              Contextual Cloze — Recall Missing Word
+            </div>
+            <div className="text-xl sm:text-2xl font-medium leading-relaxed py-2">
+              {clozeSentence ?? lexeme.gloss}
+            </div>
+            <div className="text-sm text-[var(--ink-muted)]">
+              {lexeme.exampleEnglish || lexeme.gloss}
+            </div>
+          </div>
+        )}
+
+        {currentRecord.skillStage === 'produce' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Active Production — {lexeme.gloss}
+              </div>
+              {isSingleChar && (
+                <div className="inline-flex rounded-lg border border-[var(--border)] overflow-hidden text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setProduceMode('pinyin')}
+                    className={`px-2.5 py-1 inline-flex items-center gap-1 ${
+                      produceMode === 'pinyin' ? 'bg-[var(--ink)] text-[var(--bg)]' : ''
+                    }`}
+                  >
+                    <Keyboard className="w-3 h-3" /> Pinyin
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProduceMode('stroke')}
+                    className={`px-2.5 py-1 inline-flex items-center gap-1 ${
+                      produceMode === 'stroke' ? 'bg-[var(--ink)] text-[var(--bg)]' : ''
+                    }`}
+                  >
+                    <Pencil className="w-3 h-3" /> Stroke Recall
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="text-center">
+              <div className="text-xl font-bold">{lexeme.gloss}</div>
+              <button
+                type="button"
+                onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
+                className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                Audio Prompt
+              </button>
+            </div>
+
+            {produceMode === 'pinyin' ? (
+              <form onSubmit={handleVerifyProducePinyin} className="space-y-2 max-w-md mx-auto">
+                <div className="flex justify-between text-xs text-[var(--ink-muted)]">
+                  <span>Type Pinyin + tone digits (1–4)</span>
+                  <span className="font-mono">{numberedToMarkedPinyin(produceInput) || '—'}</span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={produceInput}
+                    onChange={(e) => setProduceInput(e.target.value)}
+                    placeholder="e.g. chao1shi4"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    className="flex-1 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+                  >
+                    Check
+                  </button>
+                </div>
+                {produceCheck && (
+                  <p className={`text-xs font-medium ${produceCheck.ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                    {produceCheck.msg}
+                  </p>
+                )}
+              </form>
+            ) : (
+              <div className="flex flex-col items-center space-y-2">
+                <div
+                  ref={strokeTargetRef}
+                  className="hanzi-canvas w-[176px] h-[176px] rounded-2xl border border-[var(--border)] bg-[var(--bg)]"
+                />
+                {strokeSummary && (
+                  <p className="text-xs text-[var(--jade)] font-medium">{strokeSummary}</p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* REVEAL ANSWER SECTION */}
+        {!revealed ? (
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                setRevealed(true);
+                playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+              }}
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-sm font-semibold shadow-xs"
+            >
+              <Eye className="w-4 h-4" />
+              Show Answer
+            </button>
+          </div>
+        ) : (
+          <div className="pt-4 border-t border-[var(--border)] space-y-5">
+            <div className="text-center space-y-2">
+              <div className="flex items-center justify-center gap-3">
+                <span className="font-kaiti text-4xl font-bold">
+                  <ToneColoredWord
+                    text={lexeme.word}
+                    tones={lexeme.tones}
+                    enabled={settings.toneColors}
+                  />
+                </span>
+                <span className="text-lg font-mono font-semibold text-[var(--seal)]">
+                  {lexeme.pinyin}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
+                  className="p-2 rounded-xl bg-[var(--surface-muted)]"
+                  aria-label="Replay audio"
+                >
+                  <Volume2 className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="text-base font-medium">{lexeme.gloss}</div>
+              {lexeme.hanziItem && (
+                <div className="text-xs text-[var(--ink-muted)] max-w-md mx-auto">
+                  {lexeme.hanziItem.etymologyNote}
+                </div>
+              )}
+              {lexeme.exampleSentence && (
+                <div className="text-xs text-[var(--ink-muted)] bg-[var(--bg)] rounded-xl p-3 border border-[var(--border)] max-w-md mx-auto">
+                  <div className="font-medium text-[var(--ink)]">{lexeme.exampleSentence}</div>
+                  {lexeme.examplePinyin && <div className="font-mono mt-0.5">{lexeme.examplePinyin}</div>}
+                  {lexeme.exampleEnglish && <div className="mt-0.5">{lexeme.exampleEnglish}</div>}
+                </div>
+              )}
+            </div>
+
+            {/* 4 FSRS Rating Buttons with Exact Computed Intervals */}
+            {schedulePreview && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {RATING_BUTTONS.map((btn) => {
+                  const previewItem = schedulePreview[btn.grade as (typeof Grades)[number]];
+                  const interval = previewItem
+                    ? formatIntervalShort(previewItem.card.due, now)
+                    : '—';
+                  return (
+                    <button
+                      key={btn.grade}
+                      type="button"
+                      onClick={() => handleGrade(btn.grade)}
+                      className={`px-3 py-2.5 rounded-xl border text-center transition-colors ${btn.cls}`}
+                    >
+                      <div className="text-xs font-bold">
+                        <span className="font-mono opacity-75 mr-1">[{btn.keyHint}]</span>
+                        {btn.label}
+                      </div>
+                      <div className="text-[11px] font-mono mt-0.5 opacity-90">{interval}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom stats strip */}
+      <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] px-1">
+        <span className="inline-flex items-center gap-1">
+          <RotateCcw className="w-3.5 h-3.5" />
+          Stability: {currentRecord.fsrsCard.stability.toFixed(2)}d · Lapses: {currentRecord.lapses}
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Sparkles className="w-3.5 h-3.5" />
+          Sibling burying &amp; daily cap active
+        </span>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,17 @@
+{
+  "name": "中文·第五册 Studio",
+  "short_name": "中文5 Studio",
+  "description": "Local-first Mandarin learning studio aligned to Zhongwen Book 5 with FSRS, smart reader, Hanzi decomposition, and L2 Zaoju coach.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F4",
+  "theme_color": "#C83E2B",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

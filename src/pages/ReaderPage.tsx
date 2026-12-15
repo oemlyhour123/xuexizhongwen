@@ -1,0 +1,739 @@
+import {
+  Check,
+  Eye,
+  EyeOff,
+  Languages,
+  Layers,
+  Mic,
+  Pause,
+  Play,
+  Plus,
+  Repeat,
+  Square,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ToneColoredWord } from '../components/ToneText.tsx';
+import {
+  getLessonById,
+  HANZI_BY_CHAR,
+  LEXEME_MAP,
+  resolveLexemeId,
+  UNIT1_LESSONS,
+} from '../data/curriculum.ts';
+import {
+  createShadowingRecorder,
+  playMandarinAudio,
+  stopAllAudio,
+  type ShadowingRecorder,
+  type VoiceGender,
+} from '../lib/audio.ts';
+import {
+  db,
+  logStudyActivity,
+  setPrereqKnowledge,
+  trackWordTap,
+  type AppSettings,
+  type PrereqStatusRecord,
+} from '../lib/db.ts';
+import { createInitialRecord, type StudyRecord } from '../lib/fsrs.ts';
+import { shouldShowPinyin, type PinyinMode } from '../lib/pinyinTools.ts';
+import type { Sentence, TextToken } from '../types/curriculum.ts';
+
+type RegisterTab = 'main' | 'dialogue' | 'reading' | 'adult';
+
+interface ReaderPageProps {
+  initialLessonId?: string;
+  records: StudyRecord[];
+  prereqs: PrereqStatusRecord[];
+  settings: AppSettings;
+  onUpdateSettings: (partial: Partial<AppSettings>) => void;
+  onRefreshData: () => void;
+  onOpenInHanziLab: (char: string, lessonId: string) => void;
+}
+
+const PINYIN_MODES: Array<{ id: PinyinMode; label: string }> = [
+  { id: 'adaptive', label: 'Adaptive' },
+  { id: 'new-only', label: 'Bk5 New' },
+  { id: 'full', label: 'Full' },
+  { id: 'off', label: 'Off' },
+];
+
+export function ReaderPage({
+  initialLessonId = 'lesson-1',
+  records,
+  prereqs,
+  settings,
+  onUpdateSettings,
+  onRefreshData,
+  onOpenInHanziLab,
+}: ReaderPageProps) {
+  const [lessonId, setLessonId] = useState(initialLessonId);
+  const [register, setRegister] = useState<RegisterTab>('main');
+  const [showAllTranslations, setShowAllTranslations] = useState(false);
+  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
+  const [rate, setRate] = useState(1.0);
+  const [voice, setVoice] = useState<VoiceGender>(settings.voiceGender);
+
+  const [playingSentenceId, setPlayingSentenceId] = useState<string | null>(null);
+  const [isPlayingAll, setIsPlayingAll] = useState(false);
+  const [loopSentenceId, setLoopSentenceId] = useState<string | null>(null);
+
+  const [selectedToken, setSelectedToken] = useState<{
+    token: TextToken;
+    lexemeId?: string;
+    tapNotice?: string;
+  } | null>(null);
+
+  // Shadowing local recorder state
+  const recorderRef = useRef<ShadowingRecorder | null>(null);
+  const [recordingForId, setRecordingForId] = useState<string | null>(null);
+  const [recordedUrls, setRecordedUrls] = useState<Record<string, string>>({});
+  const [micError, setMicError] = useState<string | null>(null);
+  const loopActiveRef = useRef<string | null>(null);
+  const playAllActiveRef = useRef(false);
+
+  useEffect(() => {
+    setLessonId(initialLessonId);
+  }, [initialLessonId]);
+
+  useEffect(() => {
+    recorderRef.current = createShadowingRecorder();
+    return () => {
+      playAllActiveRef.current = false;
+      loopActiveRef.current = null;
+      stopAllAudio();
+    };
+  }, []);
+
+  const lesson = getLessonById(lessonId);
+
+  const sentences: Sentence[] = useMemo(() => {
+    switch (register) {
+      case 'dialogue':
+        return lesson.dialogue;
+      case 'reading':
+        return lesson.readingText;
+      case 'adult':
+        return lesson.adultDialogue;
+      default:
+        return lesson.mainText;
+    }
+  }, [lesson, register]);
+
+  const visibilityState = useMemo(() => {
+    const prereqKnownChars = new Set<string>();
+    const prereqNeedsReviewChars = new Set<string>();
+    for (const p of prereqs) {
+      if (p.status === 'known') prereqKnownChars.add(p.char);
+      if (p.status === 'needs-review') prereqNeedsReviewChars.add(p.char);
+    }
+    const masteredLexemeIds = new Set<string>();
+    for (const r of records) {
+      if (r.fsrsCard.stability >= 3.0) {
+        masteredLexemeIds.add(r.lexemeId);
+      }
+    }
+    return { prereqKnownChars, prereqNeedsReviewChars, masteredLexemeIds };
+  }, [prereqs, records]);
+
+  const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
+
+  const sentencePlainText = (s: Sentence) => s.tokens.map((tk) => tk.text).join('');
+
+  const handlePlaySentence = async (s: Sentence) => {
+    playAllActiveRef.current = false;
+    setIsPlayingAll(false);
+    loopActiveRef.current = null;
+    setLoopSentenceId(null);
+
+    setPlayingSentenceId(s.id);
+    const text = sentencePlainText(s);
+    await playMandarinAudio({ text, audioKey: s.audioKey, voice, rate });
+    await logStudyActivity(`read-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
+    onRefreshData();
+    setPlayingSentenceId((prev) => (prev === s.id ? null : prev));
+  };
+
+  const handleToggleLoop = async (s: Sentence) => {
+    if (loopSentenceId === s.id) {
+      loopActiveRef.current = null;
+      setLoopSentenceId(null);
+      setPlayingSentenceId(null);
+      stopAllAudio();
+      return;
+    }
+
+    playAllActiveRef.current = false;
+    setIsPlayingAll(false);
+    loopActiveRef.current = s.id;
+    setLoopSentenceId(s.id);
+    const text = sentencePlainText(s);
+
+    while (loopActiveRef.current === s.id) {
+      setPlayingSentenceId(s.id);
+      await playMandarinAudio({ text, audioKey: s.audioKey, voice, rate });
+      await logStudyActivity(`shadow-${s.id}`, 'fluency', Math.max(4, Math.round(text.length * 0.4)));
+      if (loopActiveRef.current !== s.id) break;
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    setPlayingSentenceId(null);
+    onRefreshData();
+  };
+
+  const handlePlayAll = async () => {
+    if (isPlayingAll) {
+      playAllActiveRef.current = false;
+      setIsPlayingAll(false);
+      setPlayingSentenceId(null);
+      stopAllAudio();
+      return;
+    }
+
+    loopActiveRef.current = null;
+    setLoopSentenceId(null);
+    playAllActiveRef.current = true;
+    setIsPlayingAll(true);
+
+    for (const s of sentences) {
+      if (!playAllActiveRef.current) break;
+      setPlayingSentenceId(s.id);
+      const text = sentencePlainText(s);
+      await playMandarinAudio({ text, audioKey: s.audioKey, voice, rate });
+      await logStudyActivity(`listen-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
+      if (!playAllActiveRef.current) break;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+
+    playAllActiveRef.current = false;
+    setIsPlayingAll(false);
+    setPlayingSentenceId(null);
+    onRefreshData();
+  };
+
+  const handleToggleRecord = async (sentenceId: string) => {
+    setMicError(null);
+    const rec = recorderRef.current;
+    if (!rec?.isSupported) {
+      setMicError('Microphone recording is unavailable in this browser context.');
+      return;
+    }
+
+    if (recordingForId === sentenceId) {
+      const url = await rec.stop();
+      setRecordingForId(null);
+      if (url) {
+        setRecordedUrls((prev) => ({ ...prev, [sentenceId]: url }));
+        await logStudyActivity(`rec-${sentenceId}`, 'output', 6);
+        onRefreshData();
+      }
+      return;
+    }
+
+    try {
+      stopAllAudio();
+      setRecordingForId(sentenceId);
+      await rec.start();
+    } catch (err) {
+      setRecordingForId(null);
+      setMicError(err instanceof Error ? err.message : 'Microphone permission denied.');
+    }
+  };
+
+  const handleTapToken = async (tok: TextToken) => {
+    if (tok.source === 'punct') return;
+    const lexemeId = resolveLexemeId(tok.text, tok.lexemeId);
+    let tapNotice: string | undefined;
+
+    if (lexemeId) {
+      const res = await trackWordTap(lexemeId);
+      if (res.tapCount >= 2) {
+        tapNotice = `Tapped ${res.tapCount}× — prioritized for FSRS review`;
+      } else if (res.autoAdded) {
+        tapNotice = 'Added to FSRS review tracker';
+      }
+      onRefreshData();
+    }
+
+    setSelectedToken({ token: tok, lexemeId, tapNotice });
+    await playMandarinAudio({ text: tok.text, voice, rate });
+  };
+
+  const handleMarkKnown = async (tok: TextToken, lexemeId?: string) => {
+    if (lexemeId) {
+      const existing = recordMap.get(lexemeId) ?? createInitialRecord(lexemeId);
+      const boosted = {
+        ...existing,
+        fsrsCard: {
+          ...existing.fsrsCard,
+          stability: Math.max(existing.fsrsCard.stability, 5),
+          reps: Math.max(existing.fsrsCard.reps, 1),
+          due: new Date(Date.now() + 7 * 86400000),
+        },
+      };
+      await db.studyRecords.put(boosted);
+    }
+    for (const ch of Array.from(tok.text)) {
+      if (/\p{Script=Han}/u.test(ch)) {
+        await setPrereqKnowledge(ch, 'known');
+      }
+    }
+    onRefreshData();
+    setSelectedToken(null);
+  };
+
+  const handleTrackForReview = async (tok: TextToken, lexemeId?: string) => {
+    const id = lexemeId ?? `c-${Array.from(tok.text)[0]}`;
+    if (id && !recordMap.has(id)) {
+      await db.studyRecords.put(createInitialRecord(id, new Date(), 'recognize'));
+    }
+    for (const ch of Array.from(tok.text)) {
+      if (/\p{Script=Han}/u.test(ch)) {
+        await setPrereqKnowledge(ch, 'needs-review');
+      }
+    }
+    onRefreshData();
+  };
+
+  const matchedHanzi = useMemo(() => {
+    if (!selectedToken) return undefined;
+    for (const ch of Array.from(selectedToken.token.text)) {
+      const hit = HANZI_BY_CHAR.get(ch);
+      if (hit) return hit;
+    }
+    return undefined;
+  }, [selectedToken]);
+
+  const matchedLexeme = selectedToken?.lexemeId ? LEXEME_MAP.get(selectedToken.lexemeId) : undefined;
+
+  return (
+    <div className="space-y-5">
+      {/* Lesson & Register Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {UNIT1_LESSONS.map((l) => (
+            <button
+              key={l.id}
+              type="button"
+              onClick={() => {
+                stopAllAudio();
+                setLessonId(l.id);
+                setSelectedToken(null);
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                lessonId === l.id
+                  ? 'bg-[var(--seal)] text-white border-[var(--seal)]'
+                  : 'bg-[var(--surface)] text-[var(--ink)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              L{l.number} · {l.title}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 bg-[var(--surface)] p-1 rounded-xl border border-[var(--border)]">
+          {(
+            [
+              { id: 'main', label: '课文 Main' },
+              { id: 'dialogue', label: '对话 Dialogue' },
+              { id: 'reading', label: `阅读 ${lesson.readingTitle}` },
+              { id: 'adult', label: '实战 Adult' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                stopAllAudio();
+                setIsPlayingAll(false);
+                playAllActiveRef.current = false;
+                setRegister(tab.id);
+              }}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                register === tab.id
+                  ? 'bg-[var(--seal-soft)] text-[var(--seal)] font-semibold'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Sticky Reading & HVPT Audio Toolbar */}
+      <div className="sticky top-12 md:top-0 z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur border border-[var(--border)] p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)] mr-1">
+            Pinyin:
+          </span>
+          {PINYIN_MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => onUpdateSettings({ pinyinMode: m.id })}
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium ${
+                settings.pinyinMode === m.id
+                  ? 'bg-[var(--ink)] text-[var(--bg)]'
+                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
+            className={`px-2.5 py-1 rounded-lg text-xs font-medium border ${
+              settings.toneColors
+                ? 'border-[var(--jade)] text-[var(--jade)] bg-[var(--jade-soft)]'
+                : 'border-[var(--border)] text-[var(--ink-muted)]'
+            }`}
+          >
+            Tones
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAllTranslations((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border ${
+              showAllTranslations
+                ? 'border-[var(--seal)] text-[var(--seal)] bg-[var(--seal-soft)]'
+                : 'border-[var(--border)] text-[var(--ink-muted)]'
+            }`}
+          >
+            <Languages className="w-3.5 h-3.5" />
+            English
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-[var(--border)] overflow-hidden text-xs">
+            <button
+              type="button"
+              onClick={() => setVoice('female')}
+              className={`px-2.5 py-1 font-medium ${
+                voice === 'female' ? 'bg-[var(--seal-soft)] text-[var(--seal)]' : 'text-[var(--ink-muted)]'
+              }`}
+              title="HVPT Voice A (Female)"
+            >
+              Voice A
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoice('male')}
+              className={`px-2.5 py-1 font-medium border-l border-[var(--border)] ${
+                voice === 'male' ? 'bg-[var(--seal-soft)] text-[var(--seal)]' : 'text-[var(--ink-muted)]'
+              }`}
+              title="HVPT Voice B (Male)"
+            >
+              Voice B
+            </button>
+          </div>
+
+          <select
+            aria-label="Audio speed"
+            value={rate}
+            onChange={(e) => setRate(Number(e.target.value))}
+            className="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs font-mono"
+          >
+            <option value={0.75}>0.75×</option>
+            <option value={0.9}>0.90×</option>
+            <option value={1.0}>1.00×</option>
+            <option value={1.1}>1.10×</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={handlePlayAll}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ${
+              isPlayingAll
+                ? 'bg-[var(--seal)] text-white'
+                : 'bg-[var(--jade)] text-white'
+            }`}
+          >
+            {isPlayingAll ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            {isPlayingAll ? 'Stop' : 'Play All'}
+          </button>
+        </div>
+      </div>
+
+      {micError && (
+        <div className="rounded-xl bg-[var(--seal-soft)] border border-[var(--seal)] px-4 py-2.5 text-xs text-[var(--seal)]">
+          {micError}
+        </div>
+      )}
+
+      {/* Title Banner */}
+      <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] px-5 py-4 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h2 className="text-xl font-bold flex items-baseline gap-2">
+            <span className="font-kaiti text-2xl">
+              {register === 'reading'
+                ? lesson.readingTitle
+                : register === 'adult'
+                  ? lesson.adultDialogueTitle
+                  : lesson.title}
+            </span>
+            <span className="text-sm font-normal text-[var(--ink-muted)]">
+              {register === 'reading' ? lesson.readingTitleEn : lesson.titleEn}
+            </span>
+          </h2>
+          <p className="text-xs text-[var(--ink-muted)] mt-0.5">
+            Tap any word for instant Pinyin, sandhi alerts, components &amp; 1-click FSRS tracking.
+          </p>
+        </div>
+        <span className="text-xs text-[var(--ink-muted)] font-mono">
+          {sentences.length} segments
+        </span>
+      </div>
+
+      {/* Sentences Reader Stream */}
+      <div className="space-y-3">
+        {sentences.map((s) => {
+          const isPlaying = playingSentenceId === s.id;
+          const isLooping = loopSentenceId === s.id;
+          const isRecording = recordingForId === s.id;
+          const showTr = showAllTranslations || revealedIds.has(s.id);
+          const recordedAudio = recordedUrls[s.id];
+
+          return (
+            <article
+              key={s.id}
+              className={`rounded-2xl bg-[var(--surface)] border p-4 sm:p-5 transition-colors ${
+                isPlaying
+                  ? 'border-[var(--seal)] ring-2 ring-[var(--seal-soft)]'
+                  : 'border-[var(--border)]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex-1 min-w-0">
+                  {s.speaker && (
+                    <div className="text-xs font-semibold text-[var(--seal)] mb-1.5">
+                      {s.speaker}：
+                    </div>
+                  )}
+
+                  {/* Selectable prose with Ruby Pinyin */}
+                  <div className="flex flex-wrap items-end gap-x-1 gap-y-2 leading-relaxed text-[22px] sm:text-[24px]">
+                    {s.tokens.map((tok, idx) => {
+                      if (tok.source === 'punct') {
+                        return (
+                          <span key={idx} className="text-[var(--ink-muted)] select-text pb-0.5">
+                            {tok.text}
+                          </span>
+                        );
+                      }
+
+                      const showPy = shouldShowPinyin(settings.pinyinMode, tok, visibilityState);
+                      const isNewWord = tok.source === 'book5-new' || tok.source === 'book5-reading';
+                      const isSelected = selectedToken?.token === tok;
+
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => handleTapToken(tok)}
+                          className={`group inline-flex flex-col items-center px-1 py-0.5 rounded-lg transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--seal-soft)] ring-1 ring-[var(--seal)]'
+                              : 'hover:bg-[var(--surface-muted)]'
+                          }`}
+                        >
+                          <span
+                            className={`text-[11px] sm:text-xs font-mono leading-none mb-1 min-h-[13px] ${
+                              showPy ? 'opacity-100' : 'opacity-0 group-hover:opacity-60'
+                            } ${settings.toneColors ? `tone-${tok.tones[0] ?? 5}` : 'text-[var(--ink-muted)]'}`}
+                          >
+                            {tok.sandhi ? `${tok.pinyin}→${tok.sandhi}` : tok.pinyin}
+                          </span>
+                          <span
+                            className={`leading-tight ${
+                              isNewWord ? 'underline decoration-[var(--seal)]/40 decoration-2 underline-offset-4' : ''
+                            }`}
+                          >
+                            <ToneColoredWord
+                              text={tok.text}
+                              tones={tok.tones}
+                              enabled={settings.toneColors}
+                            />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sentence Controls Row */}
+              <div className="mt-3 pt-2.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handlePlaySentence(s)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--surface-muted)] hover:bg-[var(--border)] text-xs font-medium"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Listen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleLoop(s)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border ${
+                      isLooping
+                        ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                        : 'border-[var(--border)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    <Repeat className="w-3.5 h-3.5" />
+                    {isLooping ? 'Looping' : 'A-B Loop'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleRecord(s.id)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border ${
+                      isRecording
+                        ? 'bg-[var(--seal)] border-[var(--seal)] text-white animate-pulse'
+                        : 'border-[var(--border)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    {isRecording ? <Square className="w-3 h-3" /> : <Mic className="w-3.5 h-3.5" />}
+                    {isRecording ? 'Stop Rec' : 'Shadow'}
+                  </button>
+                  {recordedAudio && (
+                    <button
+                      type="button"
+                      onClick={() => new Audio(recordedAudio).play()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber)] text-xs font-semibold"
+                    >
+                      <Play className="w-3 h-3" />
+                      Play Mine
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRevealedIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(s.id)) next.delete(s.id);
+                      else next.add(s.id);
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                >
+                  {showTr ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showTr ? 'Hide English' : 'Translate'}
+                </button>
+              </div>
+
+              {showTr && (
+                <p className="mt-2.5 text-sm text-[var(--ink-muted)] bg-[var(--bg)] rounded-xl px-3.5 py-2 border border-[var(--border)]">
+                  {s.translation}
+                </p>
+              )}
+            </article>
+          );
+        })}
+      </div>
+
+      {/* Tap-to-Inspect Word Popover */}
+      {selectedToken && (
+        <div className="fixed bottom-16 md:bottom-5 right-4 left-4 md:left-auto md:w-96 z-40 rounded-2xl bg-[var(--surface)] border border-[var(--seal)]/50 shadow-2xl p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-kaiti text-3xl font-bold">
+                  <ToneColoredWord
+                    text={selectedToken.token.text}
+                    tones={selectedToken.token.tones}
+                    enabled={settings.toneColors}
+                  />
+                </span>
+                <span className="text-sm font-mono font-semibold text-[var(--seal)]">
+                  {selectedToken.token.pinyin}
+                </span>
+                {selectedToken.token.sandhi && (
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber)] text-[11px] font-mono">
+                    spoken: {selectedToken.token.sandhi}
+                  </span>
+                )}
+              </div>
+              <div className="text-sm font-medium mt-1">{selectedToken.token.gloss}</div>
+              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                  {selectedToken.token.source}
+                </span>
+                {selectedToken.tapNotice && (
+                  <span className="text-[11px] text-[var(--amber)] font-medium">
+                    {selectedToken.tapNotice}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSelectedToken(null)}
+              className="p-1.5 rounded-lg hover:bg-[var(--surface-muted)]"
+              aria-label="Close word inspector"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {matchedLexeme?.exampleSentence && (
+            <div className="text-xs bg-[var(--bg)] rounded-xl p-2.5 border border-[var(--border)]">
+              <div className="font-medium">{matchedLexeme.exampleSentence}</div>
+              <div className="text-[var(--ink-muted)] mt-0.5">{matchedLexeme.exampleEnglish}</div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => playMandarinAudio({ text: selectedToken.token.text, voice, rate })}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              Speak
+            </button>
+
+            {matchedHanzi && (
+              <button
+                type="button"
+                onClick={() => onOpenInHanziLab(matchedHanzi.char, matchedHanzi.lessonId)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Hanzi Lab ({matchedHanzi.char})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleTrackForReview(selectedToken.token, selectedToken.lexemeId)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Review in FSRS
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleMarkKnown(selectedToken.token, selectedToken.lexemeId)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--jade-soft)] text-[var(--jade)] text-xs font-semibold"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Mark Known
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,235 @@
+import Dexie, { type Table } from 'dexie';
+import { UNIT1_LESSONS } from '../data/curriculum.ts';
+import {
+  createInitialRecord,
+  reviveFsrsCard,
+  type LearningStrand,
+  type ReviewLogEntry,
+  type StudyRecord,
+} from './fsrs.ts';
+import type { PinyinMode } from './pinyinTools.ts';
+import type { LintIssue } from './zaojuLinter.ts';
+
+export type PrereqKnowledgeStatus = 'unknown' | 'known' | 'needs-review';
+
+export interface PrereqStatusRecord {
+  char: string;
+  status: PrereqKnowledgeStatus;
+  updatedAt: string;
+}
+
+export interface ZaojuEntry {
+  id?: number;
+  lessonId: string;
+  targetWord: string;
+  input: string;
+  lintIssues: LintIssue[];
+  aiFeedback?: {
+    corrected: string;
+    explanation: string;
+  };
+  createdAt: string;
+}
+
+export interface AppSettings {
+  theme: 'light' | 'dark' | 'system';
+  pinyinMode: PinyinMode;
+  toneColors: boolean;
+  newPerDay: number;
+  maxReviewsPerDay: number;
+  desiredRetention: number;
+  voiceGender: 'female' | 'male';
+  aiEndpoint?: string;
+  aiApiKey?: string;
+  aiModel?: string;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'light',
+  pinyinMode: 'adaptive',
+  toneColors: true,
+  newPerDay: 12,
+  maxReviewsPerDay: 60,
+  desiredRetention: 0.88,
+  voiceGender: 'female',
+  aiEndpoint: '',
+  aiApiKey: '',
+  aiModel: 'gpt-4o-mini',
+};
+
+interface SettingRow {
+  key: string;
+  value: unknown;
+}
+
+class ZhongwenDatabase extends Dexie {
+  studyRecords!: Table<StudyRecord, string>;
+  prereqStatus!: Table<PrereqStatusRecord, string>;
+  reviewLogs!: Table<ReviewLogEntry, number>;
+  zaojuEntries!: Table<ZaojuEntry, number>;
+  settings!: Table<SettingRow, string>;
+
+  constructor() {
+    super('zhongwen5-studio-db');
+    this.version(1).stores({
+      studyRecords: 'lexemeId, skillStage, lastReviewedAt',
+      prereqStatus: 'char, status, updatedAt',
+      reviewLogs: '++id, lexemeId, strand, timestamp',
+      zaojuEntries: '++id, lessonId, targetWord, createdAt',
+      settings: 'key',
+    });
+  }
+}
+
+export const db = new ZhongwenDatabase();
+
+export async function loadSettings(): Promise<AppSettings> {
+  const row = await db.settings.get('app');
+  if (!row || typeof row.value !== 'object' || row.value === null) {
+    return { ...DEFAULT_SETTINGS };
+  }
+  return { ...DEFAULT_SETTINGS, ...(row.value as Partial<AppSettings>) };
+}
+
+export async function saveSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
+  const current = await loadSettings();
+  const next = { ...current, ...partial };
+  await db.settings.put({ key: 'app', value: next });
+  return next;
+}
+
+export async function ensureSeeded(): Promise<void> {
+  const count = await db.studyRecords.count();
+  if (count === 0) {
+    await enrollLessonIntoFsrs('lesson-1');
+  }
+}
+
+export async function enrollLessonIntoFsrs(lessonId: string): Promise<number> {
+  const lesson = UNIT1_LESSONS.find((l) => l.id === lessonId);
+  if (!lesson) return 0;
+
+  const ids = [
+    ...lesson.hanzi.map((h) => `c-${h.char}`),
+    ...lesson.vocab.map((v) => v.id),
+  ];
+
+  const existing = await db.studyRecords.bulkGet(ids);
+  const now = new Date();
+  const toInsert: StudyRecord[] = [];
+
+  ids.forEach((id, idx) => {
+    if (!existing[idx]) {
+      toInsert.push(createInitialRecord(id, now, 'recognize'));
+    }
+  });
+
+  if (toInsert.length > 0) {
+    await db.studyRecords.bulkPut(toInsert);
+  }
+  return toInsert.length;
+}
+
+export async function logStudyActivity(
+  lexemeId: string,
+  strand: LearningStrand,
+  durationSec: number,
+  rating = 3
+): Promise<void> {
+  await db.reviewLogs.add({
+    lexemeId,
+    strand,
+    rating,
+    durationSec: Math.max(1, Math.round(durationSec)),
+    timestamp: new Date().toISOString(),
+  });
+}
+
+export async function trackWordTap(lexemeId: string): Promise<{ tapCount: number; autoAdded: boolean }> {
+  const existing = await db.studyRecords.get(lexemeId);
+  if (existing) {
+    const nextTap = (existing.tapCount ?? 0) + 1;
+    await db.studyRecords.update(lexemeId, { tapCount: nextTap });
+    return { tapCount: nextTap, autoAdded: false };
+  }
+  // Auto-enroll on tap so adaptive Pinyin & tap-tracking stay unified; start with tapCount=1
+  const created = createInitialRecord(lexemeId, new Date(), 'recognize');
+  created.tapCount = 1;
+  await db.studyRecords.put(created);
+  return { tapCount: 1, autoAdded: true };
+}
+
+export async function setPrereqKnowledge(char: string, status: PrereqKnowledgeStatus): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await db.prereqStatus.put({ char, status, updatedAt: nowIso });
+
+  if (status === 'needs-review') {
+    const candidateId = (await db.studyRecords.get(`c-${char}`)) ? `c-${char}` : `p-${char}`;
+    const existing = await db.studyRecords.get(candidateId);
+    if (!existing) {
+      await db.studyRecords.put(createInitialRecord(candidateId, new Date(), 'recognize'));
+    }
+  }
+}
+
+export interface BackupPayload {
+  schemaVersion: 1;
+  exportedAt: string;
+  studyRecords: StudyRecord[];
+  prereqStatus: PrereqStatusRecord[];
+  reviewLogs: ReviewLogEntry[];
+  zaojuEntries: ZaojuEntry[];
+  settings: AppSettings;
+}
+
+export async function exportBackupJson(): Promise<string> {
+  const [studyRecords, prereqStatus, reviewLogs, zaojuEntries, settings] = await Promise.all([
+    db.studyRecords.toArray(),
+    db.prereqStatus.toArray(),
+    db.reviewLogs.toArray(),
+    db.zaojuEntries.toArray(),
+    loadSettings(),
+  ]);
+
+  const payload: BackupPayload = {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    studyRecords,
+    prereqStatus,
+    reviewLogs,
+    zaojuEntries,
+    settings,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export async function importBackupJson(rawText: string): Promise<{ restoredRecords: number }> {
+  const parsed = JSON.parse(rawText) as Partial<BackupPayload>;
+  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.studyRecords)) {
+    throw new Error('Invalid backup file: expected schemaVersion 1.');
+  }
+
+  const revivedRecords: StudyRecord[] = parsed.studyRecords.map((r) => ({
+    ...r,
+    fsrsCard: reviveFsrsCard(r.fsrsCard),
+  }));
+
+  await db.transaction(
+    'rw',
+    [db.studyRecords, db.prereqStatus, db.reviewLogs, db.zaojuEntries, db.settings],
+    async () => {
+      await db.studyRecords.clear();
+      await db.prereqStatus.clear();
+      await db.reviewLogs.clear();
+      await db.zaojuEntries.clear();
+
+      if (revivedRecords.length > 0) await db.studyRecords.bulkPut(revivedRecords);
+      if (parsed.prereqStatus?.length) await db.prereqStatus.bulkPut(parsed.prereqStatus);
+      if (parsed.reviewLogs?.length) await db.reviewLogs.bulkPut(parsed.reviewLogs);
+      if (parsed.zaojuEntries?.length) await db.zaojuEntries.bulkPut(parsed.zaojuEntries);
+      if (parsed.settings) await saveSettings(parsed.settings);
+    }
+  );
+
+  return { restoredRecords: revivedRecords.length };
+}

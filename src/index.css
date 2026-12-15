@@ -1,0 +1,123 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #FAF8F4;
+  --surface: #FFFFFF;
+  --surface-muted: #F2EEE6;
+  --border: #E7E2D8;
+  --ink: #1C1917;
+  --ink-muted: #6B655D;
+  --seal: #C83E2B;
+  --seal-soft: rgba(200, 62, 43, 0.11);
+  --jade: #1F7A5C;
+  --jade-soft: rgba(31, 122, 92, 0.12);
+  --amber: #B45309;
+  --amber-soft: rgba(180, 83, 9, 0.12);
+
+  /* Mandarin Tone 1–5 semantic palette (WCAG legible on rice paper) */
+  --tone-1: #C83E2B;
+  --tone-2: #B45309;
+  --tone-3: #1F7A5C;
+  --tone-4: #1D4ED8;
+  --tone-5: #6B655D;
+}
+
+.dark {
+  --bg: #121110;
+  --surface: #1C1A18;
+  --surface-muted: #262320;
+  --border: #2E2A26;
+  --ink: #F2EFE9;
+  --ink-muted: #A39B8F;
+  --seal: #EF6451;
+  --seal-soft: rgba(239, 100, 81, 0.16);
+  --jade: #34D399;
+  --jade-soft: rgba(52, 211, 153, 0.14);
+  --amber: #FBBF24;
+  --amber-soft: rgba(251, 191, 36, 0.15);
+
+  /* Dark-mode tone palette */
+  --tone-1: #F87171;
+  --tone-2: #FBBF24;
+  --tone-3: #34D399;
+  --tone-4: #60A5FA;
+  --tone-5: #9CA3AF;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+  background-color: var(--bg);
+  color: var(--ink);
+}
+
+body {
+  margin: 0;
+  overscroll-behavior: none;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.font-kaiti {
+  font-family: "STKaiti", "KaiTi", "Kaiti SC", "DFKai-SB", "Noto Serif SC", serif;
+}
+
+.font-hanzi {
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+}
+
+/* Prevent iOS Safari zoom on input focus */
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
+/* Mobile-native interactive touch ergonomics */
+button,
+[role="button"] {
+  touch-action: manipulation;
+  user-select: none;
+}
+
+button:active:not(:disabled),
+[role="button"]:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hover-lift:hover {
+    border-color: var(--seal);
+  }
+}
+
+/* Hanzi writing canvas: stop scroll hijacking and text selection while drawing */
+.hanzi-canvas {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Safe area padding helpers */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Tone color utility helpers */
+.tone-1 { color: var(--tone-1); }
+.tone-2 { color: var(--tone-2); }
+.tone-3 { color: var(--tone-3); }
+.tone-4 { color: var(--tone-4); }
+.tone-5 { color: var(--tone-5); }
