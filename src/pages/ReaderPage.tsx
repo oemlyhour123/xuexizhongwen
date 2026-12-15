@@ -14,13 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { LessonPicker } from '../components/LessonPicker.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
+  getHanziInLesson,
+  getHanziLexemeId,
   getLessonById,
-  HANZI_BY_CHAR,
   LEXEME_MAP,
   resolveLexemeId,
-  UNIT1_LESSONS,
 } from '../data/curriculum.ts';
 import {
   createShadowingRecorder,
@@ -284,7 +285,11 @@ export function ReaderPage({
   };
 
   const handleTrackForReview = async (tok: TextToken, lexemeId?: string) => {
-    const id = lexemeId ?? `c-${Array.from(tok.text)[0]}`;
+    const firstHanzi = Array.from(tok.text).find((c) => /\p{Script=Han}/u.test(c));
+    const lessonMatch = firstHanzi ? getHanziInLesson(lessonId, firstHanzi) : undefined;
+    const id =
+      lexemeId ??
+      (lessonMatch ? getHanziLexemeId(lessonMatch) : firstHanzi ? `c-${firstHanzi}` : undefined);
     if (id && !recordMap.has(id)) {
       await db.studyRecords.put(createInitialRecord(id, new Date(), 'recognize'));
     }
@@ -299,40 +304,28 @@ export function ReaderPage({
   const matchedHanzi = useMemo(() => {
     if (!selectedToken) return undefined;
     for (const ch of Array.from(selectedToken.token.text)) {
-      const hit = HANZI_BY_CHAR.get(ch);
+      const hit = getHanziInLesson(lessonId, ch);
       if (hit) return hit;
     }
     return undefined;
-  }, [selectedToken]);
+  }, [selectedToken, lessonId]);
 
   const matchedLexeme = selectedToken?.lexemeId ? LEXEME_MAP.get(selectedToken.lexemeId) : undefined;
 
   return (
     <div className="space-y-5">
       {/* Lesson & Register Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {UNIT1_LESSONS.map((l) => (
-            <button
-              key={l.id}
-              type="button"
-              onClick={() => {
-                stopAllAudio();
-                setLessonId(l.id);
-                setSelectedToken(null);
-              }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                lessonId === l.id
-                  ? 'bg-[var(--seal)] text-white border-[var(--seal)]'
-                  : 'bg-[var(--surface)] text-[var(--ink)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
-              }`}
-            >
-              L{l.number} · {l.title}
-            </button>
-          ))}
-        </div>
+      <div className="space-y-3">
+        <LessonPicker
+          selectedLessonId={lessonId}
+          onSelectLesson={(id) => {
+            stopAllAudio();
+            setLessonId(id);
+            setSelectedToken(null);
+          }}
+        />
 
-        <div className="flex flex-wrap gap-1.5 bg-[var(--surface)] p-1 rounded-xl border border-[var(--border)]">
+        <div className="flex flex-wrap gap-1.5 bg-[var(--surface)] p-1 rounded-xl border border-[var(--border)] w-fit">
           {(
             [
               { id: 'main', label: '课文 Main' },

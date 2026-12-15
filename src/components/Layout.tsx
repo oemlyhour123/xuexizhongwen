@@ -101,7 +101,7 @@ export function Layout({
           </div>
           <div>
             <div className="font-semibold text-sm tracking-tight">中文·第五册 Studio</div>
-            <div className="text-xs text-[var(--ink-muted)]">Unit 1 · Research-First</div>
+            <div className="text-xs text-[var(--ink-muted)]">Book 5 · 12 Lessons · FSRS</div>
           </div>
         </div>
 

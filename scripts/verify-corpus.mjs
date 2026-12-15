@@ -1,18 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LESSON_01 } from '../src/data/lesson01.ts';
-import { LESSON_02 } from '../src/data/lesson02.ts';
-import { LESSON_03 } from '../src/data/lesson03.ts';
+import {
+  ALL_LESSONS,
+  getHanziLexemeId,
+} from '../src/data/curriculum.ts';
 import { PREREQS_BOOKS_1_TO_4 } from '../src/data/prereqsBooks1to4.ts';
-import { UNIT1_LOOK_ALIKES } from '../src/data/unit1Review.ts';
+import {
+  BOOK5_LOOK_ALIKES,
+  BOOK5_POLYPHONES,
+  BOOK5_REVIEWS,
+} from '../src/data/book5Reviews.ts';
 import { splitMarkedSyllables } from '../src/lib/pinyinTools.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const hanziDir = path.join(rootDir, 'public', 'hanzi-data');
 
-const lessons = [LESSON_01, LESSON_02, LESSON_03];
 const errors = [];
 
 // 1. Verify Books 1–4 catalog count == 597
@@ -32,10 +36,37 @@ for (const p of PREREQS_BOOKS_1_TO_4) {
   }
 }
 
+// 2. Verify Book 5 lesson coverage (12 lessons, Units 1–4) & unique IDs
+if (ALL_LESSONS.length !== 12) {
+  errors.push(`Expected 12 Book 5 lessons, found ${ALL_LESSONS.length}`);
+}
+
+const seenVocabIds = new Set();
+const seenMainHanziIds = new Set();
 let totalTokens = 0;
 let hanziTokens = 0;
+let totalHanzi = 0;
+let totalVocab = 0;
 
-for (const lesson of lessons) {
+for (const lesson of ALL_LESSONS) {
+  for (const h of lesson.hanzi) {
+    totalHanzi += 1;
+    const lid = getHanziLexemeId(h);
+    if (seenMainHanziIds.has(lid)) {
+      errors.push(`Duplicate main 生字 lexemeId "${lid}" in ${lesson.id}`);
+    }
+    seenMainHanziIds.add(lid);
+  }
+  totalHanzi += lesson.readingHanzi.length;
+
+  for (const v of [...lesson.vocab, ...lesson.readingVocab]) {
+    totalVocab += 1;
+    if (seenVocabIds.has(v.id)) {
+      errors.push(`Duplicate VocabWord.id "${v.id}" in ${lesson.id}`);
+    }
+    seenVocabIds.add(v.id);
+  }
+
   const sentenceGroups = [
     ...lesson.mainText,
     ...lesson.dialogue,
@@ -67,7 +98,7 @@ for (const lesson of lessons) {
         const syllables = splitMarkedSyllables(tok.pinyin, hanziChars.length);
         if (syllables.length !== hanziChars.length) {
           errors.push(
-            `Syllable count mismatch in ${lesson.id}/${s.id}: "${tok.text}" pinyin="${tok.pinyin}"`
+            `Syllable count mismatch in ${lesson.id}/${s.id}: "${tok.text}" pinyin="${tok.pinyin}" (got ${syllables.length} syllables)`
           );
         }
       }
@@ -84,8 +115,13 @@ for (const lesson of lessons) {
   }
 }
 
-// Verify 比一比 characters have local stroke JSON
-for (const pair of UNIT1_LOOK_ALIKES) {
+// 3. Verify 比一比 & 多音字 characters and IDs
+const seenLookAlikeIds = new Set();
+for (const pair of BOOK5_LOOK_ALIKES) {
+  if (seenLookAlikeIds.has(pair.id)) {
+    errors.push(`Duplicate LookAlikePair.id "${pair.id}"`);
+  }
+  seenLookAlikeIds.add(pair.id);
   for (const ch of pair.chars) {
     const cp = ch.codePointAt(0)?.toString(16).toLowerCase();
     const file = path.join(hanziDir, `u${cp}.json`);
@@ -95,18 +131,61 @@ for (const pair of UNIT1_LOOK_ALIKES) {
   }
 }
 
-// Verify critical polyphones in Unit 1 texts
-const l1LineToken = LESSON_01.mainText.flatMap((s) => s.tokens).find((tk) => tk.text === '行');
-if (!l1LineToken || l1LineToken.pinyin !== 'háng') {
-  errors.push(`L1 polyphone 行 must be locked to háng, got: ${l1LineToken?.pinyin}`);
+if (BOOK5_POLYPHONES.length < 24) {
+  errors.push(`Expected 24 BOOK5_POLYPHONES, found ${BOOK5_POLYPHONES.length}`);
 }
-const l2EmptyToken = LESSON_02.mainText.flatMap((s) => s.tokens).find((tk) => tk.text === '空');
-if (!l2EmptyToken || l2EmptyToken.pinyin !== 'kòng') {
-  errors.push(`L2 polyphone 空 must be locked to kòng, got: ${l2EmptyToken?.pinyin}`);
+
+const seenPolyIds = new Set();
+for (const poly of BOOK5_POLYPHONES) {
+  if (seenPolyIds.has(poly.id)) {
+    errors.push(`Duplicate PolyphoneItem.id "${poly.id}"`);
+  }
+  seenPolyIds.add(poly.id);
+  const cp = poly.char.codePointAt(0)?.toString(16).toLowerCase();
+  const file = path.join(hanziDir, `u${cp}.json`);
+  if (!fs.existsSync(file)) {
+    errors.push(`Missing stroke data JSON for 多音字 "${poly.char}" (u${cp}.json)`);
+  }
 }
-const l3NumToken = LESSON_03.mainText.flatMap((s) => s.tokens).find((tk) => tk.text === '数字');
-if (!l3NumToken || l3NumToken.pinyin !== 'shùzì') {
-  errors.push(`L3 polyphone 数字 must be locked to shùzì, got: ${l3NumToken?.pinyin}`);
+
+if (BOOK5_REVIEWS.length !== 5) {
+  errors.push(`Expected 5 BOOK5_REVIEWS (review-1..4 + final-review), found ${BOOK5_REVIEWS.length}`);
+}
+
+// 4. Verify 13 critical polyphone token locks across Book 5 Lessons 1–12
+function hasTokenLock(lessonId, text, pinyin) {
+  const lesson = ALL_LESSONS.find((l) => l.id === lessonId);
+  if (!lesson) return false;
+  const allTokens = [
+    ...lesson.mainText,
+    ...lesson.dialogue,
+    ...lesson.readingText,
+    ...lesson.adultDialogue,
+    ...lesson.keySentences,
+  ].flatMap((s) => s.tokens);
+  return allTokens.some((tk) => tk.text === text && tk.pinyin === pinyin);
+}
+
+const POLYPHONE_LOCKS = [
+  ['lesson-1', '行', 'háng'],
+  ['lesson-2', '空', 'kòng'],
+  ['lesson-3', '数字', 'shùzì'],
+  ['lesson-4', '行', 'xíng'],
+  ['lesson-4', '得', 'děi'],
+  ['lesson-5', '得', 'děi'],
+  ['lesson-6', '干活儿', 'gànhuór'],
+  ['lesson-6', '只', 'zhǐ'],
+  ['lesson-7', '见', 'xiàn'],
+  ['lesson-8', '为', 'wèi'],
+  ['lesson-9', '载', 'zài'],
+  ['lesson-10', '称', 'chēng'],
+  ['lesson-12', '得', 'děi'],
+];
+
+for (const [lessonId, text, expectedPinyin] of POLYPHONE_LOCKS) {
+  if (!hasTokenLock(lessonId, text, expectedPinyin)) {
+    errors.push(`Polyphone lock missing in ${lessonId}: expected "${text}" locked to "${expectedPinyin}"`);
+  }
 }
 
 if (errors.length > 0) {
@@ -117,7 +196,8 @@ if (errors.length > 0) {
 
 console.log('CORPUS VERIFICATION PASSED:');
 console.log(`  - Books 1–4 prerequisites: ${PREREQS_BOOKS_1_TO_4.length} entries`);
-console.log(`  - Unit 1 lessons checked: ${lessons.length}`);
+console.log(`  - Book 5 lessons checked: ${ALL_LESSONS.length} (${totalHanzi} 生字 entries, ${totalVocab} vocab entries)`);
 console.log(`  - Tokens verified: ${totalTokens} (${hanziTokens} Hanzi tokens)`);
-console.log(`  - Polyphone locks verified: 行(háng), 空(kòng), 数字(shùzì)`);
-console.log(`  - Local hanzi-data files verified for all Unit 1 生字 & 比一比`);
+console.log(`  - Book 5 reviews: ${BOOK5_REVIEWS.length}, 比一比 pairs: ${BOOK5_LOOK_ALIKES.length}, 多音字: ${BOOK5_POLYPHONES.length}`);
+console.log(`  - Critical polyphone locks verified: ${POLYPHONE_LOCKS.length}/13`);
+console.log(`  - Local hanzi-data files verified for all 生字, 比一比, and 多音字`);

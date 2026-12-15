@@ -45,6 +45,7 @@ export interface HanziItem {
   tone: ToneNum;
   gloss: string;
   lessonId: string;
+  lexemeId?: string;
   isReadingOnly?: boolean;
   radical: string;
   radicalName: string;
@@ -110,6 +111,159 @@ export interface PrereqChar {
   lesson: number;
   gloss: string;
   inUnit1?: boolean;
+  inUnits?: number[];
+  inBook5?: boolean;
+}
+
+export interface ComponentBuilderItem {
+  id: string;
+  base: string;
+  radical: string;
+  target: string;
+  pinyin: string;
+  gloss: string;
+  radicalChoices: string[];
+  mode?: 'add-radical' | 'extract-radical';
+}
+
+export interface CollocationMatchItem {
+  id: string;
+  left: string;
+  right: string;
+  result: string;
+  pinyin: string;
+  gloss: string;
+}
+
+export interface MeasureWordClozeItem {
+  id: string;
+  before: string;
+  after: string;
+  answer: string;
+  explanation: string;
+}
+
+export interface WordOrderMcqItem {
+  id: string;
+  prompt: string;
+  options: { key: 'A' | 'B' | 'C' | 'D'; text: string }[];
+  correct: 'A' | 'B' | 'C' | 'D';
+  ruleNote: string;
+}
+
+export interface PolyphoneReading {
+  pinyin: string;
+  tone: ToneNum;
+  gloss: string;
+  exampleWords: string[];
+  contextSentence: string;
+  contextBlankPrompt: string;
+  lessonRef: string;
+}
+
+export interface PolyphoneItem {
+  id: string;
+  char: string;
+  unitIds: string[];
+  summaryHint: string;
+  readings: PolyphoneReading[];
+}
+
+export interface ReviewPinyinDictationItem {
+  id: string;
+  pinyin: string;
+  answer: string;
+  gloss: string;
+}
+
+export interface ReviewPronunciationMcqItem {
+  id: string;
+  promptSentence: string;
+  dottedChar: string;
+  options: { key: 'A' | 'B' | 'C' | 'D'; text: string }[];
+  correct: 'A' | 'B' | 'C' | 'D';
+  explanation: string;
+}
+
+export interface ReviewTypoFixItem {
+  id: string;
+  promptSentence: string;
+  wrongChars: string[];
+  rightChars: string[];
+  hint: string;
+}
+
+export interface ReviewTrueFalseItem {
+  id: string;
+  statement: string;
+  isTrue: boolean;
+  explanation: string;
+}
+
+export interface ReviewSentenceCorrectItem {
+  id: string;
+  wrongSentence: string;
+  modelCorrection: string;
+  explanation: string;
+  trapWord?: string;
+}
+
+export interface ReviewScrambleItem {
+  id: string;
+  chunks: string[];
+  correctSentence: string;
+  hint: string;
+}
+
+export interface ReviewRewriteItem {
+  id: string;
+  prompt: string;
+  cue: string;
+  modelAnswer: string;
+  explanation: string;
+}
+
+export interface ReviewClozePassageBlank {
+  id: string;
+  answer: string;
+  choices: string[];
+  explanation: string;
+}
+
+export interface ReviewShortPassage {
+  title: string;
+  paragraphs: string[];
+  questions: ReviewTrueFalseItem[];
+}
+
+export interface ReviewClozePassage {
+  title: string;
+  segments: Array<{ text: string; blank?: ReviewClozePassageBlank }>;
+}
+
+export interface UnitReviewData {
+  id: 'review-1' | 'review-2' | 'review-3' | 'review-4' | 'final-review';
+  title: string;
+  subtitle: string;
+  unitNumber?: number;
+  pinyinDictation?: ReviewPinyinDictationItem[];
+  pronunciationMcqs?: ReviewPronunciationMcqItem[];
+  componentDrills?: ComponentBuilderItem[];
+  collocationGroups?: CollocationMatchItem[][];
+  typoFixes?: ReviewTypoFixItem[];
+  clozeBanks?: Array<{
+    title: string;
+    bank: string[];
+    items: MeasureWordClozeItem[];
+  }>;
+  sentenceCorrections?: ReviewSentenceCorrectItem[];
+  scrambles?: ReviewScrambleItem[];
+  rewrites?: ReviewRewriteItem[];
+  wordOrderMcqs?: WordOrderMcqItem[];
+  trueFalseItems?: ReviewTrueFalseItem[];
+  shortPassage?: ReviewShortPassage;
+  clozePassage?: ReviewClozePassage;
+  zaojuWords?: Array<{ word: string; lessonId: string; hint: string }>;
 }
 
 export interface ZaojuPrompt {

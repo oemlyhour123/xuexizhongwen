@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ToneColoredWord } from '../components/ToneText.tsx';
-import { LEXEME_MAP, UNIT1_LESSONS } from '../data/curriculum.ts';
+import { BOOK5_UNITS, getHanziLexemeId, LEXEME_MAP } from '../data/curriculum.ts';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import { db, logStudyActivity, type AppSettings } from '../lib/db.ts';
 import {
@@ -33,6 +33,7 @@ interface ReviewPageProps {
   settings: AppSettings;
   onRefreshData: () => void;
   onEnrollLesson: (lessonId: string) => void;
+  onEnrollUnit?: (unitNumber: number) => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
 }
 
@@ -54,6 +55,7 @@ export function ReviewPage({
   settings,
   onRefreshData,
   onEnrollLesson,
+  onEnrollUnit,
   onUpdateSettings,
 }: ReviewPageProps) {
   const [revealed, setRevealed] = useState(false);
@@ -219,14 +221,17 @@ export function ReviewPage({
 
   if (!currentRecord || !lexeme) {
     const enrolledIds = new Set(records.map((r) => r.lexemeId));
-    const unenrolledLessons = UNIT1_LESSONS.filter((l) =>
-      [...l.hanzi.map((h) => `c-${h.char}`), ...l.vocab.map((v) => v.id)].some(
-        (id) => !enrolledIds.has(id)
-      )
-    );
+    const unenrolledUnits = BOOK5_UNITS.map((unit) => {
+      const unenrolledLessons = unit.lessons.filter((l) =>
+        [...l.hanzi.map((h) => getHanziLexemeId(h)), ...l.vocab.map((v) => v.id)].some(
+          (id) => !enrolledIds.has(id)
+        )
+      );
+      return { unit, unenrolledLessons };
+    }).filter((u) => u.unenrolledLessons.length > 0);
 
     return (
-      <div className="max-w-xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-4">
+      <div className="max-w-2xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-4">
         <div className="w-12 h-12 rounded-2xl bg-[var(--jade-soft)] text-[var(--jade)] flex items-center justify-center mx-auto">
           <CheckCircle2 className="w-6 h-6" />
         </div>
@@ -236,22 +241,47 @@ export function ReviewPage({
           prevent burnout. Next step: read a lesson in 课文 or write sentences in 造句.
         </p>
 
-        {unenrolledLessons.length > 0 && (
-          <div className="pt-3 border-t border-[var(--border)] space-y-2">
-            <div className="text-xs font-semibold text-[var(--ink-muted)]">
-              Ready for more? Enroll another Unit 1 lesson into FSRS:
+        {unenrolledUnits.length > 0 && (
+          <div className="pt-4 border-t border-[var(--border)] space-y-3 text-left">
+            <div className="text-xs font-semibold text-[var(--ink-muted)] text-center">
+              Ready for more? Enroll a Book 5 unit or individual lesson into FSRS:
             </div>
-            <div className="flex flex-wrap justify-center gap-2">
-              {unenrolledLessons.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  onClick={() => onEnrollLesson(l.id)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+            <div className="space-y-3">
+              {unenrolledUnits.map(({ unit, unenrolledLessons }) => (
+                <div
+                  key={unit.id}
+                  className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2.5"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Enroll L{l.number} · {l.title}
-                </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold">{unit.title}</div>
+                      <div className="text-[11px] text-[var(--ink-muted)]">{unit.subtitle}</div>
+                    </div>
+                    {onEnrollUnit && (
+                      <button
+                        type="button"
+                        onClick={() => onEnrollUnit(unit.number)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Enroll Unit {unit.number}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {unenrolledLessons.map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => onEnrollLesson(l.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Enroll L{l.number} · {l.title}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           </div>

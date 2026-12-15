@@ -4,6 +4,7 @@ import {
   db,
   DEFAULT_SETTINGS,
   enrollLessonIntoFsrs,
+  enrollUnitIntoFsrs,
   ensureSeeded,
   loadSettings,
   saveSettings,
@@ -11,6 +12,7 @@ import {
   type PrereqStatusRecord,
   type ZaojuEntry,
 } from './lib/db.ts';
+import type { UnitReviewData } from './types/curriculum.ts';
 import { buildDailyQueue, type ReviewLogEntry, type StudyRecord } from './lib/fsrs.ts';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { DiagnosticPage } from './pages/DiagnosticPage.tsx';
@@ -24,7 +26,10 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [lessonId, setLessonId] = useState('lesson-1');
   const [hanziChar, setHanziChar] = useState<string | undefined>(undefined);
-  const [workshopTab, setWorkshopTab] = useState<'grammar' | 'zaoju' | 'review1'>('zaoju');
+  const [hanziMode, setHanziMode] = useState<'lesson' | 'contrast'>('lesson');
+  const [hanziContrastSubTab, setHanziContrastSubTab] = useState<'lookalikes' | 'polyphones'>('lookalikes');
+  const [workshopTab, setWorkshopTab] = useState<'grammar' | 'zaoju' | 'reviews'>('zaoju');
+  const [reviewId, setReviewId] = useState<UnitReviewData['id']>('review-1');
 
   const [records, setRecords] = useState<StudyRecord[]>([]);
   const [prereqs, setPrereqs] = useState<PrereqStatusRecord[]>([]);
@@ -86,13 +91,36 @@ export function App() {
     await refreshData();
   };
 
+  const handleEnrollUnit = async (unitNumber: number) => {
+    await enrollUnitIntoFsrs(unitNumber);
+    await refreshData();
+  };
+
   const handleNavigate = (
     tab: NavTab,
-    opts?: { lessonId?: string; char?: string; workshopTab?: 'grammar' | 'zaoju' | 'review1' }
+    opts?: {
+      lessonId?: string;
+      char?: string;
+      workshopTab?: 'grammar' | 'zaoju' | 'reviews';
+      reviewId?: UnitReviewData['id'];
+      hanziMode?: 'lesson' | 'contrast';
+      hanziContrastSubTab?: 'lookalikes' | 'polyphones';
+    }
   ) => {
     if (opts?.lessonId) setLessonId(opts.lessonId);
-    if (opts?.char) setHanziChar(opts.char);
+    if (opts?.char !== undefined) {
+      setHanziChar(opts.char);
+    } else if (opts?.lessonId) {
+      setHanziChar(undefined);
+    }
+    if (opts?.hanziMode) {
+      setHanziMode(opts.hanziMode);
+    } else if (tab === 'hanzi' && opts?.lessonId) {
+      setHanziMode('lesson');
+    }
+    if (opts?.hanziContrastSubTab) setHanziContrastSubTab(opts.hanziContrastSubTab);
     if (opts?.workshopTab) setWorkshopTab(opts.workshopTab);
+    if (opts?.reviewId) setReviewId(opts.reviewId);
     setActiveTab(tab);
   };
 
@@ -122,6 +150,7 @@ export function App() {
           settings={settings}
           onNavigate={handleNavigate}
           onEnrollLesson={handleEnrollLesson}
+          onEnrollUnit={handleEnrollUnit}
         />
       )}
 
@@ -136,6 +165,7 @@ export function App() {
           onOpenInHanziLab={(ch, lId) => {
             setHanziChar(ch);
             setLessonId(lId);
+            setHanziMode('lesson');
             setActiveTab('hanzi');
           }}
         />
@@ -145,6 +175,8 @@ export function App() {
         <HanziLabPage
           initialLessonId={lessonId}
           initialChar={hanziChar}
+          initialMode={hanziMode}
+          initialContrastSubTab={hanziContrastSubTab}
           records={records}
           settings={settings}
           onRefreshData={refreshData}
@@ -158,6 +190,7 @@ export function App() {
           settings={settings}
           onRefreshData={refreshData}
           onEnrollLesson={handleEnrollLesson}
+          onEnrollUnit={handleEnrollUnit}
           onUpdateSettings={handleUpdateSettings}
         />
       )}
@@ -166,6 +199,7 @@ export function App() {
         <WorkshopPage
           initialLessonId={lessonId}
           initialSubTab={workshopTab}
+          initialReviewId={reviewId}
           settings={settings}
           zaojuEntries={zaojuEntries}
           onRefreshData={refreshData}

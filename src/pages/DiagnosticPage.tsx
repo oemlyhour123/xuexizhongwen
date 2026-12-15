@@ -20,7 +20,18 @@ import {
   type PrereqStatusRecord,
 } from '../lib/db.ts';
 
-type FilterMode = 'unit1' | 'book1' | 'book2' | 'book3' | 'book4' | 'flagged' | 'all';
+type FilterMode =
+  | 'book5'
+  | 'unit1'
+  | 'unit2'
+  | 'unit3'
+  | 'unit4'
+  | 'book1'
+  | 'book2'
+  | 'book3'
+  | 'book4'
+  | 'flagged'
+  | 'all';
 
 interface DiagnosticPageProps {
   prereqs: PrereqStatusRecord[];
@@ -29,7 +40,7 @@ interface DiagnosticPageProps {
 }
 
 export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticPageProps) {
-  const [filter, setFilter] = useState<FilterMode>('unit1');
+  const [filter, setFilter] = useState<FilterMode>('book5');
   const [viewMode, setViewMode] = useState<'flash' | 'grid'>('flash');
   const [search, setSearch] = useState('');
   const [flashIndex, setFlashIndex] = useState(0);
@@ -44,7 +55,11 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
     const q = search.trim().toLowerCase();
     return UNIQUE_PREREQ_CATALOG.filter((item) => {
       const st = statusMap.get(item.char) ?? 'unknown';
-      if (filter === 'unit1' && !item.inUnit1) return false;
+      if (filter === 'book5' && !item.inBook5) return false;
+      if (filter === 'unit1' && !item.inUnits?.includes(1)) return false;
+      if (filter === 'unit2' && !item.inUnits?.includes(2)) return false;
+      if (filter === 'unit3' && !item.inUnits?.includes(3)) return false;
+      if (filter === 'unit4' && !item.inUnits?.includes(4)) return false;
       if (filter === 'book1' && item.book !== 1) return false;
       if (filter === 'book2' && item.book !== 2) return false;
       if (filter === 'book3' && item.book !== 3) return false;
@@ -105,10 +120,12 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
 
   const knownCount = UNIQUE_PREREQ_CATALOG.filter((c) => statusMap.get(c.char) === 'known').length;
   const reviewCount = UNIQUE_PREREQ_CATALOG.filter((c) => statusMap.get(c.char) === 'needs-review').length;
-  const unit1Total = UNIQUE_PREREQ_CATALOG.filter((c) => c.inUnit1).length;
-  const unit1Cleared = UNIQUE_PREREQ_CATALOG.filter(
-    (c) => c.inUnit1 && statusMap.get(c.char) === 'known'
+  const book5Total = UNIQUE_PREREQ_CATALOG.filter((c) => c.inBook5).length;
+  const book5Cleared = UNIQUE_PREREQ_CATALOG.filter(
+    (c) => c.inBook5 && statusMap.get(c.char) === 'known'
   ).length;
+  const unitCount = (n: number) =>
+    UNIQUE_PREREQ_CATALOG.filter((c) => c.inUnits?.includes(n)).length;
 
   return (
     <div className="space-y-5">
@@ -124,9 +141,9 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
         <div className="flex gap-3 text-center shrink-0">
           <div className="px-3 py-2 rounded-xl bg-[var(--jade-soft)]">
             <div className="font-mono font-bold text-base text-[var(--jade)]">
-              {unit1Cleared}/{unit1Total}
+              {book5Cleared}/{book5Total}
             </div>
-            <div className="text-[10px] text-[var(--ink-muted)]">Unit 1 Ready</div>
+            <div className="text-[10px] text-[var(--ink-muted)]">Book 5 Ready</div>
           </div>
           <div className="px-3 py-2 rounded-xl bg-[var(--surface-muted)]">
             <div className="font-mono font-bold text-base">{knownCount}</div>
@@ -144,7 +161,11 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              { id: 'unit1', label: `Unit 1 Prereqs (${unit1Total})` },
+              { id: 'book5', label: `Book 5 Prereqs (${book5Total})` },
+              { id: 'unit1', label: `U1 (${unitCount(1)})` },
+              { id: 'unit2', label: `U2 (${unitCount(2)})` },
+              { id: 'unit3', label: `U3 (${unitCount(3)})` },
+              { id: 'unit4', label: `U4 (${unitCount(4)})` },
               { id: 'book1', label: 'Book 1' },
               { id: 'book2', label: 'Book 2' },
               { id: 'book3', label: 'Book 3' },
@@ -202,9 +223,9 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <span>
                 Book {activeFlashCard.book} · L{activeFlashCard.lesson}
-                {activeFlashCard.inUnit1 && (
+                {activeFlashCard.inUnits && activeFlashCard.inUnits.length > 0 && (
                   <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal)] font-semibold">
-                    In Unit 1
+                    In Book 5 ({activeFlashCard.inUnits.map((u) => `U${u}`).join(', ')})
                   </span>
                 )}
               </span>

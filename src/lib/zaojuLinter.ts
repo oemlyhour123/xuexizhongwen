@@ -21,6 +21,15 @@ const MEASURE_WORD_TRAPS: Array<{
   { nouns: ['饭', '早饭', '午饭', '晚饭', '晚餐'], correctMw: '顿', pinyin: 'dùn' },
   { nouns: ['英文字', '汉字', '字'], correctMw: '行', pinyin: 'háng (or 个 for a single char)' },
   { nouns: ['卡片', '生日卡', '纸', '照片', '桌子'], correctMw: '张', pinyin: 'zhāng' },
+  // Units 2–4 measure word traps
+  { nouns: ['大象', '牛', '猪'], correctMw: '头', pinyin: 'tóu' },
+  { nouns: ['小羊', '狼', '狐狸', '兔子'], correctMw: '只', pinyin: 'zhī' },
+  { nouns: ['大树', '松树', '果树'], correctMw: '棵', pinyin: 'kē' },
+  { nouns: ['航天飞船', '飞船', '轮船'], correctMw: '艘', pinyin: 'sōu' },
+  { nouns: ['古诗', '诗'], correctMw: '首', pinyin: 'shǒu' },
+  { nouns: ['数学题', '题'], correctMw: '道', pinyin: 'dào' },
+  { nouns: ['牌楼', '大桥'], correctMw: '座', pinyin: 'zuò' },
+  { nouns: ['著作'], correctMw: '部', pinyin: 'bù' },
 ];
 
 const HOMOPHONE_TYPOS: Array<{
@@ -58,6 +67,42 @@ const HOMOPHONE_TYPOS: Array<{
     span: 'ziyongpin',
     fix: 'rìyòngpǐn (日用品)',
     explanation: 'Phonetic slip: 日 starts with r- (rì), not z- (zi).',
+  },
+  {
+    wrong: /以经/,
+    span: '以经',
+    fix: '已经 (yǐjīng)',
+    explanation: 'Unit 2 Review trap: 已经 (already) uses 己 (jǐ), whereas 以前 uses 以.',
+  },
+  {
+    wrong: /年记/,
+    span: '年记',
+    fix: '年纪 (niánjì)',
+    explanation: 'Compare 记 vs 纪: 年纪 / 世纪 take silk-thread 纪, while 记号 / 日记 take 记.',
+  },
+  {
+    wrong: /记念/,
+    span: '记念',
+    fix: '纪念 (jìniàn)',
+    explanation: 'Unit 2/3 trap: 纪念 (commemorate) takes silk-thread 纪, not 记.',
+  },
+  {
+    wrong: /华桥/,
+    span: '华桥',
+    fix: '华侨 (Huáqiáo)',
+    explanation: 'Unit 3 比一比 trap: 华侨 takes person radical 亻 (侨), not wood radical 木 (桥 bridge).',
+  },
+  {
+    wrong: /大像/,
+    span: '大像',
+    fix: '大象 (dàxiàng)',
+    explanation: 'Unit 4 character distinction: 大象 (elephant) has NO 亻, whereas 好像 takes 像.',
+  },
+  {
+    wrong: /好象/,
+    span: '好象',
+    fix: '好像 (hǎoxiàng)',
+    explanation: 'Modern standard orthography for "seem like" is 好像 (with 亻), distinct from 大象 (elephant).',
   },
 ];
 
@@ -222,7 +267,118 @@ export function lintZaojuSentence(input: string, targetWord?: string): LintIssue
     });
   }
 
-  // 13. Known IME homophone & character-mix typos
+  // 13. Review 4: 因为……但是 (Cause + Contrast mismatch)
+  if (/因为.*(?:但是|可是|然而)/.test(text)) {
+    const m = text.match(/因为.*(?:但是|可是|然而)/)!;
+    issues.push({
+      severity: 'error',
+      ruleId: 'yinwei-danshi',
+      span: m[0],
+      message: 'Never pair “因为” (because) with “但是 / 可是” (but) in the same sentence.',
+      suggestion: 'Either drop “但是” (因为……，所以……) or replace “因为” with “虽然” (虽然……，但是……).',
+    });
+  }
+
+  // 14. Review 3: Approximate 多 must follow the round number before the unit (e.g., 二十多分钟, not 二十分钟多)
+  const duoOrderMatch = text.match(/(\d+|[一二两三四五六七八九]*[十百千万])(分钟|小时|块钱|美元|年|天|岁|米|公里|个|本|家|种)多/);
+  if (duoOrderMatch) {
+    issues.push({
+      severity: 'error',
+      ruleId: 'approximate-duo-order',
+      span: duoOrderMatch[0],
+      message: `Approximate “多” attaches right after the round number “${duoOrderMatch[1]}”, before “${duoOrderMatch[2]}”.`,
+      suggestion: `Rewrite as “${duoOrderMatch[1]}多${duoOrderMatch[2]}”.`,
+    });
+  }
+
+  // 15. Review 4: 怎么……吗 conflict (Interrogative word + yes/no 吗)
+  const zenmeMaMatch = text.match(/^(?!.*(?:知道|记得|明白|问|听说)).*(怎么能|怎么会|为什么)[^。！？?!]*吗[？?]?$/);
+  if (zenmeMaMatch) {
+    issues.push({
+      severity: 'error',
+      ruleId: 'zenme-ma-conflict',
+      span: zenmeMaMatch[0],
+      message: `Sentences containing “${zenmeMaMatch[1]}” cannot end with the yes/no particle “吗”.`,
+      suggestion: 'Replace trailing “吗” with “呢” (or remove “吗”).',
+    });
+  }
+
+  // 16. Total Review: 几重 vs 多重 (Asking about weight/measure)
+  const jiZhongMatch = text.match(/有?几重/);
+  if (jiZhongMatch) {
+    issues.push({
+      severity: 'error',
+      ruleId: 'ji-vs-duo-weight',
+      span: jiZhongMatch[0],
+      message: 'Questions about weight use “多重” (how heavy), not “几重”.',
+      suggestion: 'Replace “几重” with “有多重”.',
+    });
+  }
+
+  // 17. Unit 2/4 比一比: 棵 (tree) vs 颗 (small round bean/grape/star)
+  const treeKeMatch = text.match(/一棵(葡萄|星星|心|糖|豆)|一颗(大?树|松树|果树)/);
+  if (treeKeMatch) {
+    const wrong = treeKeMatch[0];
+    const fixed = wrong.startsWith('一棵') ? wrong.replace('一棵', '一颗') : wrong.replace('一颗', '一棵');
+    issues.push({
+      severity: 'error',
+      ruleId: 'tree-ke-vs-seed-ke',
+      span: wrong,
+      message: 'Distinguish “棵” (wood radical 木 for trees/plants) from “颗” (for small round grains/fruits/stars).',
+      suggestion: `Change “${wrong}” to “${fixed}”.`,
+    });
+  }
+
+  // 18. Total Review: Separable verb-object frequency/duration placement (跳舞了一次 -> 跳了一次舞)
+  const sepVoMatch = text.match(/(跳舞|唱歌|游泳|跑步|睡觉)了(一次又一次|半天|一会儿|很久|[\d一二两三四五六七八九十几]+个?小时|[\d一二两三四五六七八九十几]+次)/);
+  if (sepVoMatch) {
+    const v = sepVoMatch[1][0];
+    const o = sepVoMatch[1].slice(1);
+    issues.push({
+      severity: 'error',
+      ruleId: 'separable-vo-placement',
+      span: sepVoMatch[0],
+      message: `“${sepVoMatch[1]}” is a separable Verb+Object compound: insert duration or frequency between “${v}” and “${o}”.`,
+      suggestion: `Rewrite as “${v}了${sepVoMatch[2]}${o}” (or put the adverbial before ${sepVoMatch[1]}).`,
+    });
+  }
+
+  // 19. Total Review: Origin/Location phrase trailing outside 是……的 (是掉下去的从这儿 -> 是从这儿掉下去的)
+  const shideOutsideMatch = text.match(/是.+的(从这儿|从那儿|从南方|在那儿|在这里)/);
+  if (shideOutsideMatch) {
+    issues.push({
+      severity: 'error',
+      ruleId: 'shide-location-order',
+      span: shideOutsideMatch[0],
+      message: `In a “是……的” sentence, origin/location “${shideOutsideMatch[1]}” goes INSIDE “是” and the verb, not after “的”.`,
+      suggestion: `Move “${shideOutsideMatch[1]}” directly after “是”.`,
+    });
+  }
+
+  // 20. Total Review: 弄 my-obj 脏了 -> 把 + obj + 弄脏了 + 块钱 typo
+  const nongObjMatch = text.match(/弄(我的|你的|他的|她的|我|你|他)[^，。！？]{1,8}(脏|坏|湿|碎|乱)了/);
+  if (nongObjMatch) {
+    issues.push({
+      severity: 'error',
+      ruleId: 'ba-before-result',
+      span: nongObjMatch[0],
+      message: 'When an action changes an object\'s state (弄脏 / 弄坏), place the object after “把” before the verb.',
+      suggestion: 'Use “把 + [object] + 弄脏了”.',
+    });
+  }
+
+  const kuaiMoneyMatch = text.match(/(\d+|[一二两三四五六七八九十百千万]+)快钱/);
+  if (kuaiMoneyMatch) {
+    issues.push({
+      severity: 'error',
+      ruleId: 'ime-homophone',
+      span: kuaiMoneyMatch[0],
+      message: 'Money units use “块” (earth radical 土), not “快” (fast).',
+      suggestion: `Change “${kuaiMoneyMatch[0]}” to “${kuaiMoneyMatch[1]}块钱”.`,
+    });
+  }
+
+  // 21. Known IME homophone & character-mix typos
   for (const typo of HOMOPHONE_TYPOS) {
     if (typo.wrong.test(text)) {
       issues.push({
@@ -235,7 +391,7 @@ export function lintZaojuSentence(input: string, targetWord?: string): LintIssue
     }
   }
 
-  // 14. Missing Chinese ending punctuation
+  // 22. Missing Chinese ending punctuation
   if (!/[。！？?!.]$/.test(text)) {
     issues.push({
       severity: 'tip',

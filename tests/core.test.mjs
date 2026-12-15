@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  BOOK5_LOOK_ALIKES,
+  BOOK5_MEASURE_WORD_REFERENCE,
+  BOOK5_POLYPHONES,
+  BOOK5_REVIEWS,
+} from '../src/data/book5Reviews.ts';
+import {
+  ALL_LESSONS,
+  BOOK5_UNITS,
+  getHanziInLesson,
+  HANZI_BY_CHAR,
+  LEXEME_MAP,
+} from '../src/data/curriculum.ts';
+import {
   buildDailyQueue,
   computeFourStrands,
   createInitialRecord,
@@ -129,4 +142,79 @@ test('adaptive Pinyin visibility and tone-numbered Pinyin matcher', () => {
   assert.equal(shouldShowPinyin('new-only', b5Mastered, state), true);
   assert.equal(shouldShowPinyin('full', b14Known, state), true);
   assert.equal(shouldShowPinyin('off', b5New, state), false);
+});
+
+test('zaojuLinter catches Units 2–4 & Total Review traps & accepts clean Mandarin', () => {
+  assert.ok(
+    lintZaojuSentence('那时他因为父亲不同意，但是他的决心一直没有改变。').some(
+      (i) => i.ruleId === 'yinwei-danshi'
+    )
+  );
+  assert.ok(
+    lintZaojuSentence('二十分钟多后，我们就到了家。').some(
+      (i) => i.ruleId === 'approximate-duo-order'
+    )
+  );
+  assert.ok(
+    lintZaojuSentence('怎么能天天让您给我讲数学题吗？').some(
+      (i) => i.ruleId === 'zenme-ma-conflict'
+    )
+  );
+  assert.ok(
+    lintZaojuSentence('这么大的象有几重呢？').some((i) => i.ruleId === 'ji-vs-duo-weight')
+  );
+  assert.ok(
+    lintZaojuSentence('架子上挂着一棵葡萄。').some((i) => i.ruleId === 'tree-ke-vs-seed-ke')
+  );
+  assert.ok(
+    lintZaojuSentence('她跳舞了一次又一次。').some((i) => i.ruleId === 'separable-vo-placement')
+  );
+  assert.ok(
+    lintZaojuSentence('我的剑是掉下去的从这儿。').some((i) => i.ruleId === 'shide-location-order')
+  );
+  assert.ok(
+    lintZaojuSentence('你弄我的喝水脏了。').some((i) => i.ruleId === 'ba-before-result')
+  );
+  assert.ok(
+    lintZaojuSentence('这个大象花了一百快钱，大像年记大了，还去了华桥街。').filter(
+      (i) => i.ruleId === 'ime-homophone' || i.ruleId === 'measure-word-mismatch'
+    ).length >= 4
+  );
+
+  assert.equal(
+    lintZaojuSentence('他们花了二十多分钟才称出那头大象有多重。', '大象').length,
+    0
+  );
+  assert.equal(
+    lintZaojuSentence('虽然父亲不同意，但是李时珍一直没有放弃。', '一直').length,
+    0
+  );
+});
+
+test('Book 5 curriculum integrity across all 12 lessons, 4 units & polyphone precedence', () => {
+  assert.equal(ALL_LESSONS.length, 12);
+  assert.equal(BOOK5_UNITS.length, 4);
+
+  // Main 生字 must always win over reading-only occurrences on collision
+  assert.equal(HANZI_BY_CHAR.get('每')?.lessonId, 'lesson-6');
+  assert.equal(HANZI_BY_CHAR.get('因')?.lessonId, 'lesson-12');
+  assert.equal(HANZI_BY_CHAR.get('越')?.lessonId, 'lesson-8');
+  assert.equal(HANZI_BY_CHAR.get('重')?.lessonId, 'lesson-10');
+
+  // Dual lexemes for 行 in L1 vs L4
+  assert.ok(LEXEME_MAP.has('c-行'));
+  assert.ok(LEXEME_MAP.has('c-行-xing'));
+  assert.equal(getHanziInLesson('lesson-1', '行')?.pinyin, 'háng');
+  assert.equal(getHanziInLesson('lesson-4', '行')?.pinyin, 'xíng');
+});
+
+test('Book 5 reviews, polyphones, look-alikes & measure word reference coverage', () => {
+  assert.equal(BOOK5_REVIEWS.length, 5);
+  assert.deepEqual(
+    BOOK5_REVIEWS.map((r) => r.id),
+    ['review-1', 'review-2', 'review-3', 'review-4', 'final-review']
+  );
+  assert.equal(BOOK5_POLYPHONES.length, 24);
+  assert.equal(BOOK5_LOOK_ALIKES.length, 30);
+  assert.equal(BOOK5_MEASURE_WORD_REFERENCE.length, 26);
 });

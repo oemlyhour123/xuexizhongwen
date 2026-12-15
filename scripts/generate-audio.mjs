@@ -1,5 +1,5 @@
 /**
- * Optional on-demand HVPT audio generator for Unit 1 sentences.
+ * Optional on-demand HVPT audio generator for Book 5 (Lessons 1–12) sentences.
  * Generates female (zh-CN-XiaoxiaoNeural) and male (zh-CN-YunxiNeural) MP3 files
  * into public/audio/female/ and public/audio/male/.
  *
@@ -13,9 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LESSON_01 } from '../src/data/lesson01.ts';
-import { LESSON_02 } from '../src/data/lesson02.ts';
-import { LESSON_03 } from '../src/data/lesson03.ts';
+import { ALL_LESSONS } from '../src/data/curriculum.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -36,7 +34,7 @@ async function main() {
   ];
 
   const items = [];
-  for (const lesson of [LESSON_01, LESSON_02, LESSON_03]) {
+  for (const lesson of ALL_LESSONS) {
     for (const group of [lesson.mainText, lesson.dialogue, lesson.readingText, lesson.adultDialogue, lesson.keySentences]) {
       for (const s of group) {
         if (!s.audioKey) continue;

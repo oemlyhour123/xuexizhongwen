@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import { UNIT1_LESSONS } from '../data/curriculum.ts';
+import { ALL_LESSONS, BOOK5_UNITS, getHanziLexemeId } from '../data/curriculum.ts';
 import {
   createInitialRecord,
   reviveFsrsCard,
@@ -106,13 +106,15 @@ export async function ensureSeeded(): Promise<void> {
 }
 
 export async function enrollLessonIntoFsrs(lessonId: string): Promise<number> {
-  const lesson = UNIT1_LESSONS.find((l) => l.id === lessonId);
+  const lesson = ALL_LESSONS.find((l) => l.id === lessonId);
   if (!lesson) return 0;
 
-  const ids = [
-    ...lesson.hanzi.map((h) => `c-${h.char}`),
-    ...lesson.vocab.map((v) => v.id),
-  ];
+  const ids = Array.from(
+    new Set([
+      ...lesson.hanzi.map((h) => getHanziLexemeId(h)),
+      ...lesson.vocab.map((v) => v.id),
+    ])
+  );
 
   const existing = await db.studyRecords.bulkGet(ids);
   const now = new Date();
@@ -128,6 +130,16 @@ export async function enrollLessonIntoFsrs(lessonId: string): Promise<number> {
     await db.studyRecords.bulkPut(toInsert);
   }
   return toInsert.length;
+}
+
+export async function enrollUnitIntoFsrs(unitNumber: number): Promise<number> {
+  const unit = BOOK5_UNITS.find((u) => u.number === unitNumber);
+  if (!unit) return 0;
+  let total = 0;
+  for (const lesson of unit.lessons) {
+    total += await enrollLessonIntoFsrs(lesson.id);
+  }
+  return total;
 }
 
 export async function logStudyActivity(

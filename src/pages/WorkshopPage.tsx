@@ -3,32 +3,28 @@ import {
   AlertTriangle,
   CheckCircle2,
   Eye,
+  RotateCcw,
   Send,
   Sparkles,
   Volume2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { getLessonById, UNIT1_LESSONS } from '../data/curriculum.ts';
-import {
-  MEASURE_WORD_REFERENCE,
-  UNIT1_COLLOCATIONS_GROUP1,
-  UNIT1_COLLOCATIONS_GROUP2,
-  UNIT1_COMPONENT_DRILL,
-  UNIT1_MW_BANK,
-  UNIT1_MW_CLOZE,
-  UNIT1_WORD_ORDER_MCQS,
-} from '../data/unit1Review.ts';
+import { LessonPicker } from '../components/LessonPicker.tsx';
+import { BOOK5_MEASURE_WORD_REFERENCE, BOOK5_REVIEWS } from '../data/book5Reviews.ts';
+import { getLessonById, LEXEME_MAP, resolveLexemeId } from '../data/curriculum.ts';
 import { requestAiZaojuCoach } from '../lib/aiCoach.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import { db, logStudyActivity, type AppSettings, type ZaojuEntry } from '../lib/db.ts';
 import { createInitialRecord } from '../lib/fsrs.ts';
 import { lintZaojuSentence, type LintIssue } from '../lib/zaojuLinter.ts';
+import type { UnitReviewData } from '../types/curriculum.ts';
 
-type WorkshopTab = 'grammar' | 'zaoju' | 'review1';
+export type WorkshopTab = 'grammar' | 'zaoju' | 'reviews';
 
 interface WorkshopPageProps {
   initialLessonId?: string;
   initialSubTab?: WorkshopTab;
+  initialReviewId?: UnitReviewData['id'];
   settings: AppSettings;
   zaojuEntries: ZaojuEntry[];
   onRefreshData: () => void;
@@ -37,12 +33,14 @@ interface WorkshopPageProps {
 export function WorkshopPage({
   initialLessonId = 'lesson-1',
   initialSubTab = 'zaoju',
+  initialReviewId = 'review-1',
   settings,
   zaojuEntries,
   onRefreshData,
 }: WorkshopPageProps) {
   const [subTab, setSubTab] = useState<WorkshopTab>(initialSubTab);
   const [lessonId, setLessonId] = useState(initialLessonId);
+  const [activeReviewId, setActiveReviewId] = useState<UnitReviewData['id']>(initialReviewId);
 
   // Grammar snowball & substitution states
   const [snowballStep, setSnowballStep] = useState<Record<string, number>>({});
@@ -62,11 +60,23 @@ export function WorkshopPage({
   const [aiError, setAiError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
-  // Review 1 interactive states
+  // Reviews interactive states
+  const [dictInputs, setDictInputs] = useState<Record<string, string>>({});
+  const [dictRevealed, setDictRevealed] = useState<Record<string, boolean>>({});
+  const [pronAnswers, setPronAnswers] = useState<Record<string, string>>({});
   const [compAnswers, setCompAnswers] = useState<Record<string, string>>({});
   const [collocSelections, setCollocSelections] = useState<Record<string, string>>({});
+  const [typoInputs, setTypoInputs] = useState<Record<string, string[]>>({});
+  const [typoHints, setTypoHints] = useState<Record<string, boolean>>({});
   const [mwAnswers, setMwAnswers] = useState<Record<string, string>>({});
   const [mcqAnswers, setMcqAnswers] = useState<Record<string, string>>({});
+  const [tfAnswers, setTfAnswers] = useState<Record<string, boolean>>({});
+  const [correctionInputs, setCorrectionInputs] = useState<Record<string, string>>({});
+  const [correctionRevealed, setCorrectionRevealed] = useState<Record<string, boolean>>({});
+  const [rewriteInputs, setRewriteInputs] = useState<Record<string, string>>({});
+  const [rewriteRevealed, setRewriteRevealed] = useState<Record<string, boolean>>({});
+  const [scramblePicks, setScramblePicks] = useState<Record<string, number[]>>({});
+  const [clozePassageAnswers, setClozePassageAnswers] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setLessonId(initialLessonId);
@@ -77,11 +87,20 @@ export function WorkshopPage({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  useEffect(() => {
+    setActiveReviewId(initialReviewId);
+  }, [initialReviewId]);
+
   const activePrompt = lesson.zaojuPrompts[selectedPromptIdx] ?? lesson.zaojuPrompts[0];
 
   const liveIssues: LintIssue[] = useMemo(
     () => lintZaojuSentence(sentenceInput, activePrompt?.word),
     [sentenceInput, activePrompt?.word]
+  );
+
+  const activeReview: UnitReviewData = useMemo(
+    () => BOOK5_REVIEWS.find((r) => r.id === activeReviewId) ?? BOOK5_REVIEWS[0],
+    [activeReviewId]
   );
 
   const handleSaveZaoju = async () => {
@@ -120,63 +139,71 @@ export function WorkshopPage({
   };
 
   const handleSendTrapToFsrs = async (charOrWord: string) => {
-    const id = `c-${charOrWord}`;
-    const existing = await db.studyRecords.get(id);
+    const direct = resolveLexemeId(charOrWord);
+    const firstChar = Array.from(charOrWord)[0];
+    const resolved =
+      (direct && LEXEME_MAP.has(direct) ? direct : undefined) ??
+      (firstChar ? resolveLexemeId(firstChar) : undefined);
+    if (!resolved || !LEXEME_MAP.has(resolved)) return;
+    const existing = await db.studyRecords.get(resolved);
     if (!existing) {
-      await db.studyRecords.put(createInitialRecord(id, new Date(), 'cloze'));
+      await db.studyRecords.put(createInitialRecord(resolved, new Date(), 'cloze'));
       onRefreshData();
     }
+  };
+
+  const handleJumpToZaojuWord = (word: string, targetLessonId: string) => {
+    const targetLesson = getLessonById(targetLessonId);
+    const matchIdx = targetLesson.zaojuPrompts.findIndex(
+      (p) => p.word.includes(word) || word.includes(p.word)
+    );
+    setLessonId(targetLesson.id);
+    setSelectedPromptIdx(matchIdx >= 0 ? matchIdx : 0);
+    setSavedMsg(null);
+    setAiResult(null);
+    setSubTab('zaoju');
   };
 
   return (
     <div className="space-y-5">
       {/* Sub-navigation + Lesson Selector */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1">
-          {(
-            [
-              { id: 'grammar', label: '语法 · Grammar & 扩展' },
-              { id: 'zaoju', label: '造句 · Writing Coach' },
-              { id: 'review1', label: '综合练习(一) · Review 1' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setSubTab(tab.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                subTab === tab.id
-                  ? 'bg-[var(--seal)] text-white'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {subTab !== 'review1' && (
-          <div className="flex gap-1.5">
-            {UNIT1_LESSONS.map((l) => (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1">
+            {(
+              [
+                { id: 'grammar', label: '语法 · Grammar & 扩展' },
+                { id: 'zaoju', label: '造句 · Writing Coach' },
+                { id: 'reviews', label: '综合练习 & 总练习 · Reviews' },
+              ] as const
+            ).map((tab) => (
               <button
-                key={l.id}
+                key={tab.id}
                 type="button"
-                onClick={() => {
-                  setLessonId(l.id);
-                  setSelectedPromptIdx(0);
-                  setSavedMsg(null);
-                  setAiResult(null);
-                }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
-                  lessonId === l.id
-                    ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
-                    : 'bg-[var(--surface)] border-[var(--border)]'
+                onClick={() => setSubTab(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  subTab === tab.id
+                    ? 'bg-[var(--seal)] text-white'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
-                L{l.number} · {l.title}
+                {tab.label}
               </button>
             ))}
           </div>
+        </div>
+
+        {subTab !== 'reviews' && (
+          <LessonPicker
+            selectedLessonId={lessonId}
+            onSelectLesson={(id) => {
+              setLessonId(id);
+              setSelectedPromptIdx(0);
+              setSavedMsg(null);
+              setAiResult(null);
+              setShowModels(false);
+            }}
+          />
         )}
       </div>
 
@@ -185,9 +212,13 @@ export function WorkshopPage({
         <div className="space-y-5">
           {lesson.grammar.map((g) => {
             const step = snowballStep[g.id] ?? 1;
-            const slotIdx = subSelections[g.id] ?? (g.substitution ? g.substitution.slots.map(() => 0) : []);
+            const slotIdx =
+              subSelections[g.id] ?? (g.substitution ? g.substitution.slots.map(() => 0) : []);
             const builtSentence = g.substitution
-              ? g.substitution.template.replace(/\{(\d+)\}/g, (_m, i) => g.substitution!.slots[Number(i)]?.[slotIdx[Number(i)] ?? 0] ?? '')
+              ? g.substitution.template.replace(
+                  /\{(\d+)\}/g,
+                  (_m, i) => g.substitution!.slots[Number(i)]?.[slotIdx[Number(i)] ?? 0] ?? ''
+                )
               : '';
 
             return (
@@ -202,7 +233,8 @@ export function WorkshopPage({
                 </div>
 
                 <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--border)] px-3.5 py-2.5 text-xs">
-                  <strong className="text-[var(--amber)]">Common L1 / Slide Pitfall:</strong> {g.l1Pitfall}
+                  <strong className="text-[var(--amber)]">Common L1 / Slide Pitfall:</strong>{' '}
+                  {g.l1Pitfall}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -267,7 +299,9 @@ export function WorkshopPage({
                       <span className="text-base font-bold">{builtSentence}</span>
                       <button
                         type="button"
-                        onClick={() => playMandarinAudio({ text: builtSentence, voice: settings.voiceGender })}
+                        onClick={() =>
+                          playMandarinAudio({ text: builtSentence, voice: settings.voiceGender })
+                        }
                         className="p-2 rounded-lg bg-[var(--jade)] text-white shrink-0"
                         aria-label="Speak built sentence"
                       >
@@ -307,9 +341,14 @@ export function WorkshopPage({
             );
           })}
 
-          {/* Measure Word Reference Card */}
+          {/* Book 5 Measure Word Reference Card */}
           <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
-            <h2 className="text-base font-semibold">Unit 1 Measure Word Quick Reference (量词表)</h2>
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-base font-semibold">
+                Book 5 Measure Word Quick Reference (量词表 · {BOOK5_MEASURE_WORD_REFERENCE.length} MWs)
+              </h2>
+              <span className="text-xs text-[var(--ink-muted)]">Units 1–4</span>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
@@ -321,9 +360,11 @@ export function WorkshopPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {MEASURE_WORD_REFERENCE.map((row) => (
+                  {BOOK5_MEASURE_WORD_REFERENCE.map((row) => (
                     <tr key={row.mw} className="border-b border-[var(--border)]/60">
-                      <td className="py-2 pr-3 font-kaiti text-lg font-bold text-[var(--seal)]">{row.mw}</td>
+                      <td className="py-2 pr-3 font-kaiti text-lg font-bold text-[var(--seal)]">
+                        {row.mw}
+                      </td>
                       <td className="py-2 pr-3 font-mono">{row.pinyin}</td>
                       <td className="py-2 pr-3 font-medium">{row.nouns}</td>
                       <td className="py-2 text-[var(--ink-muted)]">{row.pitfall}</td>
@@ -343,7 +384,7 @@ export function WorkshopPage({
             <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  Target Word ({lesson.title})
+                  Target Word (L{lesson.number} · {lesson.title})
                 </div>
                 <div className="flex flex-wrap gap-2 mt-2">
                   {lesson.zaojuPrompts.map((pr, idx) => (
@@ -539,219 +580,977 @@ export function WorkshopPage({
         </div>
       )}
 
-      {/* TAB 3: UNIT 1 REVIEW (综合练习一) */}
-      {subTab === 'review1' && (
+      {/* TAB 3: UNIT REVIEWS 1–4 & FINAL REVIEW */}
+      {subTab === 'reviews' && (
         <div className="space-y-5">
-          {/* 1. Component Formation (照例子写一写, p. 25) */}
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
-            <h2 className="text-base font-semibold">1. Component Builder (照例子写一写 · 采+艹→菜)</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {UNIT1_COMPONENT_DRILL.map((item) => {
-                const picked = compAnswers[item.id];
-                const correct = picked === item.radical;
+          {/* 5-Review Switcher */}
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {BOOK5_REVIEWS.map((rev) => {
+                const active = rev.id === activeReview.id;
+                const shortLabel =
+                  rev.id === 'final-review'
+                    ? '总练习 · Final Review'
+                    : `综合练习(${['一', '二', '三', '四'][rev.unitNumber! - 1]}) · Unit ${rev.unitNumber}`;
                 return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2"
+                  <button
+                    key={rev.id}
+                    type="button"
+                    onClick={() => setActiveReviewId(rev.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                      active
+                        ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
+                        : 'bg-[var(--bg)] text-[var(--ink)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+                    }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-kaiti text-2xl font-bold">
-                        {item.base} + {picked ?? '□'} → {correct ? item.target : '?'}
-                      </span>
-                      {correct && (
-                        <span className="text-xs font-mono text-[var(--jade)]">{item.pinyin}</span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {item.radicalChoices.map((rad) => (
-                        <button
-                          key={rad}
-                          type="button"
-                          onClick={() => setCompAnswers((p) => ({ ...p, [item.id]: rad }))}
-                          className={`px-2 py-1 rounded-lg text-xs border ${
-                            picked === rad
-                              ? rad === item.radical
-                                ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-bold'
-                                : 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
-                              : 'border-[var(--border)] bg-[var(--surface)]'
-                          }`}
-                        >
-                          {rad}
-                        </button>
-                      ))}
-                    </div>
-                    {picked && !correct && (
-                      <div className="text-[11px] text-[var(--seal)]">Try another semantic radical!</div>
-                    )}
-                    {correct && (
-                      <div className="text-[11px] text-[var(--jade)]">{item.gloss}</div>
-                    )}
-                  </div>
+                    {shortLabel}
+                  </button>
                 );
               })}
             </div>
-          </section>
+            <div>
+              <h2 className="text-lg font-bold">{activeReview.title}</h2>
+              <p className="text-xs text-[var(--ink-muted)]">{activeReview.subtitle}</p>
+            </div>
+          </div>
 
-          {/* 2. Collocations (连一连 组词语, p. 26) */}
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
-            <h2 className="text-base font-semibold">2. Collocation Matcher (连一连，组词语)</h2>
-            {[UNIT1_COLLOCATIONS_GROUP1, UNIT1_COLLOCATIONS_GROUP2].map((group, gIdx) => {
-              const rights = group.map((x) => x.right);
-              return (
-                <div key={gIdx} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                  {group.map((item) => {
-                    const chosen = collocSelections[item.id];
-                    const ok = chosen === item.right;
+          {/* 1. Pinyin Dictation */}
+          {activeReview.pinyinDictation && activeReview.pinyinDictation.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">看拼音写词语 · Pinyin Dictation</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {activeReview.pinyinDictation.map((item) => {
+                  const val = (dictInputs[item.id] ?? '').trim();
+                  const isCorrect = val === item.answer;
+                  const revealed = dictRevealed[item.id];
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-sm text-[var(--seal)]">
+                          {item.pinyin}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            playMandarinAudio({ text: item.answer, voice: settings.voiceGender })
+                          }
+                          className="p-1 rounded hover:bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                          aria-label={`Hear ${item.pinyin}`}
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="text-[var(--ink-muted)]">{item.gloss}</div>
+                      <input
+                        type="text"
+                        value={dictInputs[item.id] ?? ''}
+                        onChange={(e) =>
+                          setDictInputs((p) => ({ ...p, [item.id]: e.target.value }))
+                        }
+                        placeholder="输入汉字..."
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm"
+                      />
+                      <div className="flex items-center justify-between">
+                        {val ? (
+                          <span
+                            className={`font-semibold ${
+                              isCorrect ? 'text-[var(--jade)]' : 'text-[var(--amber)]'
+                            }`}
+                          >
+                            {isCorrect ? '✓ 正确 Correct!' : 'Keep checking'}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDictRevealed((p) => ({ ...p, [item.id]: !p[item.id] }))
+                          }
+                          className="text-[11px] text-[var(--ink-muted)] underline"
+                        >
+                          {revealed ? `答案: ${item.answer}` : 'Show Answer'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 2. Pronunciation MCQs */}
+          {activeReview.pronunciationMcqs && activeReview.pronunciationMcqs.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">给带点字选择正确读音 · Pronunciation Check</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {activeReview.pronunciationMcqs.map((q, idx) => {
+                  const picked = pronAnswers[q.id];
+                  const ok = picked === q.correct;
+                  return (
+                    <div
+                      key={q.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-sm font-semibold">
+                          <span className="font-mono text-xs text-[var(--ink-muted)] mr-1.5">
+                            ({idx + 1})
+                          </span>
+                          {q.promptSentence}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            playMandarinAudio({
+                              text: q.promptSentence.replace(/[【】]/g, ''),
+                              voice: settings.voiceGender,
+                            })
+                          }
+                          className="p-1 rounded hover:bg-[var(--surface-muted)] text-[var(--ink-muted)] shrink-0"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {q.options.map((opt) => {
+                          const chosen = picked === opt.key;
+                          const isRight = opt.key === q.correct;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => setPronAnswers((p) => ({ ...p, [q.id]: opt.key }))}
+                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono ${
+                                picked
+                                  ? isRight
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-bold'
+                                    : chosen
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      : 'border-[var(--border)] opacity-60'
+                                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
+                              }`}
+                            >
+                              {opt.key}. {opt.text}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {picked && (
+                        <div className={`text-xs ${ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                          {ok ? '✓ ' : `Answer: ${q.correct}. `}
+                          {q.explanation}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 3. Component Formation / Extraction */}
+          {activeReview.componentDrills && activeReview.componentDrills.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">
+                {activeReview.componentDrills[0]?.mode === 'extract-radical'
+                  ? '写出偏旁再组字 · Radical Extract & Build'
+                  : '加偏旁组字 · Component Builder'}
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {activeReview.componentDrills.map((item) => {
+                  const picked = compAnswers[item.id];
+                  const correct = picked === item.radical;
+                  const isExtract = item.mode === 'extract-radical';
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-kaiti text-xl font-bold">
+                          {isExtract
+                            ? `${item.base} (${picked ?? '□'}) → ${correct ? item.target : '?'}`
+                            : `${item.base} + ${picked ?? '□'} → ${correct ? item.target : '?'}`}
+                        </span>
+                        {correct && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              playMandarinAudio({ text: item.target, voice: settings.voiceGender })
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-mono text-[var(--jade)]"
+                          >
+                            {item.pinyin}
+                            <Volume2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {item.radicalChoices.map((rad) => (
+                          <button
+                            key={rad}
+                            type="button"
+                            onClick={() => setCompAnswers((p) => ({ ...p, [item.id]: rad }))}
+                            className={`px-2 py-1 rounded-lg text-xs border ${
+                              picked === rad
+                                ? rad === item.radical
+                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-bold'
+                                  : 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                : 'border-[var(--border)] bg-[var(--surface)]'
+                            }`}
+                          >
+                            {rad}
+                          </button>
+                        ))}
+                      </div>
+                      {picked && !correct && (
+                        <div className="text-[11px] text-[var(--seal)]">
+                          {isExtract
+                            ? `Look at the semantic radical inside “${item.base}”!`
+                            : 'Try another semantic radical!'}
+                        </div>
+                      )}
+                      {correct && (
+                        <div className="text-[11px] text-[var(--jade)]">{item.gloss}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 4. Collocations */}
+          {activeReview.collocationGroups && activeReview.collocationGroups.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+              <h3 className="text-base font-semibold">连一连，组词语 · Collocation Matcher</h3>
+              {activeReview.collocationGroups.map((group, gIdx) => {
+                const rights = group.map((x) => x.right);
+                return (
+                  <div key={gIdx} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {group.map((item) => {
+                      const chosen = collocSelections[item.id];
+                      const ok = chosen === item.right;
+                      return (
+                        <div
+                          key={item.id}
+                          className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2 text-xs"
+                        >
+                          <div className="font-semibold text-sm">
+                            {item.left} +{' '}
+                            <span className={ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}>
+                              {chosen ?? '___'}
+                            </span>
+                          </div>
+                          <select
+                            aria-label={`Match for ${item.left}`}
+                            value={chosen ?? ''}
+                            onChange={(e) =>
+                              setCollocSelections((p) => ({ ...p, [item.id]: e.target.value }))
+                            }
+                            className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                          >
+                            <option value="">Select…</option>
+                            {rights.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                          {chosen && (
+                            <div className={ok ? 'text-[var(--jade)] font-medium' : 'text-[var(--seal)]'}>
+                              {ok ? `${item.result} (${item.gloss})` : 'Mismatch — try another'}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </section>
+          )}
+
+          {/* 5. Typo Fixes (改错别字) */}
+          {activeReview.typoFixes && activeReview.typoFixes.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">改正错别字 · Character Typo Fixes</h3>
+              <div className="space-y-3">
+                {activeReview.typoFixes.map((item, idx) => {
+                  const cur = typoInputs[item.id] ?? item.wrongChars.map(() => '');
+                  const allFilled = cur.every((v) => v.trim().length > 0);
+                  const allRight = item.rightChars.every((rc, i) => cur[i]?.trim() === rc);
+                  const showHint = typoHints[item.id];
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2.5 text-sm"
+                    >
+                      <div className="font-medium">
+                        <span className="font-mono text-xs text-[var(--ink-muted)] mr-2">
+                          ({idx + 1})
+                        </span>
+                        {item.promptSentence}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                        {item.wrongChars.map((wc, wIdx) => (
+                          <label key={wIdx} className="inline-flex items-center gap-1.5">
+                            <span className="text-[var(--seal)] font-semibold">【{wc}】→</span>
+                            <input
+                              type="text"
+                              maxLength={2}
+                              value={cur[wIdx] ?? ''}
+                              onChange={(e) => {
+                                const next = [...cur];
+                                next[wIdx] = e.target.value;
+                                setTypoInputs((p) => ({ ...p, [item.id]: next }));
+                              }}
+                              placeholder="改"
+                              className="w-12 text-center px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-kaiti text-base"
+                            />
+                          </label>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTypoHints((p) => ({ ...p, [item.id]: !p[item.id] }))
+                          }
+                          className="ml-auto text-[11px] text-[var(--ink-muted)] underline"
+                        >
+                          {showHint ? 'Hide Hint & Answer' : 'Hint & Answer'}
+                        </button>
+                      </div>
+                      {allFilled && (
+                        <div className={`text-xs font-medium ${allRight ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                          {allRight
+                            ? `✓ 全部改对! ${item.hint}`
+                            : 'Check one or more replacements above.'}
+                        </div>
+                      )}
+                      {showHint && (
+                        <div className="text-xs text-[var(--ink-muted)] bg-[var(--surface)] px-3 py-2 rounded-lg border border-[var(--border)]">
+                          <strong className="text-[var(--jade)]">
+                            Answer: {item.rightChars.join(' / ')}
+                          </strong>{' '}
+                          — {item.hint}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 6. Cloze Banks */}
+          {activeReview.clozeBanks &&
+            activeReview.clozeBanks.map((group, gIdx) => (
+              <section
+                key={gIdx}
+                className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-base font-semibold">{group.title}</h3>
+                  <span className="text-xs font-mono text-[var(--ink-muted)]">
+                    Bank: {group.bank.join(' · ')}
+                  </span>
+                </div>
+                <div className="space-y-2.5">
+                  {group.items.map((item, idx) => {
+                    const picked = mwAnswers[item.id];
+                    const ok = picked === item.answer;
+                    const resolvable = Boolean(
+                      resolveLexemeId(item.answer) ?? resolveLexemeId(Array.from(item.answer)[0] ?? '')
+                    );
                     return (
                       <div
                         key={item.id}
-                        className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2 text-xs"
+                        className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm"
                       >
-                        <div className="font-semibold text-sm">
-                          {item.left} +{' '}
-                          <span className={ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}>
-                            {chosen ?? '___'}
+                        <div>
+                          <span className="font-mono text-xs text-[var(--ink-muted)] mr-2">
+                            ({idx + 1})
                           </span>
+                          {item.before}
+                          <select
+                            aria-label={`Blank ${item.id}`}
+                            value={picked ?? ''}
+                            onChange={(e) =>
+                              setMwAnswers((p) => ({ ...p, [item.id]: e.target.value }))
+                            }
+                            className="mx-1.5 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-semibold"
+                          >
+                            <option value="">__</option>
+                            {group.bank.map((mw) => (
+                              <option key={mw} value={mw}>
+                                {mw}
+                              </option>
+                            ))}
+                          </select>
+                          {item.after}
                         </div>
-                        <select
-                          aria-label={`Match for ${item.left}`}
-                          value={chosen ?? ''}
-                          onChange={(e) =>
-                            setCollocSelections((p) => ({ ...p, [item.id]: e.target.value }))
-                          }
-                          className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
-                        >
-                          <option value="">Select…</option>
-                          {rights.map((r) => (
-                            <option key={r} value={r}>
-                              {r}
-                            </option>
-                          ))}
-                        </select>
-                        {chosen && (
-                          <div className={ok ? 'text-[var(--jade)] font-medium' : 'text-[var(--seal)]'}>
-                            {ok ? `${item.result} (${item.gloss})` : 'Mismatch — try another'}
+                        {picked && (
+                          <div
+                            className={`text-xs flex items-center gap-2 ${
+                              ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'
+                            }`}
+                          >
+                            <span>
+                              {ok
+                                ? `✓ ${item.explanation}`
+                                : `Expected “${item.answer}” — ${item.explanation}`}
+                            </span>
+                            {!ok && resolvable && (
+                              <button
+                                type="button"
+                                onClick={() => handleSendTrapToFsrs(item.answer)}
+                                className="px-2 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal)] font-semibold shrink-0"
+                              >
+                                + FSRS
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
                     );
                   })}
                 </div>
-              );
-            })}
-          </section>
+              </section>
+            ))}
 
-          {/* 3. Measure-Word Cloze (选词语填空, p. 26) */}
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-base font-semibold">3. Measure-Word Cloze (选词语填空)</h2>
-              <span className="text-xs font-mono text-[var(--ink-muted)]">
-                Bank: {UNIT1_MW_BANK.join(' · ')}
-              </span>
-            </div>
-            <div className="space-y-2.5">
-              {UNIT1_MW_CLOZE.map((item, idx) => {
-                const picked = mwAnswers[item.id];
-                const ok = picked === item.answer;
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm"
-                  >
-                    <div>
-                      <span className="font-mono text-xs text-[var(--ink-muted)] mr-2">({idx + 1})</span>
-                      {item.before}
-                      <select
-                        aria-label={`Blank ${idx + 1}`}
-                        value={picked ?? ''}
-                        onChange={(e) => setMwAnswers((p) => ({ ...p, [item.id]: e.target.value }))}
-                        className="mx-1.5 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-semibold"
-                      >
-                        <option value="">__</option>
-                        {UNIT1_MW_BANK.map((mw) => (
-                          <option key={mw} value={mw}>
-                            {mw}
-                          </option>
-                        ))}
-                      </select>
-                      {item.after}
+          {/* 7. Word-Order MCQs */}
+          {activeReview.wordOrderMcqs && activeReview.wordOrderMcqs.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">选择填空 · Word-Order Drills</h3>
+              <div className="space-y-3">
+                {activeReview.wordOrderMcqs.map((q, idx) => {
+                  const picked = mcqAnswers[q.id];
+                  const ok = picked === q.correct;
+                  return (
+                    <div
+                      key={q.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-2.5"
+                    >
+                      <div className="text-sm font-semibold">
+                        ({idx + 1}) {q.prompt}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {q.options.map((opt) => {
+                          const chosen = picked === opt.key;
+                          const isRight = opt.key === q.correct;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => {
+                                setMcqAnswers((p) => ({ ...p, [q.id]: opt.key }));
+                                if (isRight) {
+                                  playMandarinAudio({ text: opt.text, voice: settings.voiceGender });
+                                }
+                              }}
+                              className={`text-left px-3 py-2 rounded-xl border text-xs ${
+                                picked
+                                  ? isRight
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-semibold'
+                                    : chosen
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      : 'border-[var(--border)] opacity-60'
+                                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
+                              }`}
+                            >
+                              <span className="font-mono font-bold mr-1.5">{opt.key}.</span>
+                              {opt.text}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {picked && (
+                        <div className={`text-xs ${ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                          {ok ? 'Correct! ' : `Answer: ${q.correct}. `}
+                          {q.ruleNote}
+                        </div>
+                      )}
                     </div>
-                    {picked && (
-                      <div className={`text-xs flex items-center gap-2 ${ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
-                        <span>{ok ? `✓ ${item.explanation}` : `Expected “${item.answer}” — ${item.explanation}`}</span>
-                        {!ok && (
-                          <button
-                            type="button"
-                            onClick={() => handleSendTrapToFsrs(item.answer)}
-                            className="px-2 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal)] font-semibold shrink-0"
-                          >
-                            + FSRS
-                          </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 8. Scrambles (连词成句) */}
+          {activeReview.scrambles && activeReview.scrambles.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">连词成句 · Sentence Scramble</h3>
+              <div className="space-y-3">
+                {activeReview.scrambles.map((item, idx) => {
+                  const pickedIndices = scramblePicks[item.id] ?? [];
+                  const sortedIndices = [...item.chunks.keys()].sort((a, b) => {
+                    const ca = item.chunks[a];
+                    const cb = item.chunks[b];
+                    if (ca === '。') return 1;
+                    if (cb === '。') return -1;
+                    return ca.localeCompare(cb, 'zh-Hans-CN');
+                  });
+                  const built = pickedIndices.map((i) => item.chunks[i]).join('');
+                  const isSolved = built === item.correctSentence;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3 text-sm"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono text-[var(--ink-muted)]">
+                          ({idx + 1}) {item.hint}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setScramblePicks((p) => ({ ...p, [item.id]: [] }))}
+                          className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)] hover:text-[var(--seal)]"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Reset
+                        </button>
+                      </div>
+
+                      <div className="min-h-[42px] rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2 flex flex-wrap items-center gap-1.5">
+                        {pickedIndices.length === 0 ? (
+                          <span className="text-xs text-[var(--ink-muted)]">
+                            Tap word chunks below in order…
+                          </span>
+                        ) : (
+                          pickedIndices.map((chunkIdx, pos) => (
+                            <button
+                              key={`${chunkIdx}-${pos}`}
+                              type="button"
+                              onClick={() =>
+                                setScramblePicks((p) => ({
+                                  ...p,
+                                  [item.id]: pickedIndices.filter((_, pIdx) => pIdx !== pos),
+                                }))
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] font-medium text-xs"
+                            >
+                              {item.chunks[chunkIdx]}
+                            </button>
+                          ))
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
 
-          {/* 4. Word-Order MCQs (选择填空, pp. 27–28) */}
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
-            <h2 className="text-base font-semibold">4. Word-Order Drills (选择填空)</h2>
-            <div className="space-y-3">
-              {UNIT1_WORD_ORDER_MCQS.map((q, idx) => {
-                const picked = mcqAnswers[q.id];
-                const ok = picked === q.correct;
-                return (
-                  <div
-                    key={q.id}
-                    className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-2.5"
-                  >
-                    <div className="text-sm font-semibold">
-                      ({idx + 1}) {q.prompt}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {q.options.map((opt) => {
-                        const chosen = picked === opt.key;
-                        const isRight = opt.key === q.correct;
-                        return (
-                          <button
-                            key={opt.key}
-                            type="button"
-                            onClick={() => {
-                              setMcqAnswers((p) => ({ ...p, [q.id]: opt.key }));
-                              if (isRight) {
-                                playMandarinAudio({ text: opt.text, voice: settings.voiceGender });
+                      <div className="flex flex-wrap gap-2">
+                        {sortedIndices.map((origIdx) => {
+                          const used = pickedIndices.includes(origIdx);
+                          return (
+                            <button
+                              key={origIdx}
+                              type="button"
+                              disabled={used}
+                              onClick={() =>
+                                setScramblePicks((p) => ({
+                                  ...p,
+                                  [item.id]: [...pickedIndices, origIdx],
+                                }))
                               }
-                            }}
-                            className={`text-left px-3 py-2 rounded-xl border text-xs ${
-                              picked
-                                ? isRight
-                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-semibold'
-                                  : chosen
-                                    ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
-                                    : 'border-[var(--border)] opacity-60'
-                                : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
-                            }`}
-                          >
-                            <span className="font-mono font-bold mr-1.5">{opt.key}.</span>
-                            {opt.text}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {picked && (
-                      <div className={`text-xs ${ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
-                        {ok ? 'Correct! ' : `Answer: ${q.correct}. `}
-                        {q.ruleNote}
+                              className={`px-3 py-1.5 rounded-xl border text-xs font-medium ${
+                                used
+                                  ? 'opacity-35 border-[var(--border)] bg-[var(--surface-muted)]'
+                                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
+                              }`}
+                            >
+                              {item.chunks[origIdx]}
+                            </button>
+                          );
+                        })}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+
+                      {pickedIndices.length === item.chunks.length && (
+                        <div
+                          className={`text-xs flex items-center justify-between gap-2 font-medium ${
+                            isSolved ? 'text-[var(--jade)]' : 'text-[var(--seal)]'
+                          }`}
+                        >
+                          <span>
+                            {isSolved
+                              ? `✓ ${item.correctSentence}`
+                              : `Not quite yet — expected: ${item.correctSentence}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              playMandarinAudio({
+                                text: item.correctSentence,
+                                voice: settings.voiceGender,
+                              })
+                            }
+                            className="p-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 9. Sentence Corrections (改病句) with Live Linter */}
+          {activeReview.sentenceCorrections && activeReview.sentenceCorrections.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">修改病句 · Fix the Ill-Formed Sentence</h3>
+              <div className="space-y-3">
+                {activeReview.sentenceCorrections.map((item, idx) => {
+                  const val = correctionInputs[item.id] ?? '';
+                  const revealed = correctionRevealed[item.id];
+                  const lintCheck = val.trim() ? lintZaojuSentence(val) : [];
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-2.5 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono text-xs text-[var(--ink-muted)] mr-1.5">
+                            ({idx + 1})
+                          </span>
+                          <span className="line-through text-[var(--seal)] font-medium">
+                            {item.wrongSentence}
+                          </span>
+                        </div>
+                        {item.trapWord && (
+                          <span className="px-2 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber)] text-[11px] font-semibold">
+                            Trap: {item.trapWord}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) =>
+                            setCorrectionInputs((p) => ({ ...p, [item.id]: e.target.value }))
+                          }
+                          placeholder="Type the corrected sentence..."
+                          className="flex-1 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCorrectionRevealed((p) => ({ ...p, [item.id]: !p[item.id] }))
+                          }
+                          className="px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold shrink-0"
+                        >
+                          {revealed ? 'Hide Model' : 'Compare Model'}
+                        </button>
+                      </div>
+                      {val.trim() && (
+                        <div className="text-xs">
+                          {lintCheck.length === 0 ? (
+                            <span className="text-[var(--jade)]">✓ Linter sees no structural traps in your fix.</span>
+                          ) : (
+                            <span className="text-[var(--amber)]">
+                              Linter tip: {lintCheck[0].message}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {revealed && (
+                        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2 font-semibold text-[var(--jade)]">
+                            <span>Model: {item.modelCorrection}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playMandarinAudio({
+                                  text: item.modelCorrection,
+                                  voice: settings.voiceGender,
+                                })
+                              }
+                            >
+                              <Volume2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-[var(--ink-muted)]">{item.explanation}</div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 10. Sentence Rewrites */}
+          {activeReview.rewrites && activeReview.rewrites.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">改写句子 · Sentence Transformation</h3>
+              <div className="space-y-3">
+                {activeReview.rewrites.map((item, idx) => {
+                  const val = rewriteInputs[item.id] ?? '';
+                  const revealed = rewriteRevealed[item.id];
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-2 text-sm"
+                    >
+                      <div>
+                        <span className="font-mono text-xs text-[var(--ink-muted)] mr-1.5">
+                          ({idx + 1})
+                        </span>
+                        <span className="font-semibold">{item.prompt}</span>
+                      </div>
+                      <div className="text-xs text-[var(--amber)] font-medium">{item.cue}</div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) =>
+                            setRewriteInputs((p) => ({ ...p, [item.id]: e.target.value }))
+                          }
+                          placeholder="Write your transformation..."
+                          className="flex-1 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRewriteRevealed((p) => ({ ...p, [item.id]: !p[item.id] }))
+                          }
+                          className="px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold shrink-0"
+                        >
+                          {revealed ? 'Hide Model' : 'Show Model'}
+                        </button>
+                      </div>
+                      {revealed && (
+                        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 text-xs space-y-1">
+                          <div className="flex items-center justify-between font-semibold text-[var(--jade)]">
+                            <span>Model: {item.modelAnswer}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playMandarinAudio({
+                                  text: item.modelAnswer,
+                                  voice: settings.voiceGender,
+                                })
+                              }
+                            >
+                              <Volume2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-[var(--ink-muted)]">{item.explanation}</div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 11. True / False Story Checks */}
+          {activeReview.trueFalseItems && activeReview.trueFalseItems.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">判断对错 · True / False Comprehension</h3>
+              <div className="space-y-2.5">
+                {activeReview.trueFalseItems.map((item, idx) => {
+                  const picked = tfAnswers[item.id];
+                  const answered = picked !== undefined;
+                  const isRight = picked === item.isTrue;
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2 text-sm"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono text-xs text-[var(--ink-muted)] mr-1.5">
+                            ({idx + 1})
+                          </span>
+                          {item.statement}
+                        </div>
+                        <div className="flex gap-1.5 shrink-0">
+                          {([true, false] as const).map((val) => (
+                            <button
+                              key={String(val)}
+                              type="button"
+                              onClick={() => setTfAnswers((p) => ({ ...p, [item.id]: val }))}
+                              className={`px-3 py-1 rounded-lg border text-xs font-bold ${
+                                answered
+                                  ? item.isTrue === val
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                                    : picked === val
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      : 'border-[var(--border)] opacity-55'
+                                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
+                              }`}
+                            >
+                              {val ? '√ True' : '× False'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {answered && (
+                        <div className={`text-xs ${isRight ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                          {item.explanation}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 12. Short Reading Passage */}
+          {activeReview.shortPassage && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-base font-semibold">{activeReview.shortPassage.title}</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    playMandarinAudio({
+                      text: activeReview.shortPassage!.paragraphs.join(' '),
+                      voice: settings.voiceGender,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  Listen All
+                </button>
+              </div>
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-2.5 text-sm leading-relaxed">
+                {activeReview.shortPassage.paragraphs.map((p, i) => (
+                  <p key={i}>{p}</p>
+                ))}
+              </div>
+              <div className="space-y-2.5">
+                {activeReview.shortPassage.questions.map((q, idx) => {
+                  const picked = tfAnswers[q.id];
+                  const answered = picked !== undefined;
+                  const isRight = picked === q.isTrue;
+                  return (
+                    <div
+                      key={q.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2 text-sm"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono text-xs text-[var(--ink-muted)] mr-1.5">
+                            ({idx + 1})
+                          </span>
+                          {q.statement}
+                        </div>
+                        <div className="flex gap-1.5 shrink-0">
+                          {([true, false] as const).map((val) => (
+                            <button
+                              key={String(val)}
+                              type="button"
+                              onClick={() => setTfAnswers((p) => ({ ...p, [q.id]: val }))}
+                              className={`px-3 py-1 rounded-lg border text-xs font-bold ${
+                                answered
+                                  ? q.isTrue === val
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                                    : picked === val
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      : 'border-[var(--border)] opacity-55'
+                                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
+                              }`}
+                            >
+                              {val ? '√ True' : '× False'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {answered && (
+                        <div className={`text-xs ${isRight ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                          {q.explanation}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 13. Integrated Cloze Passage (总练习 p. 118) */}
+          {activeReview.clozePassage && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+              <h3 className="text-base font-semibold">{activeReview.clozePassage.title}</h3>
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 text-sm leading-loose">
+                {activeReview.clozePassage.segments.map((seg, i) => {
+                  if (!seg.blank) return <span key={i}>{seg.text}</span>;
+                  const b = seg.blank;
+                  const picked = clozePassageAnswers[b.id];
+                  const ok = picked === b.answer;
+                  return (
+                    <select
+                      key={b.id}
+                      aria-label={`Dialogue blank ${b.id}`}
+                      value={picked ?? ''}
+                      onChange={(e) =>
+                        setClozePassageAnswers((p) => ({ ...p, [b.id]: e.target.value }))
+                      }
+                      className={`mx-1 px-2 py-0.5 rounded-lg border font-semibold text-xs ${
+                        picked
+                          ? ok
+                            ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                            : 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                          : 'bg-[var(--surface)] border-[var(--border)]'
+                      }`}
+                    >
+                      <option value="">__</option>
+                      {b.choices.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })}
+              </div>
+              <div className="space-y-1.5 text-xs">
+                {activeReview.clozePassage.segments.map((seg) => {
+                  if (!seg.blank) return null;
+                  const b = seg.blank;
+                  const picked = clozePassageAnswers[b.id];
+                  if (!picked) return null;
+                  const ok = picked === b.answer;
+                  return (
+                    <div key={b.id} className={ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}>
+                      <strong>{b.answer}:</strong> {b.explanation}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 14. Review Zaoju Practice Links */}
+          {activeReview.zaojuWords && activeReview.zaojuWords.length > 0 && (
+            <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+              <h3 className="text-base font-semibold">造句专项练习 · Click to Practice in 造句 Coach</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {activeReview.zaojuWords.map((zw) => (
+                  <button
+                    key={zw.word}
+                    type="button"
+                    onClick={() => handleJumpToZaojuWord(zw.word, zw.lessonId)}
+                    className="text-left p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)] space-y-1"
+                  >
+                    <div className="font-semibold text-sm text-[var(--seal)]">{zw.word}</div>
+                    <div className="text-xs text-[var(--ink-muted)]">{zw.hint}</div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </div>

@@ -1,15 +1,15 @@
 # Zhongwen Book 5 Studio (中文第五册)
 
-A local-first Mandarin study studio built for **Phase 1** of *Zhongwen* Book 5 (`Unit 1`: Lessons 1–3 + Unit 1 Review) and a 597-entry Books 1–4 Readiness Bridge.
+A local-first Mandarin study studio built for the **complete *Zhongwen* Book 5 curriculum** (`Units 1–4`, Lessons 1–12, Reviews 1–4, Final Review `总练习`), paired with a 597-entry Books 1–4 Readiness Bridge.
 
 ## Features
 
-- **Dashboard & Daily Queue**: Unit 1 mastery tracking, daily review limits, and FSRS v6 scheduling (`ts-fsrs`).
-- **Dual-Track Reader**: Parallel lesson reader with token-level pinyin/tone annotations, audio playback, and direct deep-linking to the Hanzi Lab.
-- **Hanzi Stroke Lab**: Interactive character stroke order animations and writing practice powered by `hanzi-writer` and `hanzi-writer-data`.
+- **Dashboard & Daily Queue**: Unit 1–4 progression switcher, per-unit/lesson FSRS enrollment, Four Strands 7-day study balance tracker, and daily FSRS v6 scheduling (`ts-fsrs`).
+- **Four-Register Smart Reader**: Main text, dialogue, reading passage, and parallel adult dialogue for all 12 lessons with adaptive pinyin hiding, token-level tone coloring, audio playback, shadowing recorder, and direct deep-linking to the Hanzi Lab.
+- **Hanzi Stroke Lab + Contrast Trainer**: Interactive stroke order animation and writing practice (`hanzi-writer` + offline stroke JSONs), plus a dedicated **比一比 Look-Alike (30 pairs)** & **多音字 Polyphone (24 chars)** Context Trainer.
 - **FSRS v6 Spaced Repetition**: Review queue stored locally in IndexedDB via Dexie (`dexie`), with JSON backup export/restore.
-- **Grammar & Zaoju Workshop**: Sentence-building practice, structural linting, and Unit 1 review exercises.
-- **Books 1–4 Readiness Diagnostic**: Prerequisite mastery bridge across 597 prior vocabulary and character entries.
+- **Grammar, 造句 Coach & Reviews Workshop**: Pattern snowball & substitution drills across Lessons 1–12, a 26-measure-word reference table, a 22-rule offline Tier-1 L2 sentence linter, and interactive drills for all 4 Unit Reviews (`综合练习 一–四`) plus the Final Review (`总练习`).
+- **Books 1–4 Readiness Diagnostic**: Prerequisite mastery bridge across 597 prior vocabulary/character entries filterable by Book 5 all-units or Units 1–4 individually.
 
 ## Quick Start
 

@@ -1,4 +1,17 @@
-import type { LookAlikePair } from '../types/curriculum.ts';
+import type {
+  CollocationMatchItem,
+  ComponentBuilderItem,
+  LookAlikePair,
+  MeasureWordClozeItem,
+  WordOrderMcqItem,
+} from '../types/curriculum.ts';
+
+export type {
+  CollocationMatchItem,
+  ComponentBuilderItem,
+  MeasureWordClozeItem,
+  WordOrderMcqItem,
+};
 
 export const UNIT1_LOOK_ALIKES: LookAlikePair[] = [
   {
@@ -75,16 +88,6 @@ export const UNIT1_LOOK_ALIKES: LookAlikePair[] = [
   },
 ];
 
-export interface ComponentBuilderItem {
-  id: string;
-  base: string;
-  radical: string;
-  target: string;
-  pinyin: string;
-  gloss: string;
-  radicalChoices: string[];
-}
-
 export const UNIT1_COMPONENT_DRILL: ComponentBuilderItem[] = [
   { id: 'cb-1', base: '采', radical: '艹', target: '菜', pinyin: 'cài', gloss: 'vegetable / dish', radicalChoices: ['艹', '氵', '革', '车'] },
   { id: 'cb-2', base: '圭', radical: '革', target: '鞋', pinyin: 'xié', gloss: 'shoe', radicalChoices: ['革', '鱼', '木', '力'] },
@@ -94,15 +97,6 @@ export const UNIT1_COMPONENT_DRILL: ComponentBuilderItem[] = [
   { id: 'cb-6', base: '两', radical: '车', target: '辆', pinyin: 'liàng', gloss: 'vehicle MW', radicalChoices: ['车', '革', '鱼', '木'] },
   { id: 'cb-7', base: '工', radical: '力', target: '功', pinyin: 'gōng', gloss: 'merit / success (or 纟→红)', radicalChoices: ['力', '氵', '艹', '鱼'] },
 ];
-
-export interface CollocationMatchItem {
-  id: string;
-  left: string;
-  right: string;
-  result: string;
-  pinyin: string;
-  gloss: string;
-}
 
 export const UNIT1_COLLOCATIONS_GROUP1: CollocationMatchItem[] = [
   { id: 'col-1a', left: '练习', right: '本', result: '练习本', pinyin: 'liànxíběn', gloss: 'exercise notebook' },
@@ -120,14 +114,6 @@ export const UNIT1_COLLOCATIONS_GROUP2: CollocationMatchItem[] = [
   { id: 'col-2e', left: '吃', right: '中国菜', result: '吃中国菜', pinyin: 'chī Zhōngguócài', gloss: 'eat Chinese food' },
 ];
 
-export interface MeasureWordClozeItem {
-  id: string;
-  before: string;
-  after: string;
-  answer: string;
-  explanation: string;
-}
-
 export const UNIT1_MW_BANK = ['行', '把', '辆', '支', '张', '顿', '位', '本'];
 
 export const UNIT1_MW_CLOZE: MeasureWordClozeItem[] = [
@@ -140,14 +126,6 @@ export const UNIT1_MW_CLOZE: MeasureWordClozeItem[] = [
   { id: 'mw-7a', before: '我在超市买了几', after: '圆珠笔', answer: '支', explanation: 'Stick-shaped pens take 支.' },
   { id: 'mw-7b', before: '和两', after: '练习本。', answer: '本', explanation: 'Bound notebooks/books take 本.' },
 ];
-
-export interface WordOrderMcqItem {
-  id: string;
-  prompt: string;
-  options: { key: 'A' | 'B' | 'C' | 'D'; text: string }[];
-  correct: 'A' | 'B' | 'C' | 'D';
-  ruleNote: string;
-}
 
 export const UNIT1_WORD_ORDER_MCQS: WordOrderMcqItem[] = [
   {

@@ -3,16 +3,18 @@ import {
   BookOpen,
   CheckCircle2,
   Compass,
+  GitCompare,
   Layers,
   PenTool,
   Plus,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
+import { useState } from 'react';
 import type { NavTab } from '../components/Layout.tsx';
 import {
-  PREREQS_CATALOG,
-  UNIT1_LESSONS,
+  BOOK5_UNITS,
+  getHanziLexemeId,
   UNIQUE_PREREQ_CATALOG,
 } from '../data/curriculum.ts';
 import type { AppSettings, PrereqStatusRecord } from '../lib/db.ts';
@@ -23,6 +25,7 @@ import {
   type ReviewLogEntry,
   type StudyRecord,
 } from '../lib/fsrs.ts';
+import type { UnitReviewData } from '../types/curriculum.ts';
 
 interface DashboardProps {
   records: StudyRecord[];
@@ -30,8 +33,19 @@ interface DashboardProps {
   logs: ReviewLogEntry[];
   queueInfo: DailyQueueResult;
   settings: AppSettings;
-  onNavigate: (tab: NavTab, opts?: { lessonId?: string; char?: string; workshopTab?: 'grammar' | 'zaoju' | 'review1' }) => void;
+  onNavigate: (
+    tab: NavTab,
+    opts?: {
+      lessonId?: string;
+      char?: string;
+      workshopTab?: 'grammar' | 'zaoju' | 'reviews';
+      reviewId?: UnitReviewData['id'];
+      hanziMode?: 'lesson' | 'contrast';
+      hanziContrastSubTab?: 'lookalikes' | 'polyphones';
+    }
+  ) => void;
   onEnrollLesson: (lessonId: string) => void;
+  onEnrollUnit: (unitNumber: number) => void;
 }
 
 const STRAND_META: Array<{
@@ -55,14 +69,19 @@ export function Dashboard({
   settings,
   onNavigate,
   onEnrollLesson,
+  onEnrollUnit,
 }: DashboardProps) {
+  const [selectedUnitNum, setSelectedUnitNum] = useState(1);
+
   const recordMap = new Map(records.map((r) => [r.lexemeId, r]));
   const prereqMap = new Map(prereqs.map((p) => [p.char, p.status]));
   const strands = computeFourStrands(logs);
 
-  const unit1Prereqs = UNIQUE_PREREQ_CATALOG.filter((p) => p.inUnit1);
-  const unit1KnownCount = unit1Prereqs.filter((p) => prereqMap.get(p.char) === 'known').length;
-  const unit1FlaggedCount = unit1Prereqs.filter((p) => prereqMap.get(p.char) === 'needs-review').length;
+  const book5Prereqs = UNIQUE_PREREQ_CATALOG.filter((p) => p.inBook5);
+  const book5KnownCount = book5Prereqs.filter((p) => prereqMap.get(p.char) === 'known').length;
+  const book5FlaggedCount = book5Prereqs.filter(
+    (p) => prereqMap.get(p.char) === 'needs-review'
+  ).length;
 
   const totalCatalogKnown = UNIQUE_PREREQ_CATALOG.filter(
     (p) => prereqMap.get(p.char) === 'known'
@@ -72,13 +91,25 @@ export function Dashboard({
     (a, b) => strands[a.key].pct - strands[b.key].pct
   )[0];
 
+  const activeUnit = BOOK5_UNITS.find((u) => u.number === selectedUnitNum) ?? BOOK5_UNITS[0];
+  const unitAllIds = Array.from(
+    new Set(
+      activeUnit.lessons.flatMap((l) => [
+        ...l.hanzi.map((h) => getHanziLexemeId(h)),
+        ...l.vocab.map((v) => v.id),
+      ])
+    )
+  );
+  const unitEnrolledCount = unitAllIds.filter((id) => recordMap.has(id)).length;
+  const unitFullyEnrolled = unitEnrolledCount === unitAllIds.length;
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <div className="text-xs font-semibold uppercase tracking-wider text-[var(--seal)]">
-            《中文》第五册 · Unit 1 Vertical Slice
+            《中文》第五册 · Full Book 5 Studio (12 Lessons · 4 Units)
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mt-0.5">
             Zhongwen Book 5 Studio
@@ -87,6 +118,31 @@ export function Dashboard({
             FSRS retention target {Math.round(settings.desiredRetention * 100)}% · Adaptive Pinyin ·
             Offline Hanzi strokes
           </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate('hanzi', {
+                hanziMode: 'contrast',
+                hanziContrastSubTab: 'polyphones',
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
+          >
+            <GitCompare className="w-3.5 h-3.5 text-[var(--amber)]" />
+            <span>比一比 &amp; 多音字 Trainer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate('workshop', { workshopTab: 'reviews', reviewId: 'final-review' })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+          >
+            <span>总练习 Final Review</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
@@ -151,14 +207,14 @@ export function Dashboard({
               Books 1–4 Readiness Bridge
             </div>
             <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-3xl font-bold font-mono">{unit1KnownCount}</span>
+              <span className="text-3xl font-bold font-mono">{book5KnownCount}</span>
               <span className="text-sm text-[var(--ink-muted)]">
-                / {unit1Prereqs.length} Unit 1 prereq Hanzi verified
+                / {book5Prereqs.length} Book 5 prereq Hanzi verified
               </span>
             </div>
             <p className="text-xs text-[var(--ink-muted)] mt-1.5">
-              {totalCatalogKnown} / {PREREQS_CATALOG.length} catalog entries cleared ·{' '}
-              {unit1FlaggedCount} flagged for Pinyin &amp; FSRS.
+              {totalCatalogKnown} / {UNIQUE_PREREQ_CATALOG.length} unique prereqs cleared ·{' '}
+              {book5FlaggedCount} flagged for Pinyin &amp; FSRS.
             </p>
           </div>
           <button
@@ -232,25 +288,64 @@ export function Dashboard({
         </div>
       </section>
 
-      {/* Unit 1 Lessons Progression */}
-      <section className="space-y-3">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-base font-semibold">Unit 1 Curriculum (第一单元)</h2>
-          <button
-            type="button"
-            onClick={() => onNavigate('workshop', { workshopTab: 'review1' })}
-            className="text-xs font-semibold text-[var(--seal)] hover:underline"
-          >
-            Open 综合练习(一) Review 1 →
-          </button>
+      {/* Book 5 Curriculum Progression */}
+      <section className="space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {BOOK5_UNITS.map((unit) => {
+              const active = unit.number === activeUnit.number;
+              return (
+                <button
+                  key={unit.id}
+                  type="button"
+                  onClick={() => setSelectedUnitNum(unit.number)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                    active
+                      ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
+                      : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {unit.titleZh}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!unitFullyEnrolled && (
+              <button
+                type="button"
+                onClick={() => onEnrollUnit(activeUnit.number)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Enroll Unit {activeUnit.number} ({unitAllIds.length - unitEnrolledCount} left)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                onNavigate('workshop', { workshopTab: 'reviews', reviewId: activeUnit.reviewId })
+              }
+              className="text-xs font-semibold text-[var(--seal)] hover:underline"
+            >
+              Open 综合练习({['一', '二', '三', '四'][activeUnit.number - 1]}) Review {activeUnit.number} →
+            </button>
+          </div>
+        </div>
+
+        <div className="text-xs text-[var(--ink-muted)]">
+          {activeUnit.title} — {activeUnit.subtitle}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {UNIT1_LESSONS.map((lesson) => {
-            const ids = [
-              ...lesson.hanzi.map((h) => `c-${h.char}`),
-              ...lesson.vocab.map((v) => v.id),
-            ];
+          {activeUnit.lessons.map((lesson) => {
+            const ids = Array.from(
+              new Set([
+                ...lesson.hanzi.map((h) => getHanziLexemeId(h)),
+                ...lesson.vocab.map((v) => v.id),
+              ])
+            );
             const enrolledCount = ids.filter((id) => recordMap.has(id)).length;
             const masteredCount = ids.filter(
               (id) => (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2
