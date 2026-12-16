@@ -8,6 +8,7 @@ import {
   type StudyRecord,
 } from './fsrs.ts';
 import type { PinyinMode } from './pinyinTools.ts';
+import type { QuizAttemptRecord } from './quizEngine.ts';
 import type { LintIssue } from './zaojuLinter.ts';
 
 export type PrereqKnowledgeStatus = 'unknown' | 'known' | 'needs-review';
@@ -67,6 +68,7 @@ class ZhongwenDatabase extends Dexie {
   prereqStatus!: Table<PrereqStatusRecord, string>;
   reviewLogs!: Table<ReviewLogEntry, number>;
   zaojuEntries!: Table<ZaojuEntry, number>;
+  quizAttempts!: Table<QuizAttemptRecord, number>;
   settings!: Table<SettingRow, string>;
 
   constructor() {
@@ -76,6 +78,14 @@ class ZhongwenDatabase extends Dexie {
       prereqStatus: 'char, status, updatedAt',
       reviewLogs: '++id, lexemeId, strand, timestamp',
       zaojuEntries: '++id, lessonId, targetWord, createdAt',
+      settings: 'key',
+    });
+    this.version(2).stores({
+      studyRecords: 'lexemeId, skillStage, lastReviewedAt',
+      prereqStatus: 'char, status, updatedAt',
+      reviewLogs: '++id, lexemeId, strand, timestamp',
+      zaojuEntries: '++id, lessonId, targetWord, createdAt',
+      quizAttempts: '++id, quizId, takenAt',
       settings: 'key',
     });
   }
@@ -157,6 +167,10 @@ export async function logStudyActivity(
   });
 }
 
+export async function saveQuizAttempt(attempt: QuizAttemptRecord): Promise<number> {
+  return db.quizAttempts.add(attempt);
+}
+
 export async function trackWordTap(lexemeId: string): Promise<{ tapCount: number; autoAdded: boolean }> {
   const existing = await db.studyRecords.get(lexemeId);
   if (existing) {
@@ -191,17 +205,21 @@ export interface BackupPayload {
   prereqStatus: PrereqStatusRecord[];
   reviewLogs: ReviewLogEntry[];
   zaojuEntries: ZaojuEntry[];
+  /** Optional for forward/backward compatibility with older backup files. */
+  quizAttempts?: QuizAttemptRecord[];
   settings: AppSettings;
 }
 
 export async function exportBackupJson(): Promise<string> {
-  const [studyRecords, prereqStatus, reviewLogs, zaojuEntries, settings] = await Promise.all([
-    db.studyRecords.toArray(),
-    db.prereqStatus.toArray(),
-    db.reviewLogs.toArray(),
-    db.zaojuEntries.toArray(),
-    loadSettings(),
-  ]);
+  const [studyRecords, prereqStatus, reviewLogs, zaojuEntries, quizAttempts, settings] =
+    await Promise.all([
+      db.studyRecords.toArray(),
+      db.prereqStatus.toArray(),
+      db.reviewLogs.toArray(),
+      db.zaojuEntries.toArray(),
+      db.quizAttempts.toArray(),
+      loadSettings(),
+    ]);
 
   const payload: BackupPayload = {
     schemaVersion: 1,
@@ -210,6 +228,7 @@ export async function exportBackupJson(): Promise<string> {
     prereqStatus,
     reviewLogs,
     zaojuEntries,
+    quizAttempts,
     settings,
   };
   return JSON.stringify(payload, null, 2);
@@ -228,17 +247,19 @@ export async function importBackupJson(rawText: string): Promise<{ restoredRecor
 
   await db.transaction(
     'rw',
-    [db.studyRecords, db.prereqStatus, db.reviewLogs, db.zaojuEntries, db.settings],
+    [db.studyRecords, db.prereqStatus, db.reviewLogs, db.zaojuEntries, db.quizAttempts, db.settings],
     async () => {
       await db.studyRecords.clear();
       await db.prereqStatus.clear();
       await db.reviewLogs.clear();
       await db.zaojuEntries.clear();
+      await db.quizAttempts.clear();
 
       if (revivedRecords.length > 0) await db.studyRecords.bulkPut(revivedRecords);
       if (parsed.prereqStatus?.length) await db.prereqStatus.bulkPut(parsed.prereqStatus);
       if (parsed.reviewLogs?.length) await db.reviewLogs.bulkPut(parsed.reviewLogs);
       if (parsed.zaojuEntries?.length) await db.zaojuEntries.bulkPut(parsed.zaojuEntries);
+      if (parsed.quizAttempts?.length) await db.quizAttempts.bulkPut(parsed.quizAttempts);
       if (parsed.settings) await saveSettings(parsed.settings);
     }
   );

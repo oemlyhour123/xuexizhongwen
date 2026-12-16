@@ -121,3 +121,59 @@ button:active:not(:disabled),
 .tone-3 { color: var(--tone-3); }
 .tone-4 { color: var(--tone-4); }
 .tone-5 { color: var(--tone-5); }
+
+/* Visible keyboard focus ring (mouse/touch clicks stay clean) */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--seal);
+  outline-offset: 2px;
+  border-radius: 0.5rem;
+}
+
+/* Karaoke "running box" that follows the currently spoken word in the Reader */
+.reader-running-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  border-radius: 0.75rem;
+  border: 2px solid var(--jade);
+  background: var(--jade-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jade) 14%, transparent);
+  transition:
+    transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: transform, width, height;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-running-box {
+    transition: none;
+  }
+  button:active:not(:disabled),
+  [role="button"]:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* Simple entrance for quiz feedback panels */
+@keyframes quiz-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.quiz-fade-in {
+  animation: quiz-fade-in 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quiz-fade-in {
+    animation: none;
+  }
+}

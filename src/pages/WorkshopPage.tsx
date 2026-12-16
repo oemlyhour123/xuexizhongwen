@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Eye,
+  ListChecks,
   RotateCcw,
   Send,
   Sparkles,
@@ -28,6 +29,7 @@ interface WorkshopPageProps {
   settings: AppSettings;
   zaojuEntries: ZaojuEntry[];
   onRefreshData: () => void;
+  onOpenQuiz?: (reviewId: UnitReviewData['id']) => void;
 }
 
 export function WorkshopPage({
@@ -37,6 +39,7 @@ export function WorkshopPage({
   settings,
   zaojuEntries,
   onRefreshData,
+  onOpenQuiz,
 }: WorkshopPageProps) {
   const [subTab, setSubTab] = useState<WorkshopTab>(initialSubTab);
   const [lessonId, setLessonId] = useState(initialLessonId);
@@ -608,9 +611,21 @@ export function WorkshopPage({
                 );
               })}
             </div>
-            <div>
-              <h2 className="text-lg font-bold">{activeReview.title}</h2>
-              <p className="text-xs text-[var(--ink-muted)]">{activeReview.subtitle}</p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold">{activeReview.title}</h2>
+                <p className="text-xs text-[var(--ink-muted)]">{activeReview.subtitle}</p>
+              </div>
+              {onOpenQuiz && (
+                <button
+                  type="button"
+                  onClick={() => onOpenQuiz(activeReview.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold hover:bg-[var(--seal)] hover:text-white transition-colors"
+                >
+                  <ListChecks className="w-3.5 h-3.5" />
+                  Take scored quiz 测验
+                </button>
+              )}
             </div>
           </div>
 

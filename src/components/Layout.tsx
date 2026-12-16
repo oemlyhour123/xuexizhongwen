@@ -4,6 +4,8 @@ import {
   Download,
   Home,
   Layers,
+  ListChecks,
+  Microscope,
   Moon,
   PenTool,
   RotateCcw,
@@ -15,7 +17,15 @@ import {
 import { useRef, useState, type ReactNode } from 'react';
 import { exportBackupJson, importBackupJson, type AppSettings } from '../lib/db.ts';
 
-export type NavTab = 'dashboard' | 'reader' | 'hanzi' | 'review' | 'workshop' | 'diagnostic';
+export type NavTab =
+  | 'dashboard'
+  | 'reader'
+  | 'hanzi'
+  | 'quiz'
+  | 'review'
+  | 'workshop'
+  | 'diagnostic'
+  | 'research';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -36,9 +46,11 @@ const NAV_ITEMS: Array<{
   { id: 'dashboard', zh: '首页', en: 'Home', icon: Home },
   { id: 'reader', zh: '课文', en: 'Reader', icon: BookOpen },
   { id: 'hanzi', zh: '生字', en: 'Hanzi Lab', icon: Layers },
+  { id: 'quiz', zh: '测验', en: 'Quiz', icon: ListChecks },
   { id: 'review', zh: '复习', en: 'FSRS Review', icon: RotateCcw },
   { id: 'workshop', zh: '造句', en: 'Grammar & 造句', icon: PenTool },
   { id: 'diagnostic', zh: '诊断', en: 'Bk 1–4 Bridge', icon: Compass },
+  { id: 'research', zh: '研究', en: 'Research & Limits', icon: Microscope },
 ];
 
 export function Layout({
@@ -114,6 +126,7 @@ export function Layout({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
+                aria-current={active ? 'page' : undefined}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
                   active
                     ? 'bg-[var(--seal-soft)] text-[var(--seal)] font-semibold'
@@ -190,7 +203,7 @@ export function Layout({
       </main>
 
       {/* Mobile Bottom Nav */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/95 backdrop-blur border-t border-[var(--border)] grid grid-cols-6">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/95 backdrop-blur border-t border-[var(--border)] grid grid-cols-8">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -199,14 +212,16 @@ export function Layout({
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className={`relative flex flex-col items-center justify-center py-2 text-[11px] ${
+              aria-label={`${item.zh} · ${item.en}`}
+              aria-current={active ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center py-2 min-h-[52px] text-[10px] leading-tight ${
                 active ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
               }`}
             >
               <Icon className="w-4 h-4 mb-0.5" />
               <span>{item.zh}</span>
               {item.id === 'review' && dueCount > 0 && (
-                <span className="absolute top-1 right-2 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal)] text-white text-[10px] font-mono">
+                <span className="absolute top-0.5 right-1 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal)] text-white text-[10px] font-mono">
                   {dueCount > 99 ? '99+' : dueCount}
                 </span>
               )}

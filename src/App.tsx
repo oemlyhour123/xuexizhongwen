@@ -17,7 +17,9 @@ import { buildDailyQueue, type ReviewLogEntry, type StudyRecord } from './lib/fs
 import { Dashboard } from './pages/Dashboard.tsx';
 import { DiagnosticPage } from './pages/DiagnosticPage.tsx';
 import { HanziLabPage } from './pages/HanziLabPage.tsx';
+import { QuizPage } from './pages/QuizPage.tsx';
 import { ReaderPage } from './pages/ReaderPage.tsx';
+import { ResearchPage } from './pages/ResearchPage.tsx';
 import { ReviewPage } from './pages/ReviewPage.tsx';
 import { WorkshopPage } from './pages/WorkshopPage.tsx';
 
@@ -25,6 +27,7 @@ export function App() {
   const [ready, setReady] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [lessonId, setLessonId] = useState('lesson-1');
+  const [quizId, setQuizId] = useState<string | undefined>(undefined);
   const [hanziChar, setHanziChar] = useState<string | undefined>(undefined);
   const [hanziMode, setHanziMode] = useState<'lesson' | 'contrast'>('lesson');
   const [hanziContrastSubTab, setHanziContrastSubTab] = useState<'lookalikes' | 'polyphones'>('lookalikes');
@@ -103,6 +106,7 @@ export function App() {
       char?: string;
       workshopTab?: 'grammar' | 'zaoju' | 'reviews';
       reviewId?: UnitReviewData['id'];
+      quizId?: string;
       hanziMode?: 'lesson' | 'contrast';
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
     }
@@ -121,6 +125,8 @@ export function App() {
     if (opts?.hanziContrastSubTab) setHanziContrastSubTab(opts.hanziContrastSubTab);
     if (opts?.workshopTab) setWorkshopTab(opts.workshopTab);
     if (opts?.reviewId) setReviewId(opts.reviewId);
+    if (opts?.quizId !== undefined) setQuizId(opts.quizId);
+    else if (tab === 'quiz') setQuizId(undefined);
     setActiveTab(tab);
   };
 
@@ -135,7 +141,10 @@ export function App() {
   return (
     <Layout
       activeTab={activeTab}
-      onSelectTab={(t) => setActiveTab(t)}
+      onSelectTab={(t) => {
+        if (t === 'quiz') setQuizId(undefined);
+        setActiveTab(t);
+      }}
       dueCount={queueInfo.queue.length}
       settings={settings}
       onUpdateSettings={handleUpdateSettings}
@@ -168,6 +177,7 @@ export function App() {
             setHanziMode('lesson');
             setActiveTab('hanzi');
           }}
+          onOpenQuiz={(lId) => handleNavigate('quiz', { quizId: lId, lessonId: lId })}
         />
       )}
 
@@ -180,6 +190,18 @@ export function App() {
           records={records}
           settings={settings}
           onRefreshData={refreshData}
+        />
+      )}
+
+      {activeTab === 'quiz' && (
+        <QuizPage
+          initialQuizId={quizId}
+          settings={settings}
+          onRefreshData={refreshData}
+          onOpenReader={(lId) => handleNavigate('reader', { lessonId: lId })}
+          onOpenReview={(revId) =>
+            handleNavigate('workshop', { workshopTab: 'reviews', reviewId: revId })
+          }
         />
       )}
 
@@ -203,6 +225,7 @@ export function App() {
           settings={settings}
           zaojuEntries={zaojuEntries}
           onRefreshData={refreshData}
+          onOpenQuiz={(revId) => handleNavigate('quiz', { quizId: revId })}
         />
       )}
 
@@ -213,6 +236,8 @@ export function App() {
           onRefreshData={refreshData}
         />
       )}
+
+      {activeTab === 'research' && <ResearchPage />}
     </Layout>
   );
 }

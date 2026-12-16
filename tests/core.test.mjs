@@ -23,10 +23,32 @@ import {
   State,
 } from '../src/lib/fsrs.ts';
 import {
+  charIndexFromFraction,
+  computeActiveTokenIndex,
+  firstSpokenTokenIndex,
+} from '../src/lib/karaoke.ts';
+import {
   matchToneNumberedPinyin,
   numberedToMarkedPinyin,
   shouldShowPinyin,
 } from '../src/lib/pinyinTools.ts';
+import {
+  computeQuizResult,
+  createRng,
+  hashString,
+  isAnswerCorrect,
+  normalizeQuizAnswer,
+  quizRatingForScore,
+  shuffleSeeded,
+} from '../src/lib/quizEngine.ts';
+import {
+  ALL_QUIZZES,
+  LESSON_QUIZZES,
+  QUIZ_BY_ID,
+  REVIEW_QUIZZES,
+  getQuizById,
+  shiftPinyinTone,
+} from '../src/data/quizBank.ts';
 import { lintZaojuSentence } from '../src/lib/zaojuLinter.ts';
 
 test('zaojuLinter catches real slide errors', () => {
@@ -217,4 +239,208 @@ test('Book 5 reviews, polyphones, look-alikes & measure word reference coverage'
   assert.equal(BOOK5_POLYPHONES.length, 24);
   assert.equal(BOOK5_LOOK_ALIKES.length, 30);
   assert.equal(BOOK5_MEASURE_WORD_REFERENCE.length, 26);
+});
+
+test('karaoke running-box maps character offsets to spoken tokens and skips punctuation', () => {
+  const tokens = [
+    { text: '前天', source: 'book1-4' }, // chars 0–1
+    { text: '，', source: 'punct' }, // char 2
+    { text: '我', source: 'book1-4' }, // char 3
+    { text: '和', source: 'book1-4' }, // char 4
+    { text: '妈妈', source: 'book1-4' }, // chars 5–6
+    { text: '。', source: 'punct' }, // char 7
+  ];
+  assert.equal(firstSpokenTokenIndex(tokens), 0);
+  assert.equal(computeActiveTokenIndex(tokens, 0), 0);
+  assert.equal(computeActiveTokenIndex(tokens, 1), 0);
+  assert.equal(computeActiveTokenIndex(tokens, 2), 2); // punctuation advances to next word
+  assert.equal(computeActiveTokenIndex(tokens, 3), 2);
+  assert.equal(computeActiveTokenIndex(tokens, 6), 4);
+  assert.equal(computeActiveTokenIndex(tokens, 7), 4); // trailing punctuation sticks to last word
+  assert.equal(computeActiveTokenIndex(tokens, 99), 4);
+  assert.equal(computeActiveTokenIndex([], 3), -1);
+  assert.equal(computeActiveTokenIndex([{ text: '。', source: 'punct' }], 0), 0);
+  assert.equal(
+    firstSpokenTokenIndex([
+      { text: '，', source: 'punct' },
+      { text: '我', source: 'book1-4' },
+    ]),
+    1
+  );
+  assert.equal(charIndexFromFraction(10, 0.5), 5);
+  assert.equal(charIndexFromFraction(10, 2), 10);
+  assert.equal(charIndexFromFraction(10, -1), 0);
+  assert.equal(charIndexFromFraction(0, 0.5), 0);
+});
+
+test('quiz engine grades normalized answers, scores skills, and maps scores to ratings', () => {
+  assert.equal(normalizeQuizAnswer('  练习本。'), '练习本');
+  assert.equal(normalizeQuizAnswer('Chāoshì'), 'chāoshì');
+
+  const fill = {
+    id: 'f1',
+    kind: 'fill-blank',
+    skill: 'Spelling',
+    prompt: '',
+    answer: '练习本',
+    acceptedAnswers: ['練習本'],
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(fill, ' 练习本 '), true);
+  assert.equal(isAnswerCorrect(fill, '練習本！'), true);
+  assert.equal(isAnswerCorrect(fill, '练 习 本'), true);
+  assert.equal(isAnswerCorrect(fill, '练习'), false);
+  assert.equal(isAnswerCorrect(fill, '   '), false);
+  assert.equal(isAnswerCorrect(fill, undefined), false);
+
+  const mcq = {
+    id: 'm1',
+    kind: 'mcq',
+    skill: 'Meaning',
+    prompt: '',
+    options: ['a', 'b', 'c'],
+    answer: 'b',
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(mcq, 'B'), true);
+  assert.equal(isAnswerCorrect(mcq, 'a'), false);
+
+  const tf = {
+    id: 't1',
+    kind: 'true-false',
+    skill: 'Meaning',
+    prompt: '',
+    options: ['true', 'false'],
+    answer: 'false',
+    explanation: '',
+  };
+
+  const res = computeQuizResult([fill, mcq, tf], { f1: '练习本', m1: 'a' });
+  assert.equal(res.total, 3);
+  assert.equal(res.answered, 2);
+  assert.equal(res.correct, 1);
+  assert.equal(res.scorePct, 33);
+  assert.deepEqual(res.wrongQuestionIds, ['m1', 't1']);
+  assert.deepEqual(
+    res.bySkill.find((s) => s.skill === 'Meaning'),
+    { skill: 'Meaning', correct: 0, total: 2 }
+  );
+
+  assert.equal(quizRatingForScore(90), 4);
+  assert.equal(quizRatingForScore(70), 3);
+  assert.equal(quizRatingForScore(40), 2);
+  assert.equal(quizRatingForScore(10), 1);
+
+  // Deterministic helpers used by the seeded quiz generator
+  assert.equal(hashString('lesson-1'), hashString('lesson-1'));
+  assert.notEqual(hashString('lesson-1'), hashString('lesson-2'));
+  assert.deepEqual(shuffleSeeded([1, 2, 3, 4, 5], 42), shuffleSeeded([1, 2, 3, 4, 5], 42));
+  const rng = createRng(7);
+  const a = rng();
+  const b = rng();
+  assert.ok(a >= 0 && a < 1 && b >= 0 && b < 1 && a !== b);
+});
+
+test('quiz bank covers every lesson and review with valid, auto-gradable questions', () => {
+  assert.equal(LESSON_QUIZZES.length, ALL_LESSONS.length);
+  assert.equal(REVIEW_QUIZZES.length, BOOK5_REVIEWS.length);
+  assert.equal(ALL_QUIZZES.length, 17);
+  assert.deepEqual(
+    LESSON_QUIZZES.map((q) => q.lessonId),
+    ALL_LESSONS.map((l) => l.id)
+  );
+  assert.deepEqual(
+    REVIEW_QUIZZES.map((q) => q.reviewId),
+    BOOK5_REVIEWS.map((r) => r.id)
+  );
+
+  const stripPunct = (s) =>
+    [...s].filter((ch) => !/[\s，。！？、；：,.!?]/.test(ch)).sort().join('');
+
+  for (const quiz of ALL_QUIZZES) {
+    assert.equal(getQuizById(quiz.id)?.id, quiz.id);
+    assert.ok(quiz.questions.length >= 14, `${quiz.id} should have at least 14 questions`);
+    assert.ok(
+      quiz.questions.some((q) => q.kind !== 'mcq'),
+      `${quiz.id} should mix question kinds`
+    );
+    const ids = new Set(quiz.questions.map((q) => q.id));
+    assert.equal(ids.size, quiz.questions.length, `${quiz.id} question ids must be unique`);
+
+    for (const q of quiz.questions) {
+      assert.ok(
+        q.skill && q.prompt && q.explanation && q.answer,
+        `${quiz.id}/${q.id} must include skill, prompt, explanation, answer`
+      );
+      if (q.kind === 'mcq') {
+        const options = q.options ?? [];
+        assert.ok(options.length >= 3, `${quiz.id}/${q.id} needs at least 3 options`);
+        assert.equal(
+          new Set(options).size,
+          options.length,
+          `${quiz.id}/${q.id} options must be unique`
+        );
+        assert.ok(
+          options.includes(q.answer),
+          `${quiz.id}/${q.id} answer must appear in options`
+        );
+      } else if (q.kind === 'true-false') {
+        assert.ok(q.answer === 'true' || q.answer === 'false');
+      } else if (q.kind === 'scramble') {
+        const chunks = q.chunks ?? [];
+        assert.ok(chunks.length >= 2, `${quiz.id}/${q.id} needs at least 2 scramble tiles`);
+        assert.equal(
+          stripPunct(chunks.join('')),
+          stripPunct(q.answer),
+          `${quiz.id}/${q.id} tiles must match the canonical sentence`
+        );
+      }
+      assert.equal(
+        isAnswerCorrect(q, q.answer),
+        true,
+        `${quiz.id}/${q.id} must accept its canonical answer`
+      );
+    }
+
+    const perfect = computeQuizResult(
+      quiz.questions,
+      Object.fromEntries(quiz.questions.map((q) => [q.id, q.answer]))
+    );
+    assert.equal(perfect.scorePct, 100, `${quiz.id} canonical answers should score 100%`);
+    assert.equal(perfect.wrongQuestionIds.length, 0);
+
+    const empty = computeQuizResult(quiz.questions, {});
+    assert.equal(empty.scorePct, 0);
+    assert.equal(empty.answered, 0);
+    assert.equal(empty.wrongQuestionIds.length, quiz.questions.length);
+  }
+
+  // Every lesson quiz includes typed spelling; reviews include varied drill conversions
+  assert.ok(
+    LESSON_QUIZZES.every((q) => q.questions.some((x) => x.kind === 'fill-blank')),
+    'every lesson quiz should include typed fill-blank spelling'
+  );
+  assert.ok(REVIEW_QUIZZES.some((q) => q.questions.some((x) => x.kind === 'scramble')));
+  assert.ok(REVIEW_QUIZZES.some((q) => q.questions.some((x) => x.kind === 'true-false')));
+  const finalReview = REVIEW_QUIZZES.find((q) => q.id === 'final-review');
+  assert.ok(finalReview && finalReview.questions.some((q) => q.skill.includes('Cumulative')));
+  assert.equal(QUIZ_BY_ID.size, 17);
+});
+
+test('quiz distractors shift pinyin tones and generation is deterministic per lesson', () => {
+  assert.notEqual(shiftPinyinTone('chāoshì', 1), 'chāoshì');
+  assert.notEqual(shiftPinyinTone('mǎi', 2), 'mǎi');
+
+  const first = LESSON_QUIZZES[0];
+  const second = LESSON_QUIZZES[0];
+  assert.deepEqual(
+    first.questions.map((q) => [q.id, q.answer]),
+    second.questions.map((q) => [q.id, q.answer])
+  );
+  const pinyinQ = first.questions.find((q) => q.skill.includes('Pinyin'));
+  assert.ok(pinyinQ);
+  assert.equal(pinyinQ.options.length, 4);
+  assert.ok(pinyinQ.options.includes(pinyinQ.answer));
+  const shifted = pinyinQ.options.filter((o) => o !== pinyinQ.answer);
+  assert.equal(new Set(shifted).size, 3);
 });

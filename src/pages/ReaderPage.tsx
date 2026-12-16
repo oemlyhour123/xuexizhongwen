@@ -4,6 +4,7 @@ import {
   EyeOff,
   Languages,
   Layers,
+  ListChecks,
   Mic,
   Pause,
   Play,
@@ -13,7 +14,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
@@ -27,9 +28,14 @@ import {
   createShadowingRecorder,
   playMandarinAudio,
   stopAllAudio,
+  type AudioProgressInfo,
   type ShadowingRecorder,
   type VoiceGender,
 } from '../lib/audio.ts';
+import {
+  computeActiveTokenIndex,
+  firstSpokenTokenIndex,
+} from '../lib/karaoke.ts';
 import {
   db,
   logStudyActivity,
@@ -52,6 +58,7 @@ interface ReaderPageProps {
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onRefreshData: () => void;
   onOpenInHanziLab: (char: string, lessonId: string) => void;
+  onOpenQuiz?: (lessonId: string) => void;
 }
 
 const PINYIN_MODES: Array<{ id: PinyinMode; label: string }> = [
@@ -69,6 +76,7 @@ export function ReaderPage({
   onUpdateSettings,
   onRefreshData,
   onOpenInHanziLab,
+  onOpenQuiz,
 }: ReaderPageProps) {
   const [lessonId, setLessonId] = useState(initialLessonId);
   const [register, setRegister] = useState<RegisterTab>('main');
@@ -80,6 +88,24 @@ export function ReaderPage({
   const [playingSentenceId, setPlayingSentenceId] = useState<string | null>(null);
   const [isPlayingAll, setIsPlayingAll] = useState(false);
   const [loopSentenceId, setLoopSentenceId] = useState<string | null>(null);
+
+  // Karaoke "running box" state: token currently being spoken + its measured box
+  const [spokenToken, setSpokenToken] = useState<{
+    sentenceId: string;
+    tokenIdx: number;
+  } | null>(null);
+  const [boxRect, setBoxRect] = useState<{
+    sentenceId: string;
+    tokenIdx: number;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [measureTick, setMeasureTick] = useState(0);
+  const playRunRef = useRef(0);
+  const sentenceTokensRef = useRef<Record<string, HTMLDivElement | null>>({});
+  const sentenceArticleRef = useRef<Record<string, HTMLElement | null>>({});
 
   const [selectedToken, setSelectedToken] = useState<{
     token: TextToken;
@@ -102,10 +128,18 @@ export function ReaderPage({
   useEffect(() => {
     recorderRef.current = createShadowingRecorder();
     return () => {
+      playRunRef.current += 1;
       playAllActiveRef.current = false;
       loopActiveRef.current = null;
       stopAllAudio();
     };
+  }, []);
+
+  // Re-measure the running box when the viewport resizes
+  useEffect(() => {
+    const onResize = () => setMeasureTick((t) => t + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   }, []);
 
   const lesson = getLessonById(lessonId);
@@ -143,74 +177,178 @@ export function ReaderPage({
 
   const sentencePlainText = (s: Sentence) => s.tokens.map((tk) => tk.text).join('');
 
+  const stopPlayback = () => {
+    playRunRef.current += 1;
+    playAllActiveRef.current = false;
+    loopActiveRef.current = null;
+    stopAllAudio();
+    setIsPlayingAll(false);
+    setPlayingSentenceId(null);
+    setLoopSentenceId(null);
+    setSpokenToken(null);
+  };
+
+  const beginSentenceKaraoke = (s: Sentence) => {
+    setPlayingSentenceId(s.id);
+    const firstIdx = firstSpokenTokenIndex(s.tokens);
+    setSpokenToken(firstIdx >= 0 ? { sentenceId: s.id, tokenIdx: firstIdx } : null);
+  };
+
+  const progressHandlerFor = (s: Sentence, runId: number) => (info: AudioProgressInfo) => {
+    if (playRunRef.current !== runId) return;
+    const tokenIdx = computeActiveTokenIndex(s.tokens, info.charIndex);
+    if (tokenIdx < 0) return;
+    setSpokenToken((prev) =>
+      prev && prev.sentenceId === s.id && prev.tokenIdx === tokenIdx
+        ? prev
+        : { sentenceId: s.id, tokenIdx }
+    );
+  };
+
+  // Measure the active token's box relative to its sentence container
+  useLayoutEffect(() => {
+    if (!spokenToken) {
+      setBoxRect(null);
+      return;
+    }
+    const container = sentenceTokensRef.current[spokenToken.sentenceId];
+    const el = container?.querySelector<HTMLElement>(
+      `[data-token-idx="${spokenToken.tokenIdx}"]`
+    );
+    if (!container || !el) {
+      setBoxRect(null);
+      return;
+    }
+    setBoxRect({
+      sentenceId: spokenToken.sentenceId,
+      tokenIdx: spokenToken.tokenIdx,
+      left: el.offsetLeft,
+      top: el.offsetTop,
+      width: el.offsetWidth,
+      height: el.offsetHeight,
+    });
+  }, [
+    spokenToken,
+    measureTick,
+    settings.pinyinMode,
+    settings.toneColors,
+    register,
+    lessonId,
+    showAllTranslations,
+    revealedIds,
+  ]);
+
+  // During Play All, keep the active sentence comfortably in view
+  useEffect(() => {
+    if (!playingSentenceId) return;
+    const el = sentenceArticleRef.current[playingSentenceId];
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const topBand = 132;
+    const bottomBand = 96;
+    if (rect.top < topBand || rect.bottom > window.innerHeight - bottomBand) {
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+    }
+  }, [playingSentenceId]);
+
   const handlePlaySentence = async (s: Sentence) => {
+    const runId = playRunRef.current + 1;
+    playRunRef.current = runId;
     playAllActiveRef.current = false;
     setIsPlayingAll(false);
     loopActiveRef.current = null;
     setLoopSentenceId(null);
 
-    setPlayingSentenceId(s.id);
+    beginSentenceKaraoke(s);
     const text = sentencePlainText(s);
-    await playMandarinAudio({ text, audioKey: s.audioKey, voice, rate });
+    await playMandarinAudio({
+      text,
+      audioKey: s.audioKey,
+      voice,
+      rate,
+      onProgress: progressHandlerFor(s, runId),
+    });
     await logStudyActivity(`read-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
     onRefreshData();
-    setPlayingSentenceId((prev) => (prev === s.id ? null : prev));
+    if (playRunRef.current === runId) {
+      setPlayingSentenceId(null);
+      setSpokenToken(null);
+    }
   };
 
   const handleToggleLoop = async (s: Sentence) => {
     if (loopSentenceId === s.id) {
-      loopActiveRef.current = null;
-      setLoopSentenceId(null);
-      setPlayingSentenceId(null);
-      stopAllAudio();
+      stopPlayback();
       return;
     }
 
+    const runId = playRunRef.current + 1;
+    playRunRef.current = runId;
     playAllActiveRef.current = false;
     setIsPlayingAll(false);
     loopActiveRef.current = s.id;
     setLoopSentenceId(s.id);
     const text = sentencePlainText(s);
 
-    while (loopActiveRef.current === s.id) {
-      setPlayingSentenceId(s.id);
-      await playMandarinAudio({ text, audioKey: s.audioKey, voice, rate });
+    while (loopActiveRef.current === s.id && playRunRef.current === runId) {
+      beginSentenceKaraoke(s);
+      await playMandarinAudio({
+        text,
+        audioKey: s.audioKey,
+        voice,
+        rate,
+        onProgress: progressHandlerFor(s, runId),
+      });
       await logStudyActivity(`shadow-${s.id}`, 'fluency', Math.max(4, Math.round(text.length * 0.4)));
-      if (loopActiveRef.current !== s.id) break;
+      if (loopActiveRef.current !== s.id || playRunRef.current !== runId) break;
       await new Promise((r) => setTimeout(r, 700));
     }
-    setPlayingSentenceId(null);
-    onRefreshData();
+    if (playRunRef.current === runId) {
+      loopActiveRef.current = null;
+      setLoopSentenceId(null);
+      setPlayingSentenceId(null);
+      setSpokenToken(null);
+      onRefreshData();
+    }
   };
 
   const handlePlayAll = async () => {
     if (isPlayingAll) {
-      playAllActiveRef.current = false;
-      setIsPlayingAll(false);
-      setPlayingSentenceId(null);
-      stopAllAudio();
+      stopPlayback();
       return;
     }
 
+    const runId = playRunRef.current + 1;
+    playRunRef.current = runId;
     loopActiveRef.current = null;
     setLoopSentenceId(null);
     playAllActiveRef.current = true;
     setIsPlayingAll(true);
 
     for (const s of sentences) {
-      if (!playAllActiveRef.current) break;
-      setPlayingSentenceId(s.id);
+      if (!playAllActiveRef.current || playRunRef.current !== runId) break;
+      beginSentenceKaraoke(s);
       const text = sentencePlainText(s);
-      await playMandarinAudio({ text, audioKey: s.audioKey, voice, rate });
+      await playMandarinAudio({
+        text,
+        audioKey: s.audioKey,
+        voice,
+        rate,
+        onProgress: progressHandlerFor(s, runId),
+      });
       await logStudyActivity(`listen-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
-      if (!playAllActiveRef.current) break;
+      if (!playAllActiveRef.current || playRunRef.current !== runId) break;
       await new Promise((r) => setTimeout(r, 400));
     }
 
-    playAllActiveRef.current = false;
-    setIsPlayingAll(false);
-    setPlayingSentenceId(null);
-    onRefreshData();
+    if (playRunRef.current === runId) {
+      playAllActiveRef.current = false;
+      setIsPlayingAll(false);
+      setPlayingSentenceId(null);
+      setSpokenToken(null);
+      onRefreshData();
+    }
   };
 
   const handleToggleRecord = async (sentenceId: string) => {
@@ -233,7 +371,7 @@ export function ReaderPage({
     }
 
     try {
-      stopAllAudio();
+      stopPlayback();
       setRecordingForId(sentenceId);
       await rec.start();
     } catch (err) {
@@ -255,6 +393,17 @@ export function ReaderPage({
         tapNotice = 'Added to FSRS review tracker';
       }
       onRefreshData();
+    }
+
+    // A tapped word takes over audio: clear any sentence playback UI first
+    if (playingSentenceId || isPlayingAll || loopSentenceId) {
+      playRunRef.current += 1;
+      playAllActiveRef.current = false;
+      loopActiveRef.current = null;
+      setIsPlayingAll(false);
+      setPlayingSentenceId(null);
+      setLoopSentenceId(null);
+      setSpokenToken(null);
     }
 
     setSelectedToken({ token: tok, lexemeId, tapNotice });
@@ -319,7 +468,7 @@ export function ReaderPage({
         <LessonPicker
           selectedLessonId={lessonId}
           onSelectLesson={(id) => {
-            stopAllAudio();
+            stopPlayback();
             setLessonId(id);
             setSelectedToken(null);
           }}
@@ -338,9 +487,7 @@ export function ReaderPage({
               key={tab.id}
               type="button"
               onClick={() => {
-                stopAllAudio();
-                setIsPlayingAll(false);
-                playAllActiveRef.current = false;
+                stopPlayback();
                 setRegister(tab.id);
               }}
               className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
@@ -441,7 +588,7 @@ export function ReaderPage({
           <button
             type="button"
             onClick={handlePlayAll}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl text-xs font-semibold ${
               isPlayingAll
                 ? 'bg-[var(--seal)] text-white'
                 : 'bg-[var(--jade)] text-white'
@@ -475,12 +622,25 @@ export function ReaderPage({
             </span>
           </h2>
           <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-            Tap any word for instant Pinyin, sandhi alerts, components &amp; 1-click FSRS tracking.
+            Tap any word for instant Pinyin, sandhi alerts &amp; FSRS tracking. While audio plays, the
+            running box follows each word.
           </p>
         </div>
-        <span className="text-xs text-[var(--ink-muted)] font-mono">
-          {sentences.length} segments
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-[var(--ink-muted)] font-mono">
+            {sentences.length} segments
+          </span>
+          {onOpenQuiz && (
+            <button
+              type="button"
+              onClick={() => onOpenQuiz(lessonId)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold hover:bg-[var(--seal)] hover:text-white transition-colors"
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              本课测验 Lesson Quiz
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Sentences Reader Stream */}
@@ -491,10 +651,17 @@ export function ReaderPage({
           const isRecording = recordingForId === s.id;
           const showTr = showAllTranslations || revealedIds.has(s.id);
           const recordedAudio = recordedUrls[s.id];
+          const activeTokenIdx =
+            isPlaying && spokenToken?.sentenceId === s.id ? spokenToken.tokenIdx : -1;
+          const overlayRect =
+            isPlaying && boxRect && boxRect.sentenceId === s.id ? boxRect : null;
 
           return (
             <article
               key={s.id}
+              ref={(el) => {
+                sentenceArticleRef.current[s.id] = el;
+              }}
               className={`rounded-2xl bg-[var(--surface)] border p-4 sm:p-5 transition-colors ${
                 isPlaying
                   ? 'border-[var(--seal)] ring-2 ring-[var(--seal-soft)]'
@@ -509,12 +676,32 @@ export function ReaderPage({
                     </div>
                   )}
 
-                  {/* Selectable prose with Ruby Pinyin */}
-                  <div className="flex flex-wrap items-end gap-x-1 gap-y-2 leading-relaxed text-[22px] sm:text-[24px]">
+                  {/* Selectable prose with Ruby Pinyin + karaoke running box */}
+                  <div
+                    ref={(el) => {
+                      sentenceTokensRef.current[s.id] = el;
+                    }}
+                    className="relative flex flex-wrap items-end gap-x-1 gap-y-2 leading-relaxed text-[22px] sm:text-[24px]"
+                  >
+                    {isPlaying && activeTokenIdx >= 0 && overlayRect && (
+                      <span
+                        aria-hidden="true"
+                        data-testid="reader-running-box"
+                        className="reader-running-box"
+                        style={{
+                          transform: `translate3d(${overlayRect.left}px, ${overlayRect.top}px, 0)`,
+                          width: overlayRect.width,
+                          height: overlayRect.height,
+                        }}
+                      />
+                    )}
                     {s.tokens.map((tok, idx) => {
                       if (tok.source === 'punct') {
                         return (
-                          <span key={idx} className="text-[var(--ink-muted)] select-text pb-0.5">
+                          <span
+                            key={idx}
+                            className="relative z-[1] text-[var(--ink-muted)] select-text pb-0.5"
+                          >
                             {tok.text}
                           </span>
                         );
@@ -523,13 +710,16 @@ export function ReaderPage({
                       const showPy = shouldShowPinyin(settings.pinyinMode, tok, visibilityState);
                       const isNewWord = tok.source === 'book5-new' || tok.source === 'book5-reading';
                       const isSelected = selectedToken?.token === tok;
+                      const isSpoken = isPlaying && activeTokenIdx === idx;
 
                       return (
                         <button
                           key={idx}
                           type="button"
+                          data-token-idx={idx}
                           onClick={() => handleTapToken(tok)}
-                          className={`group inline-flex flex-col items-center px-1 py-0.5 rounded-lg transition-colors ${
+                          aria-current={isSpoken ? 'true' : undefined}
+                          className={`group relative z-[1] inline-flex flex-col items-center px-1 py-0.5 rounded-lg transition-colors ${
                             isSelected
                               ? 'bg-[var(--seal-soft)] ring-1 ring-[var(--seal)]'
                               : 'hover:bg-[var(--surface-muted)]'
@@ -566,7 +756,7 @@ export function ReaderPage({
                   <button
                     type="button"
                     onClick={() => handlePlaySentence(s)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--surface-muted)] hover:bg-[var(--border)] text-xs font-medium"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg bg-[var(--surface-muted)] hover:bg-[var(--border)] text-xs font-medium"
                   >
                     <Volume2 className="w-3.5 h-3.5" />
                     Listen
@@ -574,7 +764,8 @@ export function ReaderPage({
                   <button
                     type="button"
                     onClick={() => handleToggleLoop(s)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border ${
+                    aria-pressed={isLooping}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-xs font-medium border ${
                       isLooping
                         ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
                         : 'border-[var(--border)] text-[var(--ink-muted)]'
@@ -586,7 +777,7 @@ export function ReaderPage({
                   <button
                     type="button"
                     onClick={() => handleToggleRecord(s.id)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-xs font-medium border ${
                       isRecording
                         ? 'bg-[var(--seal)] border-[var(--seal)] text-white animate-pulse'
                         : 'border-[var(--border)] text-[var(--ink-muted)]'
@@ -690,7 +881,7 @@ export function ReaderPage({
             <button
               type="button"
               onClick={() => playMandarinAudio({ text: selectedToken.token.text, voice, rate })}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium"
             >
               <Volume2 className="w-3.5 h-3.5" />
               Speak
@@ -700,7 +891,7 @@ export function ReaderPage({
               <button
                 type="button"
                 onClick={() => onOpenInHanziLab(matchedHanzi.char, matchedHanzi.lessonId)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium"
               >
                 <Layers className="w-3.5 h-3.5" />
                 Hanzi Lab ({matchedHanzi.char})
@@ -710,7 +901,7 @@ export function ReaderPage({
             <button
               type="button"
               onClick={() => handleTrackForReview(selectedToken.token, selectedToken.lexemeId)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
             >
               <Plus className="w-3.5 h-3.5" />
               Review in FSRS
@@ -719,7 +910,7 @@ export function ReaderPage({
             <button
               type="button"
               onClick={() => handleMarkKnown(selectedToken.token, selectedToken.lexemeId)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--jade-soft)] text-[var(--jade)] text-xs font-semibold"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg bg-[var(--jade-soft)] text-[var(--jade)] text-xs font-semibold"
             >
               <Check className="w-3.5 h-3.5" />
               Mark Known
