@@ -1,12 +1,22 @@
 import Dexie, { type Table } from 'dexie';
 import { ALL_LESSONS, BOOK5_UNITS, getHanziLexemeId } from '../data/curriculum.ts';
 import {
+  aggregateQuizOutcomes,
   createInitialRecord,
+  gradeRecord,
   reviveFsrsCard,
+  Rating,
   type LearningStrand,
+  type QuizOutcome,
   type ReviewLogEntry,
   type StudyRecord,
 } from './fsrs.ts';
+import {
+  CURRENT_BACKUP_SCHEMA_VERSION,
+  mergeImportedSettings,
+  migrateBackupPayload,
+  sanitizeSettingsForBackup,
+} from './backupFormat.ts';
 import type { PinyinMode } from './pinyinTools.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
 import type { LintIssue } from './zaojuLinter.ts';
@@ -43,6 +53,35 @@ export interface AppSettings {
   aiEndpoint?: string;
   aiApiKey?: string;
   aiModel?: string;
+  /** Apply quiz question outcomes to linked FSRS cards (opt-out). */
+  fsrsQuizBridge: boolean;
+  /** Persist shadowing recordings in IndexedDB (opt-out for privacy). */
+  saveShadowingClips: boolean;
+  /** Optional user-owned WebDAV backup endpoint. */
+  syncEndpoint?: string;
+  syncUsername?: string;
+  syncPassword?: string;
+}
+
+export interface ShadowingClipRecord {
+  id?: number;
+  lessonId: string;
+  sentenceId: string;
+  audioKey?: string;
+  blob: Blob;
+  mimeType: string;
+  transcript?: string;
+  score?: number;
+  createdAt: string;
+}
+
+export interface ItemFlagRecord {
+  id?: number;
+  quizId: string;
+  questionId: string;
+  quizTitle: string;
+  prompt: string;
+  createdAt: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -56,6 +95,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiEndpoint: '',
   aiApiKey: '',
   aiModel: 'gpt-4o-mini',
+  fsrsQuizBridge: true,
+  saveShadowingClips: true,
+  syncEndpoint: '',
+  syncUsername: '',
+  syncPassword: '',
 };
 
 interface SettingRow {
@@ -69,6 +113,8 @@ class ZhongwenDatabase extends Dexie {
   reviewLogs!: Table<ReviewLogEntry, number>;
   zaojuEntries!: Table<ZaojuEntry, number>;
   quizAttempts!: Table<QuizAttemptRecord, number>;
+  shadowingClips!: Table<ShadowingClipRecord, number>;
+  itemFlags!: Table<ItemFlagRecord, number>;
   settings!: Table<SettingRow, string>;
 
   constructor() {
@@ -88,8 +134,20 @@ class ZhongwenDatabase extends Dexie {
       quizAttempts: '++id, quizId, takenAt',
       settings: 'key',
     });
+    this.version(3).stores({
+      studyRecords: 'lexemeId, skillStage, lastReviewedAt',
+      prereqStatus: 'char, status, updatedAt',
+      reviewLogs: '++id, lexemeId, strand, timestamp',
+      zaojuEntries: '++id, lessonId, targetWord, createdAt',
+      quizAttempts: '++id, quizId, takenAt',
+      shadowingClips: '++id, lessonId, sentenceId, createdAt',
+      itemFlags: '++id, quizId, questionId, createdAt',
+      settings: 'key',
+    });
   }
 }
+
+export const SCHEMA_VERSIONS = [1, 2, 3] as const;
 
 export const db = new ZhongwenDatabase();
 
@@ -171,6 +229,76 @@ export async function saveQuizAttempt(attempt: QuizAttemptRecord): Promise<numbe
   return db.quizAttempts.add(attempt);
 }
 
+/** Writes Good/Again ratings from quiz question outcomes to linked FSRS cards. */
+export async function applyQuizOutcomesToFsrs(
+  outcomes: readonly QuizOutcome[],
+  desiredRetention = 0.88
+): Promise<{ updated: number; correct: number; missed: number }> {
+  const plan = aggregateQuizOutcomes(outcomes);
+  const now = new Date();
+  let updated = 0;
+  let correct = 0;
+  let missed = 0;
+  for (const { lexemeId, rating } of plan) {
+    const existing = await db.studyRecords.get(lexemeId);
+    const record = existing ?? createInitialRecord(lexemeId, now, 'recognize');
+    const { updated: next } = gradeRecord(record, rating, now, desiredRetention);
+    await db.studyRecords.put(next);
+    updated += 1;
+    if (rating === Rating.Good) correct += 1;
+    else missed += 1;
+  }
+  return { updated, correct, missed };
+}
+
+export async function saveShadowingClip(clip: ShadowingClipRecord): Promise<number> {
+  return db.shadowingClips.add(clip);
+}
+
+export async function getShadowingClipsForLesson(lessonId: string): Promise<ShadowingClipRecord[]> {
+  const rows = await db.shadowingClips.where('lessonId').equals(lessonId).toArray();
+  return rows.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+    return (b.id ?? 0) - (a.id ?? 0);
+  });
+}
+
+export async function deleteShadowingClip(id: number): Promise<void> {
+  await db.shadowingClips.delete(id);
+}
+
+export async function clearShadowingClips(): Promise<number> {
+  const count = await db.shadowingClips.count();
+  await db.shadowingClips.clear();
+  return count;
+}
+
+export async function updateLatestClipFeedback(
+  sentenceId: string,
+  transcript: string,
+  score: number
+): Promise<void> {
+  const clips = await db.shadowingClips.where('sentenceId').equals(sentenceId).toArray();
+  if (clips.length === 0) return;
+  clips.sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+  const latest = clips[0];
+  if (latest.id !== undefined) {
+    await db.shadowingClips.update(latest.id, { transcript, score });
+  }
+}
+
+export async function saveItemFlag(flag: ItemFlagRecord): Promise<number> {
+  return db.itemFlags.add(flag);
+}
+
+export async function listItemFlags(): Promise<ItemFlagRecord[]> {
+  return db.itemFlags.orderBy('createdAt').reverse().toArray();
+}
+
+export async function deleteItemFlag(id: number): Promise<void> {
+  await db.itemFlags.delete(id);
+}
+
 export async function trackWordTap(lexemeId: string): Promise<{ tapCount: number; autoAdded: boolean }> {
   const existing = await db.studyRecords.get(lexemeId);
   if (existing) {
@@ -199,7 +327,7 @@ export async function setPrereqKnowledge(char: string, status: PrereqKnowledgeSt
 }
 
 export interface BackupPayload {
-  schemaVersion: 1;
+  schemaVersion: number;
   exportedAt: string;
   studyRecords: StudyRecord[];
   prereqStatus: PrereqStatusRecord[];
@@ -207,60 +335,88 @@ export interface BackupPayload {
   zaojuEntries: ZaojuEntry[];
   /** Optional for forward/backward compatibility with older backup files. */
   quizAttempts?: QuizAttemptRecord[];
+  /** Item review flags (schema v2+). */
+  itemFlags?: ItemFlagRecord[];
   settings: AppSettings;
 }
 
 export async function exportBackupJson(): Promise<string> {
-  const [studyRecords, prereqStatus, reviewLogs, zaojuEntries, quizAttempts, settings] =
+  const [studyRecords, prereqStatus, reviewLogs, zaojuEntries, quizAttempts, itemFlags, settings] =
     await Promise.all([
       db.studyRecords.toArray(),
       db.prereqStatus.toArray(),
       db.reviewLogs.toArray(),
       db.zaojuEntries.toArray(),
       db.quizAttempts.toArray(),
+      db.itemFlags.toArray(),
       loadSettings(),
     ]);
 
   const payload: BackupPayload = {
-    schemaVersion: 1,
+    schemaVersion: CURRENT_BACKUP_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     studyRecords,
     prereqStatus,
     reviewLogs,
     zaojuEntries,
     quizAttempts,
-    settings,
+    itemFlags,
+    settings: sanitizeSettingsForBackup(settings as unknown as Record<string, unknown>) as unknown as AppSettings,
   };
   return JSON.stringify(payload, null, 2);
 }
 
 export async function importBackupJson(rawText: string): Promise<{ restoredRecords: number }> {
-  const parsed = JSON.parse(rawText) as Partial<BackupPayload>;
-  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.studyRecords)) {
-    throw new Error('Invalid backup file: expected schemaVersion 1.');
+  let rawPayload: unknown;
+  try {
+    rawPayload = JSON.parse(rawText);
+  } catch {
+    throw new Error('Invalid backup file: not valid JSON.');
   }
-
-  const revivedRecords: StudyRecord[] = parsed.studyRecords.map((r) => ({
+  const parsed = migrateBackupPayload(rawPayload);
+  const studyRecords = parsed.studyRecords as StudyRecord[];
+  const currentSettings = await loadSettings();
+  const mergedSettings = parsed.settings
+    ? mergeImportedSettings(
+        currentSettings as unknown as Record<string, unknown>,
+        parsed.settings
+      )
+    : null;
+  const revivedRecords: StudyRecord[] = studyRecords.map((r) => ({
     ...r,
     fsrsCard: reviveFsrsCard(r.fsrsCard),
   }));
 
   await db.transaction(
     'rw',
-    [db.studyRecords, db.prereqStatus, db.reviewLogs, db.zaojuEntries, db.quizAttempts, db.settings],
+    [
+      db.studyRecords,
+      db.prereqStatus,
+      db.reviewLogs,
+      db.zaojuEntries,
+      db.quizAttempts,
+      db.itemFlags,
+      db.settings,
+    ],
     async () => {
       await db.studyRecords.clear();
       await db.prereqStatus.clear();
       await db.reviewLogs.clear();
       await db.zaojuEntries.clear();
       await db.quizAttempts.clear();
+      await db.itemFlags.clear();
 
       if (revivedRecords.length > 0) await db.studyRecords.bulkPut(revivedRecords);
-      if (parsed.prereqStatus?.length) await db.prereqStatus.bulkPut(parsed.prereqStatus);
-      if (parsed.reviewLogs?.length) await db.reviewLogs.bulkPut(parsed.reviewLogs);
-      if (parsed.zaojuEntries?.length) await db.zaojuEntries.bulkPut(parsed.zaojuEntries);
-      if (parsed.quizAttempts?.length) await db.quizAttempts.bulkPut(parsed.quizAttempts);
-      if (parsed.settings) await saveSettings(parsed.settings);
+      if (parsed.prereqStatus.length)
+        await db.prereqStatus.bulkPut(parsed.prereqStatus as PrereqStatusRecord[]);
+      if (parsed.reviewLogs.length) await db.reviewLogs.bulkPut(parsed.reviewLogs as ReviewLogEntry[]);
+      if (parsed.zaojuEntries.length)
+        await db.zaojuEntries.bulkPut(parsed.zaojuEntries as ZaojuEntry[]);
+      if (parsed.quizAttempts.length)
+        await db.quizAttempts.bulkPut(parsed.quizAttempts as QuizAttemptRecord[]);
+      if (parsed.itemFlags.length)
+        await db.itemFlags.bulkPut(parsed.itemFlags as ItemFlagRecord[]);
+      if (mergedSettings) await saveSettings(mergedSettings as Partial<AppSettings>);
     }
   );
 

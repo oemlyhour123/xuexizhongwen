@@ -14,7 +14,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
@@ -38,13 +38,24 @@ import {
 } from '../lib/karaoke.ts';
 import {
   db,
+  deleteShadowingClip,
+  getShadowingClipsForLesson,
   logStudyActivity,
+  saveShadowingClip,
   setPrereqKnowledge,
   trackWordTap,
+  updateLatestClipFeedback,
   type AppSettings,
   type PrereqStatusRecord,
+  type ShadowingClipRecord,
 } from '../lib/db.ts';
 import { createInitialRecord, type StudyRecord } from '../lib/fsrs.ts';
+import {
+  createSpeechRecognizer,
+  scorePronunciation,
+  type PronunciationResult,
+  type SpeechRecognizer,
+} from '../lib/pronunciation.ts';
 import { shouldShowPinyin, type PinyinMode } from '../lib/pinyinTools.ts';
 import type { Sentence, TextToken } from '../types/curriculum.ts';
 
@@ -118,22 +129,59 @@ export function ReaderPage({
   const [recordingForId, setRecordingForId] = useState<string | null>(null);
   const [recordedUrls, setRecordedUrls] = useState<Record<string, string>>({});
   const [micError, setMicError] = useState<string | null>(null);
+  const [savedClips, setSavedClips] = useState<ShadowingClipRecord[]>([]);
+  const [listeningForId, setListeningForId] = useState<string | null>(null);
+  const [pronResults, setPronResults] = useState<Record<string, PronunciationResult>>({});
+  const [asrSupported, setAsrSupported] = useState(false);
+  const [timingSource, setTimingSource] = useState<string | null>(null);
+  const recognizerRef = useRef<SpeechRecognizer | null>(null);
+  const recordedUrlsRef = useRef<Record<string, string>>({});
   const loopActiveRef = useRef<string | null>(null);
   const playAllActiveRef = useRef(false);
+
+  const reloadClipsForLesson = useCallback(async () => {
+    try {
+      setSavedClips(await getShadowingClipsForLesson(lessonId));
+    } catch {
+      setSavedClips([]);
+    }
+  }, [lessonId]);
 
   useEffect(() => {
     setLessonId(initialLessonId);
   }, [initialLessonId]);
 
   useEffect(() => {
+    recordedUrlsRef.current = recordedUrls;
+  }, [recordedUrls]);
+
+  useEffect(() => {
     recorderRef.current = createShadowingRecorder();
+    const recognizer = createSpeechRecognizer();
+    recognizerRef.current = recognizer;
+    setAsrSupported(recognizer.isSupported);
     return () => {
       playRunRef.current += 1;
       playAllActiveRef.current = false;
       loopActiveRef.current = null;
+      recorderRef.current?.cancel();
+      Object.values(recordedUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
+      recordedUrlsRef.current = {};
       stopAllAudio();
     };
   }, []);
+
+  // Load persisted shadowing clips for the current lesson
+  useEffect(() => {
+    void reloadClipsForLesson();
+  }, [reloadClipsForLesson]);
+
+  // Refresh clips when Settings deletes all saved recordings
+  useEffect(() => {
+    const onClipsChanged = () => void reloadClipsForLesson();
+    window.addEventListener('zhongwen5-clips-changed', onClipsChanged);
+    return () => window.removeEventListener('zhongwen5-clips-changed', onClipsChanged);
+  }, [reloadClipsForLesson]);
 
   // Re-measure the running box when the viewport resizes
   useEffect(() => {
@@ -186,6 +234,7 @@ export function ReaderPage({
     setPlayingSentenceId(null);
     setLoopSentenceId(null);
     setSpokenToken(null);
+    setTimingSource(null);
   };
 
   const beginSentenceKaraoke = (s: Sentence) => {
@@ -196,7 +245,11 @@ export function ReaderPage({
 
   const progressHandlerFor = (s: Sentence, runId: number) => (info: AudioProgressInfo) => {
     if (playRunRef.current !== runId) return;
-    const tokenIdx = computeActiveTokenIndex(s.tokens, info.charIndex);
+    setTimingSource(info.timingSource ?? null);
+    const tokenIdx =
+      typeof info.tokenIndex === 'number' && info.tokenIndex >= 0
+        ? info.tokenIndex
+        : computeActiveTokenIndex(s.tokens, info.charIndex);
     if (tokenIdx < 0) return;
     setSpokenToken((prev) =>
       prev && prev.sentenceId === s.id && prev.tokenIdx === tokenIdx
@@ -360,13 +413,36 @@ export function ReaderPage({
     }
 
     if (recordingForId === sentenceId) {
-      const url = await rec.stop();
+      const result = await rec.stop();
       setRecordingForId(null);
-      if (url) {
-        setRecordedUrls((prev) => ({ ...prev, [sentenceId]: url }));
+      if (result) {
+        const oldUrl = recordedUrlsRef.current[sentenceId];
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+        setRecordedUrls((prev) => ({ ...prev, [sentenceId]: result.url }));
+        if (settings.saveShadowingClips) {
+          const sentence = sentences.find((s) => s.id === sentenceId);
+          try {
+            await saveShadowingClip({
+              lessonId,
+              sentenceId,
+              audioKey: sentence?.audioKey,
+              blob: result.blob,
+              mimeType: result.mimeType,
+              createdAt: new Date().toISOString(),
+            });
+            await reloadClipsForLesson();
+          } catch {
+            setMicError('Recording is available for this session only (local save failed).');
+          }
+        }
         await logStudyActivity(`rec-${sentenceId}`, 'output', 6);
         onRefreshData();
       }
+      return;
+    }
+
+    if (recordingForId) {
+      setMicError('Stop the current recording before starting another.');
       return;
     }
 
@@ -378,6 +454,68 @@ export function ReaderPage({
       setRecordingForId(null);
       setMicError(err instanceof Error ? err.message : 'Microphone permission denied.');
     }
+  };
+
+  const handleCheckPronunciation = async (s: Sentence) => {
+    const rec = recognizerRef.current;
+    if (!rec?.isSupported) {
+      setMicError('Speech recognition is not available in this browser.');
+      return;
+    }
+    if (recordingForId) {
+      setMicError('Stop the recording before checking pronunciation.');
+      return;
+    }
+    setMicError(null);
+    stopPlayback();
+    setListeningForId(s.id);
+    try {
+      const { transcript } = await rec.listenOnce(7000);
+      const target = sentencePlainText(s);
+      const targetPinyin = s.tokens
+        .filter((tk) => tk.source !== 'punct')
+        .map((tk) => tk.pinyin)
+        .join(' ');
+      const result = scorePronunciation(target, transcript, targetPinyin);
+      setPronResults((prev) => ({ ...prev, [s.id]: result }));
+      // Only attach feedback to a clip recorded in this session.
+      if (settings.saveShadowingClips && recordedUrlsRef.current[s.id]) {
+        await updateLatestClipFeedback(s.id, transcript, result.score);
+        await reloadClipsForLesson();
+      }
+    } catch (err) {
+      setMicError(err instanceof Error ? err.message : 'Pronunciation check failed.');
+    } finally {
+      setListeningForId(null);
+    }
+  };
+
+  const handleDeleteClip = async (id: number | undefined) => {
+    if (id === undefined) return;
+    const clip = savedClips.find((c) => c.id === id);
+    await deleteShadowingClip(id);
+    await reloadClipsForLesson();
+    if (clip) {
+      const remaining = savedClips.filter((c) => c.id !== id && c.sentenceId === clip.sentenceId);
+      const sessionUrl = recordedUrlsRef.current[clip.sentenceId];
+      if (remaining.length === 0 && sessionUrl) {
+        URL.revokeObjectURL(sessionUrl);
+        setRecordedUrls((prev) => {
+          const next = { ...prev };
+          delete next[clip.sentenceId];
+          return next;
+        });
+      }
+    }
+  };
+
+  const playClipBlob = (clip: ShadowingClipRecord) => {
+    const url = URL.createObjectURL(clip.blob);
+    const audio = new Audio(url);
+    const cleanup = () => URL.revokeObjectURL(url);
+    audio.onended = cleanup;
+    audio.onerror = cleanup;
+    void audio.play().catch(cleanup);
   };
 
   const handleTapToken = async (tok: TextToken) => {
@@ -605,6 +743,12 @@ export function ReaderPage({
           {micError}
         </div>
       )}
+      <p className="text-[11px] text-[var(--ink-muted)]">
+        Shadowing clips stay on this device in IndexedDB when “Save clips” is on (Settings) and
+        are not included in JSON backups or WebDAV sync. Pronunciation checks use the browser’s
+        speech service (it may send audio to that service), are not available in every browser,
+        and are rough hints — not graded scores.
+      </p>
 
       {/* Title Banner */}
       <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] px-5 py-4 flex flex-wrap items-baseline justify-between gap-2">
@@ -786,6 +930,22 @@ export function ReaderPage({
                     {isRecording ? <Square className="w-3 h-3" /> : <Mic className="w-3.5 h-3.5" />}
                     {isRecording ? 'Stop Rec' : 'Shadow'}
                   </button>
+                  {asrSupported && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckPronunciation(s)}
+                      disabled={listeningForId === s.id}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-xs font-medium border border-[var(--border)] text-[var(--ink-muted)] disabled:opacity-60"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      {listeningForId === s.id ? 'Listening…' : 'Check pron.'}
+                    </button>
+                  )}
+                  {isPlaying && timingSource === 'manifest' && (
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade)] text-[10px] font-semibold">
+                      Word-aligned timing
+                    </span>
+                  )}
                   {recordedAudio && (
                     <button
                       type="button"
@@ -820,6 +980,61 @@ export function ReaderPage({
                   {s.translation}
                 </p>
               )}
+
+              {pronResults[s.id] && (
+                <div className="mt-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      Pronunciation hint: {pronResults[s.id].score}% match
+                      {pronResults[s.id].usedPinyin ? ' (pinyin recognized)' : ''}
+                    </span>
+                    <span className="text-[10px] text-[var(--ink-muted)]">
+                      Rough ASR hint — not a graded score
+                    </span>
+                  </div>
+                  <div className="text-[var(--ink-muted)]">
+                    Heard: {pronResults[s.id].transcript || '(nothing)'}
+                  </div>
+                  {pronResults[s.id].missing.length > 0 && (
+                    <div className="text-[var(--amber)]">
+                      Missing: {pronResults[s.id].missing.join(' ')}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {savedClips
+                .filter((c) => c.sentenceId === s.id)
+                .slice(0, 3)
+                .map((clip) => (
+                  <div
+                    key={clip.id}
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-muted)] px-3 py-2 text-[11px]"
+                  >
+                    <span className="text-[var(--ink-muted)]">
+                      Saved clip · {new Date(clip.createdAt).toLocaleDateString()}
+                      {typeof clip.score === 'number' ? ` · ${clip.score}% hint` : ''}
+                      {clip.transcript ? ` · “${clip.transcript}”` : ''}
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => playClipBlob(clip)}
+                        className="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-semibold"
+                      >
+                        Play saved
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteClip(clip.id)}
+                        className="px-2 py-1 rounded-lg border border-[var(--border)] text-[var(--seal)] font-semibold"
+                        aria-label="Delete saved clip"
+                      >
+                        Delete
+                      </button>
+                    </span>
+                  </div>
+                ))}
             </article>
           );
         })}

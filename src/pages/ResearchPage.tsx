@@ -180,56 +180,56 @@ const LIMITATIONS: Limitation[] = [
   {
     id: 'karaoke',
     category: 'Karaoke running box',
-    title: 'Running-box timing is estimated, not force-aligned',
-    severity: 'high',
+    title: 'Running-box timing uses word boundaries when available, otherwise an estimate',
+    severity: 'medium',
     detail:
-      'The box position is derived from Web Speech `onboundary` character offsets when the engine emits them, and otherwise from a linear per-character estimate (Web Speech) or `currentTime / duration` fraction (MP3). It can drift on long sentences, pauses, numbers/Latin text, or multi-character words, and it never shows sub-word progress. Punctuation tokens are skipped.',
+      'Sentence playback loads word-level timing manifests from /audio/timings/{voice}/{audioKey}.json when present. `npm run generate:audio` is written to create those manifests from Edge TTS WordBoundary timestamps, but it needs the optional msedge-tts package, was not run against the live Edge service in this build, and no manifest files are committed yet. Until you generate them, playback falls back to Web Speech `onboundary` offsets or a linear estimate / `currentTime / duration` fraction, which can drift on long sentences, pauses, or Latin text.',
     mitigation:
-      'Boundary events take priority, the timing estimate is monotonic (never jumps backward), transitions are 170ms so small jitters are smoothed, and reduced-motion users get a static highlight. Forced alignment is on the roadmap.',
+      'Manifest loading, token alignment, and fallback logic are covered by unit tests; manifests take priority and show a “Word-aligned timing” badge. The generator’s metadata parsing still needs a live run with msedge-tts before relying on exact timing.',
     icon: AudioLines,
   },
   {
     id: 'storage',
     category: 'Data & persistence',
-    title: 'Progress lives only in this browser profile’s IndexedDB',
-    severity: 'high',
+    title: 'Progress lives in this browser profile’s IndexedDB unless you export or sync it',
+    severity: 'medium',
     detail:
-      'Study records, settings, review logs, 造句 entries, and quiz attempts are stored locally via Dexie in one browser profile/device. Clearing site data, private browsing, or switching devices loses progress; there is no cloud sync or automatic backup.',
+      'Study records, settings, review logs, 造句 entries, quiz attempts, item flags, and shadowing clips are stored locally via Dexie (schema v3) in one browser profile/device. Clearing site data, private browsing, or switching devices loses progress. There is no automatic cloud sync or scheduled backup; WebDAV sync is manual and opt-in.',
     mitigation:
-      'Export/Import JSON in Settings covers study records, prereqs, review logs, 造句 entries, quiz attempts (optional for older backups), and settings. Schema is versioned (Dexie v2 added quizAttempts). In-session shadowing recordings are intentionally excluded because they are object URLs.',
+      'Settings offers plain or passphrase-encrypted JSON backup (PBKDF2-SHA256 + AES-256-GCM) and schema v1/v2 migration on import. Secrets (AI key, WebDAV password) are excluded from exports and never restored from a file. Shadowing audio blobs stay out of JSON backups and WebDAV sync.',
     icon: BookMarked,
   },
   {
     id: 'quiz-generation',
     category: 'Quiz generation',
-    title: 'Items and distractors are template-generated with heuristic plausibility',
+    title: 'Items and distractors are template-generated, with local calibration only',
     severity: 'medium',
     detail:
-      'Questions are deterministically generated from lesson data using seeded shuffles. Pinyin distractors come from tone-shifted variants; meaning, character, and sentence distractors come from other Book 5 items. Items are not human-calibrated (no difficulty or discrimination statistics), some near-synonym glosses or easy distractors may be ambiguous, and a retake shows the same seeded question set and order.',
+      'Questions are deterministically generated from lesson data using seeded shuffles. Retakes rotate across 3 variants that resample items, distractors, and order, but items are still not reviewed by a teacher and difficulty/discrimination statistics are computed only from your own local attempts. Small samples make those statistics unstable, some near-synonym glosses may still be ambiguous, and there is no teacher review screen or cross-learner item bank yet.',
     mitigation:
-      'Balanced skill mix per quiz, explanations quoting the source word/sentence, integrity tests that every MCQ has unique options containing the answer, and a known-item design that stays inside taught Book 5 content. Human review and calibration are future work.',
+      'Quiz Studio shows per-item accuracy (p-value) and point-biserial discrimination from saved attempts (discrimination stays empty below 4 attempts), and lets you flag ambiguous items. Flags are stored in IndexedDB and included in backups but are only counted on screen. Integrity tests verify unique options and canonical answers for every variant.',
     icon: ListChecks,
   },
   {
     id: 'grading',
     category: 'Grading',
-    title: 'Auto-grading is normalized string matching, not semantic grading',
+    title: 'Auto-grading matches normalized strings and Pinyin, not meaning',
     severity: 'medium',
     detail:
-      'Typed answers and scrambled sentences are compared after stripping spaces and punctuation. Only the canonical answer (plus explicitly listed accepted variants such as a traditional form) is accepted. Synonyms, alternative grammatical word orders, and pinyin-input-without-Hanzi are rejected. Subjective rewrite/correction tasks are not part of the auto-graded quiz.',
+      'Typed answers and scrambles are compared after stripping spaces and punctuation. Accepted-answer lists (traditional forms, variants, synonyms) are honored. Typed fill-blank answers also accept Pinyin, but the Pinyin check is strict: Hanzi/Pinyin mixes, malformed or partial tone numbers, mixed tone marks and numbers, and wrong supplied tones are rejected; unmarked Pinyin is still accepted tone-insensitively, and Pinyin is only checked for syllables matching the expected word. Alternative grammatical word orders and unlisted synonyms are rejected. Open rewrites in Workshop are not auto-graded.',
     mitigation:
-      'Accepted-answer lists in the data model, prompts that restrict open typing to canonical words/sentences, and explanations that always show the expected form. Learners can still use ungraded Workshop drills for open-ended writing.',
+      'Accepted-answer and per-syllable accepted-Pinyin lists in the data model; the Pinyin parser validates the input format, syllable letters, and any supplied tones, and rejects mixed Hanzi/Latin input. Explanations show the expected form, and Workshop rewrites get a self-check rubric with similarity feedback and explicit human confirmation.',
     icon: SpellCheck,
   },
   {
     id: 'fsrs-bridge',
     category: 'Memory model',
-    title: 'Quiz results do not directly update FSRS card state',
-    severity: 'medium',
+    title: 'The quiz-to-FSRS bridge is simple and scheduler parameters are not fitted',
+    severity: 'low',
     detail:
-      'Finishing a quiz writes one language-strand activity log and a quiz-attempt row, and missed words can be tap-weighted into FSRS from the results screen. However, per-question accuracy is not converted into FSRS ratings per card, and FSRS scheduler parameters use defaults rather than being fitted to the learner’s review history.',
+      'Per-question outcomes now update linked FSRS cards: a lexeme missed anywhere in the quiz gets Again and a clean lexeme gets Good. This is a coarse mapping (it does not distinguish question difficulty or partial mastery), and FSRS scheduler parameters still use defaults rather than being fitted to your review history.',
     mitigation:
-      'The results screen offers “Add missed words to FSRS”, the Dashboard Four Strands tracker credits quiz time, and explanations target the underlying word/character. A two-way outcome→rating bridge is on the roadmap.',
+      'The bridge is on by default and can be turned off in Settings; the results screen reports how many cards were updated. Manual “Add missed words to FSRS” remains for tap-weighting, and the Four Strands tracker credits quiz time.',
     icon: Brain,
   },
   {
@@ -257,13 +257,24 @@ const LIMITATIONS: Limitation[] = [
   {
     id: 'recording',
     category: 'Shadowing recorder',
-    title: 'Recordings need microphone permission, stay in-session, and get no ASR score',
+    title: 'Recordings need microphone permission; ASR hints are optional and rough',
     severity: 'medium',
     detail:
-      'Shadowing uses the browser MediaRecorder and getUserMedia, which require a secure context (HTTPS/localhost) and explicit microphone permission. Clips are held as in-memory blob URLs for the current session, are lost on reload, and are not analysed for pronunciation accuracy or compared with the model audio.',
+      'Shadowing uses MediaRecorder and getUserMedia, which need a secure context and microphone permission. Clips are saved in IndexedDB and survive reloads unless saving is off or you delete them, but they exist only in this browser profile, count against browser storage quota, and are not included in JSON backups or WebDAV sync. Optional pronunciation hints use the browser Speech Recognition API when supported (mainly Chromium-based browsers); some implementations send audio to a remote speech service, and the LCS similarity score ignores tones and is a rough hint, not a validated pronunciation assessment.',
     mitigation:
-      'Immediate playback for self-monitoring, clear error messages when permission or the API is unavailable, and the capability check degrades gracefully. Pronunciation scoring and persistent recordings are roadmap items.',
+      'Save-clips toggle and “Delete all saved recordings” control local persistence (Settings also refreshes an open Reader). The Check pron. button appears only when Speech Recognition exists, reports the recognized text and missing characters, attaches feedback only to a clip recorded in this session, and labels itself as an ungraded ASR hint.',
     icon: Mic,
+  },
+  {
+    id: 'webdav-sync',
+    category: 'Backup & WebDAV sync',
+    title: 'WebDAV sync is manual, CORS-dependent, and not tested against a live provider',
+    severity: 'medium',
+    detail:
+      'Settings can upload or download one backup file over WebDAV, but it is manual only: upload overwrites the remote file, download replaces local data, and there is no automatic conflict merge or background sync. Browser requests need a CORS-enabled WebDAV endpoint and a URL pointing at an existing/writable file. WebDAV credentials are stored unencrypted in this browser’s IndexedDB, and the flow has only been checked with mocked fetch tests, not against a real WebDAV server.',
+    mitigation:
+      'Credentials are excluded from backup exports and never restored from imported files; URL validation, HTTP error messages, and optional encrypted payloads are implemented. The WebDAV flow has unit tests for request shape and error handling only — verify it with your own server before trusting it.',
+    icon: BookMarked,
   },
   {
     id: 'compatibility',
@@ -273,7 +284,7 @@ const LIMITATIONS: Limitation[] = [
     detail:
       'The app relies on Web Speech (speechSynthesis + boundary events), MediaRecorder, IndexedDB, and modern CSS (`color-mix()`). Safari/iOS may require a direct user gesture before audio, may expose different voices, and may omit boundary events. Very old browsers may not support every feature.',
     mitigation:
-      'Explicit user-gesture playback buttons, capability detection for recording, timed fallbacks when boundary events are absent, graceful visual fallbacks, and reduced-motion support. Offline assets cover Hanzi stroke data.',
+      'Explicit user-gesture playback buttons, capability detection for recording, speech recognition, and timing manifests, timed fallbacks when boundary events are absent, graceful visual fallbacks, and reduced-motion support. Offline assets cover Hanzi stroke data.',
     icon: Microscope,
   },
   {
@@ -300,30 +311,36 @@ const LIMITATIONS: Limitation[] = [
   },
 ];
 
-const ROADMAP = [
+const ROADMAP: Array<{ title: string; text: string; status: 'done' | 'partial' }> = [
   {
-    title: 'Force-aligned karaoke timing',
-    text: 'Generate neural audio with word-level timestamps (forced alignment) so the running box follows exact phoneme/word boundaries instead of estimates.',
+    title: 'Word-boundary karaoke timing',
+    status: 'partial',
+    text: 'Runtime support is implemented and tested: the Reader loads `/audio/timings/{voice}/{audioKey}.json` manifests, aligns words to tokens, and shows a “Word-aligned timing” badge. `npm run generate:audio` is written to request Edge TTS WordBoundary timestamps, but msedge-tts is not installed here, the generator was not run against the live service, and no manifest files are committed. Playback still uses estimated timing until those files exist.',
   },
   {
     title: 'Item review, calibration & variant pools',
-    text: 'Have a teacher review generated items, track difficulty/discrimination, and sample alternate question variants or distractor sets across retakes.',
+    status: 'partial',
+    text: 'Retakes rotate across 3 seeded variants (items, distractors, order). Quiz Studio shows per-item accuracy (p-value) and point-biserial discrimination from your local attempts, and missed items can be flagged. There is no teacher review screen, flag-management workflow, or cross-learner calibration yet.',
   },
   {
     title: 'Smarter response grading',
-    text: 'Add a synonym/alternate-structure accept list, pinyin-to-Hanzi tolerant checking, and rubric-assisted grading for open rewrites with human confirmation.',
+    status: 'done',
+    text: 'Typed fill-blank answers accept Pinyin with or without tone marks/numbers and honor accepted-answer/synonym lists on all question kinds. The Pinyin parser rejects mixed Hanzi/Latin input, malformed or partial tone numbers, and wrong supplied tones. Workshop rewrites show similarity feedback plus a self-check rubric that requires explicit human confirmation.',
   },
   {
     title: 'Two-way FSRS bridge',
-    text: 'Map per-question quiz outcomes into FSRS ratings for linked lexemes (with an opt-out) so quizzes and spaced review reinforce each other.',
+    status: 'done',
+    text: 'Quiz outcomes map to linked FSRS cards (missed lexeme → Again, all-correct lexeme → Good) with an opt-out toggle in Settings; the results screen reports how many cards were updated. The mapping is coarse and scheduler parameters are still defaults.',
   },
   {
     title: 'Pronunciation feedback & saved recordings',
-    text: 'Optional ASR-based pronunciation hints and IndexedDB/OPFS persistence for shadowing clips, with clear privacy controls.',
+    status: 'done',
+    text: 'Shadowing clips persist in IndexedDB (Dexie v3) with a save toggle and a delete-all control that refreshes an open Reader. A Check pron. button uses the browser Speech Recognition API when supported and reports a rough LCS similarity hint with missing characters; it is not available in every browser and may use a remote speech service.',
   },
   {
     title: 'Portable backup & sync',
-    text: 'Encrypted backup files plus optional user-owned cloud sync, with migration tests across Dexie schema versions.',
+    status: 'partial',
+    text: 'PBKDF2-SHA256 + AES-256-GCM encrypted backups, schema v1/v2 migration, secret stripping on export, and optional WebDAV upload/download are implemented and covered by unit/mock tests. WebDAV is manual (overwrite/replace, no merge), needs server CORS, and has not been tested against a live provider.',
   },
 ];
 
@@ -618,11 +635,22 @@ export function ResearchPage() {
               key={step.title}
               className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 flex gap-3"
             >
-              <span className="w-7 h-7 shrink-0 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] font-mono text-xs font-bold flex items-center justify-center">
+              <span className="w-7 h-7 shrink-0 rounded-full bg-[var(--jade-soft)] text-[var(--jade)] font-mono text-xs font-bold flex items-center justify-center">
                 {idx + 1}
               </span>
               <div>
-                <h3 className="text-sm font-bold">{step.title}</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold">{step.title}</h3>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                      step.status === 'done'
+                        ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                        : 'bg-[var(--amber-soft)] text-[var(--amber)]'
+                    }`}
+                  >
+                    {step.status === 'done' ? 'Implemented' : 'In progress'}
+                  </span>
+                </div>
                 <p className="text-sm text-[var(--ink-muted)] leading-relaxed mt-1">{step.text}</p>
               </div>
             </article>
@@ -634,7 +662,8 @@ export function ResearchPage() {
         This page is mirrored in the repository documentation at{' '}
         <code className="font-mono">docs/RESEARCH_AND_LIMITATIONS.md</code>. Corpus integrity is
         checked by <code className="font-mono">npm run verify</code>, and logic tests (including
-        quiz-engine and karaoke-mapping tests) run with <code className="font-mono">npm test</code>.
+        timing-manifest, quiz-variant, grading, pronunciation, backup crypto/migration, and FSRS
+        bridge tests) run with <code className="font-mono">npm test</code>.
       </div>
     </div>
   );

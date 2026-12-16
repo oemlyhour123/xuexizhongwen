@@ -20,20 +20,27 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BOOK5_UNITS } from '../data/curriculum.ts';
 import {
+  ALL_QUESTION_PROMPTS,
   LESSON_QUIZZES,
   QUIZ_BY_ID,
+  QUIZ_VARIANT_COUNT,
   REVIEW_QUIZZES,
-  getQuizById,
+  getQuizVariant,
 } from '../data/quizBank.ts';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import {
+  applyQuizOutcomesToFsrs,
   db,
+  listItemFlags,
   logStudyActivity,
+  saveItemFlag,
   saveQuizAttempt,
   trackWordTap,
   type AppSettings,
+  type ItemFlagRecord,
 } from '../lib/db.ts';
 import {
+  computeItemStats,
   computeQuizResult,
   quizRatingForScore,
   type Quiz,
@@ -118,8 +125,11 @@ export function QuizPage({
     initialValidQuizId ? 'quiz' : 'list'
   );
   const [activeQuizId, setActiveQuizId] = useState<string | null>(initialValidQuizId);
+  const [activeVariant, setActiveVariant] = useState(0);
   const [filter, setFilter] = useState<QuizFilter>('all');
   const [attempts, setAttempts] = useState<QuizAttemptRecord[]>([]);
+  const [flags, setFlags] = useState<ItemFlagRecord[]>([]);
+  const attemptsRef = useRef<QuizAttemptRecord[]>([]);
 
   // Active quiz session state
   const [questionIndex, setQuestionIndex] = useState(0);
@@ -134,6 +144,7 @@ export function QuizPage({
   const [result, setResult] = useState<QuizResult | null>(null);
   const [resultMeta, setResultMeta] = useState<{ durationSec: number; takenAt: string } | null>(null);
   const [fsrsAdded, setFsrsAdded] = useState<number | null>(null);
+  const [fsrsBridgeResult, setFsrsBridgeResult] = useState<number | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const startedAtRef = useRef<number>(Date.now());
@@ -142,9 +153,12 @@ export function QuizPage({
   const refreshAttempts = useCallback(async () => {
     try {
       const rows = await db.quizAttempts.orderBy('takenAt').reverse().toArray();
+      attemptsRef.current = rows;
       setAttempts(rows);
+      setFlags(await listItemFlags());
     } catch {
       setAttempts([]);
+      setFlags([]);
     }
   }, []);
 
@@ -176,6 +190,7 @@ export function QuizPage({
     setResult(null);
     setResultMeta(null);
     setFsrsAdded(null);
+    setFsrsBridgeResult(null);
     setSaveError(null);
     setSaving(false);
     startedAtRef.current = Date.now();
@@ -184,9 +199,12 @@ export function QuizPage({
   }, []);
 
   const startQuiz = useCallback(
-    (quizId: string) => {
+    (quizId: string, variant?: number) => {
       if (!QUIZ_BY_ID.has(quizId)) return;
       resetSession();
+      const priorAttempts = attemptsRef.current.filter((a) => a.quizId === quizId).length;
+      const nextVariant = variant ?? priorAttempts % QUIZ_VARIANT_COUNT;
+      setActiveVariant(nextVariant);
       setActiveQuizId(quizId);
       setScreen('quiz');
       scrollToTop();
@@ -205,7 +223,11 @@ export function QuizPage({
     scrollToTop();
   }, [questionIndex, screen]);
 
-  const activeQuiz = getQuizById(activeQuizId);
+  const activeQuiz = useMemo(
+    () => getQuizVariant(activeQuizId ?? undefined, activeVariant),
+    [activeQuizId, activeVariant]
+  );
+  const itemStats = useMemo(() => computeItemStats(attempts), [attempts]);
   const question = activeQuiz?.questions[questionIndex];
   const totalQuestions = activeQuiz?.questions.length ?? 0;
   const isChecked = question ? Boolean(checkedIds[question.id]) : false;
@@ -349,7 +371,12 @@ export function QuizPage({
     setResult(res);
     setResultMeta({ durationSec, takenAt });
     setSaveError(null);
+    setFsrsBridgeResult(null);
     try {
+      const questionResults: Record<string, { correct: boolean }> = {};
+      for (const [qid, ok] of Object.entries(res.questionResults)) {
+        questionResults[qid] = { correct: ok };
+      }
       await saveQuizAttempt({
         quizId: activeQuiz.id,
         quizTitle: activeQuiz.title,
@@ -360,6 +387,8 @@ export function QuizPage({
         takenAt,
         wrongQuestionIds: res.wrongQuestionIds,
         bySkill,
+        questionResults,
+        variant: activeVariant,
       });
       await logStudyActivity(
         `quiz-${activeQuiz.id}`,
@@ -367,6 +396,16 @@ export function QuizPage({
         durationSec,
         quizRatingForScore(res.scorePct)
       );
+      if (settings.fsrsQuizBridge) {
+        const bridge = await applyQuizOutcomesToFsrs(
+          activeQuiz.questions.map((q) => ({
+            lexemeId: q.lexemeId,
+            correct: Boolean(res.questionResults[q.id]),
+          })),
+          settings.desiredRetention
+        );
+        setFsrsBridgeResult(bridge.updated);
+      }
       await refreshAttempts();
       onRefreshData();
     } catch (err) {
@@ -397,6 +436,20 @@ export function QuizPage({
     }
     setFsrsAdded(missedLexemeIds.length);
     onRefreshData();
+  };
+
+  const handleFlagQuestion = async (q: QuizQuestion) => {
+    if (!activeQuiz) return;
+    const already = flags.some((f) => f.quizId === activeQuiz.id && f.questionId === q.id);
+    if (already) return;
+    await saveItemFlag({
+      quizId: activeQuiz.id,
+      questionId: q.id,
+      quizTitle: activeQuiz.title,
+      prompt: q.promptZh ? `${q.promptZh} — ${q.prompt}` : q.prompt,
+      createdAt: new Date().toISOString(),
+    });
+    setFlags(await listItemFlags());
   };
 
   // ------------------------------------------------------------------ list
@@ -534,6 +587,7 @@ export function QuizPage({
             <p className="text-sm text-[var(--ink-muted)] mt-1">
               {LESSON_QUIZZES.length} lesson quizzes + {REVIEW_QUIZZES.length} unit &amp; final
               reviews · immediate feedback, explanations, skill breakdown &amp; saved history.
+              Retakes rotate between {QUIZ_VARIANT_COUNT} item/distractor variants.
             </p>
           </div>
         </div>
@@ -642,6 +696,51 @@ export function QuizPage({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {reviewQuizzes.map(renderQuizCard)}
             </div>
+          </section>
+        )}
+
+        {/* Item calibration (from saved per-question outcomes) */}
+        {Object.values(itemStats).some((s) => s.attempts > 0) && (
+          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold">Item Calibration · 题目校准</h2>
+              <span className="text-xs text-[var(--ink-muted)] font-mono">
+                {flags.length} flagged item{flags.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <p className="text-xs text-[var(--ink-muted)]">
+              Accuracy (p-value) and point-biserial discrimination from your saved attempts.
+              Hardest items first; low discrimination can signal an ambiguous distractor.
+            </p>
+            <ul className="divide-y divide-[var(--border)] text-xs">
+              {Object.values(itemStats)
+                .filter((s) => s.attempts > 0)
+                .sort((a, b) => a.pValue - b.pValue)
+                .slice(0, 5)
+                .map((s) => {
+                  const meta = ALL_QUESTION_PROMPTS.get(s.questionId);
+                  const isFlagged = flags.some((f) => f.questionId === s.questionId);
+                  return (
+                    <li key={s.questionId} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium truncate">
+                          {meta?.prompt ?? s.questionId}
+                        </div>
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          {meta?.skill ?? 'Item'} · {s.attempts} attempt{s.attempts === 1 ? '' : 's'}
+                          {isFlagged ? ' · flagged for review' : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 font-mono text-[11px]">
+                        <span>p={s.pValue.toFixed(2)}</span>
+                        <span>
+                          r={s.discrimination === null ? '—' : s.discrimination.toFixed(2)}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+            </ul>
           </section>
         )}
 
@@ -826,6 +925,26 @@ export function QuizPage({
               </button>
             )}
           </div>
+          <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 text-xs text-[var(--ink-muted)]">
+            {settings.fsrsQuizBridge ? (
+              fsrsBridgeResult !== null && fsrsBridgeResult > 0 ? (
+                <span>
+                  FSRS bridge: updated {fsrsBridgeResult} linked card
+                  {fsrsBridgeResult === 1 ? '' : 's'} (correct → Good, missed → Again). Turn this
+                  off in Settings.
+                </span>
+              ) : (
+                <span>
+                  FSRS bridge is on: linked cards receive Good (correct) or Again (missed) for this
+                  attempt. Turn it off in Settings.
+                </span>
+              )
+            ) : (
+              <span>
+                FSRS bridge is off in Settings — quiz outcomes do not change card scheduling.
+              </span>
+            )}
+          </div>
         </section>
 
         {/* Skill breakdown */}
@@ -932,6 +1051,25 @@ export function QuizPage({
                       </div>
                     </div>
                     <p className="text-sm leading-relaxed text-[var(--ink)]">{q.explanation}</p>
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                      <span className="text-[11px] text-[var(--ink-muted)]">
+                        Found this item ambiguous or wrong?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleFlagQuestion(q)}
+                        disabled={flags.some(
+                          (f) => f.quizId === activeQuiz.id && f.questionId === q.id
+                        )}
+                        className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] font-semibold text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] disabled:opacity-60"
+                      >
+                        {flags.some(
+                          (f) => f.quizId === activeQuiz.id && f.questionId === q.id
+                        )
+                          ? 'Flagged for item review'
+                          : 'Flag for item review'}
+                      </button>
+                    </div>
                   </article>
                 );
               })}
@@ -978,7 +1116,8 @@ export function QuizPage({
         <div className="text-right min-w-0">
           <div className="text-xs font-semibold truncate">{activeQuiz.title}</div>
           <div className="text-[11px] text-[var(--ink-muted)] font-mono">
-            Question {questionIndex + 1} of {totalQuestions}
+            Question {questionIndex + 1} of {totalQuestions} · Variant{' '}
+            {(activeQuiz.variant ?? 0) + 1}/{QUIZ_VARIANT_COUNT}
           </div>
         </div>
       </div>

@@ -21,8 +21,13 @@ export interface QuizQuestion {
   chunks?: string[];
   /** Canonical correct answer (option text, 'true'/'false', or full sentence). */
   answer: string;
-  /** Additional accepted typed variants (e.g. traditional form). */
+  /** Additional accepted typed variants (e.g. traditional form or synonyms). */
   acceptedAnswers?: string[];
+  /**
+   * Accepted Pinyin spellings for typed answers. Each spelling is a list of
+   * syllables (for example [['chāo', 'shì']] or [['chao1', 'shi4']]).
+   */
+  acceptedPinyin?: string[][];
   /** Optional hint (pinyin, first character, …) revealed on demand. */
   hint?: string;
   explanation: string;
@@ -32,6 +37,8 @@ export interface QuizQuestion {
 
 export interface Quiz {
   id: string;
+  /** Variant index used for retakes (0 = canonical item set). */
+  variant?: number;
   kind: 'lesson' | 'review';
   title: string;
   subtitle: string;
@@ -54,6 +61,8 @@ export interface QuizResult {
   scorePct: number;
   bySkill: QuizSkillStat[];
   wrongQuestionIds: string[];
+  /** Per-question correctness for calibration and the FSRS bridge. */
+  questionResults: Record<string, boolean>;
 }
 
 export interface QuizAttemptRecord {
@@ -67,6 +76,20 @@ export interface QuizAttemptRecord {
   takenAt: string;
   wrongQuestionIds: string[];
   bySkill: Record<string, { correct: number; total: number }>;
+  /** Optional (older attempts lack it) per-question outcomes for calibration. */
+  questionResults?: Record<string, { correct: boolean }>;
+  /** Variant index used for this attempt. */
+  variant?: number;
+}
+
+export interface ItemCalibration {
+  questionId: string;
+  attempts: number;
+  correct: number;
+  /** Proportion correct (difficulty index, 0–1). */
+  pValue: number;
+  /** Point-biserial discrimination; null when there are too few attempts. */
+  discrimination: number | null;
 }
 
 export function hashString(input: string): number {
@@ -111,15 +134,216 @@ export function normalizeQuizAnswer(raw: string): string {
     .replace(/[，。！？、；：""''“”‘’（）()【】\[\],.!?;:'"`~·…—\-_/\\]/g, '');
 }
 
+const PINYIN_MARKED_VOWELS: Record<string, { base: string; tone: number }> = {
+  ā: { base: 'a', tone: 1 }, á: { base: 'a', tone: 2 }, ǎ: { base: 'a', tone: 3 }, à: { base: 'a', tone: 4 },
+  ē: { base: 'e', tone: 1 }, é: { base: 'e', tone: 2 }, ě: { base: 'e', tone: 3 }, è: { base: 'e', tone: 4 },
+  ī: { base: 'i', tone: 1 }, í: { base: 'i', tone: 2 }, ǐ: { base: 'i', tone: 3 }, ì: { base: 'i', tone: 4 },
+  ō: { base: 'o', tone: 1 }, ó: { base: 'o', tone: 2 }, ǒ: { base: 'o', tone: 3 }, ò: { base: 'o', tone: 4 },
+  ū: { base: 'u', tone: 1 }, ú: { base: 'u', tone: 2 }, ǔ: { base: 'u', tone: 3 }, ù: { base: 'u', tone: 4 },
+  ǖ: { base: 'v', tone: 1 }, ǘ: { base: 'v', tone: 2 }, ǚ: { base: 'v', tone: 3 }, ǜ: { base: 'v', tone: 4 },
+  ü: { base: 'v', tone: 0 },
+};
+
+function foldPinyinChar(ch: string): { base: string; tone: number } | null {
+  const lower = ch.toLowerCase();
+  if (lower >= 'a' && lower <= 'z') return { base: lower, tone: 0 };
+  return PINYIN_MARKED_VOWELS[lower] ?? null;
+}
+
+/**
+ * Folds Pinyin to plain letters: lowercase, no tone marks, no tone numbers,
+ * no spaces/punctuation, and ü/v are equivalent. Use only for display/dedupe;
+ * grading uses the stricter parser below.
+ */
+export function normalizePinyinAnswer(raw: string): string {
+  let out = '';
+  for (const ch of Array.from(raw.toLowerCase())) {
+    const folded = foldPinyinChar(ch);
+    if (folded) out += folded.base;
+  }
+  return out;
+}
+
+interface ExpectedSyllable {
+  letters: string;
+  tone: number; // 1–4, or 5 for neutral/unmarked
+}
+
+function parseExpectedSyllable(raw: string): ExpectedSyllable | null {
+  let letters = '';
+  let tone = 0;
+  let trailingDigit: number | null = null;
+  for (const ch of Array.from(raw.trim().toLowerCase())) {
+    if (ch >= '1' && ch <= '5') {
+      trailingDigit = Number(ch);
+      continue;
+    }
+    if (ch === '0') {
+      trailingDigit = 5;
+      continue;
+    }
+    if (ch === ' ' || ch === "'" || ch === '’' || ch === '-') continue;
+    const folded = foldPinyinChar(ch);
+    if (!folded) continue;
+    letters += folded.base;
+    if (folded.tone > 0) tone = folded.tone;
+  }
+  if (!letters) return null;
+  const resolvedTone = tone > 0 ? tone : trailingDigit ?? 5;
+  return { letters, tone: resolvedTone };
+}
+
+type ParsedUserPinyin =
+  | { kind: 'digits'; syllables: Array<{ letters: string; tone: number }> }
+  | { kind: 'plain'; chars: Array<{ base: string; tone: number }>; marked: boolean }
+  | { kind: 'invalid' };
+
+function parseUserPinyin(raw: string): ParsedUserPinyin {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return { kind: 'invalid' };
+  // Mixed Hanzi + Latin is never a valid Pinyin spelling.
+  if (/\p{Script=Han}/u.test(lower)) return { kind: 'invalid' };
+
+  let hasDigit = false;
+  let hasMark = false;
+  for (const ch of Array.from(lower)) {
+    if (ch >= '1' && ch <= '5') {
+      hasDigit = true;
+      continue;
+    }
+    const folded = foldPinyinChar(ch);
+    if (folded) {
+      if (folded.tone > 0) hasMark = true;
+      continue;
+    }
+    if (ch === ' ' || ch === "'" || ch === '’' || ch === '-' || ch === '\t') continue;
+    return { kind: 'invalid' };
+  }
+  // Do not mix tone numbers and tone marks in one answer.
+  if (hasDigit && hasMark) return { kind: 'invalid' };
+
+  if (hasDigit) {
+    const tokens = lower.split(/[\s'’\-]+/).filter(Boolean);
+    const syllables: Array<{ letters: string; tone: number }> = [];
+    for (const token of tokens) {
+      const parts = token.match(/[a-zü]+[1-5]/g);
+      if (!parts || parts.join('') !== token) return { kind: 'invalid' };
+      for (const part of parts) {
+        const tone = Number(part.slice(-1));
+        const lettersRaw = part.slice(0, -1);
+        let letters = '';
+        for (const ch of Array.from(lettersRaw)) {
+          const folded = foldPinyinChar(ch);
+          if (!folded) return { kind: 'invalid' };
+          letters += folded.base;
+        }
+        if (!letters) return { kind: 'invalid' };
+        syllables.push({ letters, tone });
+      }
+    }
+    if (syllables.length === 0) return { kind: 'invalid' };
+    return { kind: 'digits', syllables };
+  }
+
+  const chars: Array<{ base: string; tone: number }> = [];
+  for (const ch of Array.from(lower)) {
+    if (ch === ' ' || ch === "'" || ch === '’' || ch === '-' || ch === '\t') continue;
+    const folded = foldPinyinChar(ch);
+    if (!folded) return { kind: 'invalid' };
+    chars.push(folded);
+  }
+  if (chars.length === 0) return { kind: 'invalid' };
+  return { kind: 'plain', chars, marked: hasMark };
+}
+
+function matchesAcceptedPinyin(answer: string, accepted: string[][]): boolean {
+  const parsed = parseUserPinyin(answer);
+  if (parsed.kind === 'invalid') return false;
+
+  for (const spelling of accepted) {
+    const expected = spelling
+      .map((syl) => parseExpectedSyllable(syl))
+      .filter((s): s is ExpectedSyllable => s !== null);
+    if (expected.length === 0) continue;
+    const expectedLetters = expected.map((s) => s.letters).join('');
+
+    if (parsed.kind === 'digits') {
+      if (parsed.syllables.length !== expected.length) continue;
+      let ok = true;
+      for (let i = 0; i < expected.length; i++) {
+        const got = parsed.syllables[i];
+        const want = expected[i];
+        if (got.letters !== want.letters || got.tone !== want.tone) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+      continue;
+    }
+
+    const joined = parsed.chars.map((c) => c.base).join('');
+    if (joined !== expectedLetters) continue;
+    if (!parsed.marked) return true; // toneless Pinyin is allowed
+
+    // Check only syllables where the learner supplied a tone mark.
+    let cursor = 0;
+    let ok = true;
+    for (const want of expected) {
+      const slice = parsed.chars.slice(cursor, cursor + want.letters.length);
+      cursor += want.letters.length;
+      const marks = slice.map((c) => c.tone).filter((t) => t > 0);
+      if (marks.length > 0 && marks.some((t) => t !== want.tone)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
 export function isAnswerCorrect(question: QuizQuestion, answer: string | undefined): boolean {
   if (answer === undefined || answer === null) return false;
   if (normalizeQuizAnswer(answer).length === 0) return false;
   const target = normalizeQuizAnswer(answer);
-  if (question.kind === 'fill-blank' || question.kind === 'scramble') {
-    const candidates = [question.answer, ...(question.acceptedAnswers ?? [])];
-    return candidates.some((c) => normalizeQuizAnswer(c) === target);
+  const accepted = question.acceptedAnswers ?? [];
+  const candidates = [question.answer, ...accepted];
+  // Exact normalized match against the answer and any accepted variants/synonyms.
+  // MCQ/TF still require the canonical option unless acceptedAnswers is set.
+  if (candidates.some((c) => normalizeQuizAnswer(c) === target)) {
+    // guard: an empty accepted option must not accept arbitrary input
+    if (question.kind !== 'fill-blank' && question.kind !== 'scramble' && accepted.length === 0) {
+      return normalizeQuizAnswer(question.answer) === target;
+    }
+    return true;
   }
-  return normalizeQuizAnswer(question.answer) === target;
+  // Tolerant Pinyin-to-Hanzi check for typed fill-blank answers.
+  if (question.acceptedPinyin && question.acceptedPinyin.length > 0) {
+    return matchesAcceptedPinyin(answer, question.acceptedPinyin);
+  }
+  return false;
+}
+
+/**
+ * Simple similarity ratio (0..1) for rubric-assisted open responses, using a
+ * normalized longest common subsequence on Hanzi/letters.
+ */
+export function responseSimilarity(input: string, model: string): number {
+  const normalize = (s: string) => Array.from(normalizeQuizAnswer(s));
+  const a = normalize(input);
+  const b = normalize(model);
+  if (a.length === 0 || b.length === 0) return 0;
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () => Array<number>(b.length + 1).fill(0));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] =
+        a[i - 1] === b[j - 1]
+          ? dp[i - 1][j - 1] + 1
+          : Math.max(dp[i - 1][j], dp[i][j - 1]);
+    }
+  }
+  return dp[a.length][b.length] / Math.max(a.length, b.length);
 }
 
 export function computeQuizResult(
@@ -130,6 +354,7 @@ export function computeQuizResult(
   let correct = 0;
   let answered = 0;
   const wrongQuestionIds: string[] = [];
+  const questionResults: Record<string, boolean> = {};
 
   for (const q of questions) {
     const response = answers[q.id];
@@ -138,6 +363,7 @@ export function computeQuizResult(
     const ok = hasResponse && isAnswerCorrect(q, response);
     if (ok) correct += 1;
     else wrongQuestionIds.push(q.id);
+    questionResults[q.id] = ok;
 
     const bucket = skillMap.get(q.skill) ?? { correct: 0, total: 0 };
     bucket.total += 1;
@@ -153,7 +379,62 @@ export function computeQuizResult(
     total: stat.total,
   }));
 
-  return { total, answered, correct, scorePct, bySkill, wrongQuestionIds };
+  return { total, answered, correct, scorePct, bySkill, wrongQuestionIds, questionResults };
+}
+
+/**
+ * Computes per-item difficulty (p-value) and point-biserial discrimination from
+ * saved quiz attempts that include per-question outcomes.
+ */
+export function computeItemStats(
+  attempts: readonly QuizAttemptRecord[]
+): Record<string, ItemCalibration> {
+  const buckets = new Map<string, { perAttempt: number[] }>();
+  const attemptScores = new Map<number, number>();
+
+  attempts.forEach((attempt, attemptIdx) => {
+    const qr = attempt.questionResults;
+    if (!qr) return;
+    const totalScore = attempt.total > 0 ? attempt.correct / attempt.total : 0;
+    attemptScores.set(attemptIdx, totalScore);
+    for (const [qid, res] of Object.entries(qr)) {
+      if (!res || typeof res.correct !== 'boolean') continue;
+      const bucket = buckets.get(qid) ?? { perAttempt: [] };
+      bucket.perAttempt[attemptIdx] = res.correct ? 1 : 0;
+      buckets.set(qid, bucket);
+    }
+  });
+
+  const out: Record<string, ItemCalibration> = {};
+  for (const [qid, bucket] of buckets.entries()) {
+    const entries: Array<{ x: number; y: number }> = [];
+    bucket.perAttempt.forEach((x, idx) => {
+      if (x === undefined) return;
+      const y = attemptScores.get(idx);
+      if (y === undefined) return;
+      entries.push({ x, y });
+    });
+    const n = entries.length;
+    const correct = entries.reduce((sum, e) => sum + e.x, 0);
+    const pValue = n > 0 ? correct / n : 0;
+
+    let discrimination: number | null = null;
+    if (n >= 4) {
+      const xs = entries.map((e) => e.x);
+      const ys = entries.map((e) => e.y);
+      const meanX = xs.reduce((s, v) => s + v, 0) / n;
+      const meanY = ys.reduce((s, v) => s + v, 0) / n;
+      const cov = entries.reduce((s, e) => s + (e.x - meanX) * (e.y - meanY), 0);
+      const varX = xs.reduce((s, v) => s + (v - meanX) ** 2, 0);
+      const varY = ys.reduce((s, v) => s + (v - meanY) ** 2, 0);
+      if (varX > 0 && varY > 0) {
+        discrimination = Math.round((cov / Math.sqrt(varX * varY)) * 100) / 100;
+      }
+    }
+
+    out[qid] = { questionId: qid, attempts: n, correct, pValue, discrimination };
+  }
+  return out;
 }
 
 /** Maps a quiz score to a 1–4 self-grade equivalent for study-log rating. */

@@ -23,9 +23,12 @@ import {
   State,
 } from '../src/lib/fsrs.ts';
 import {
+  alignWordsToTokens,
+  buildEstimatedManifest,
   charIndexFromFraction,
   computeActiveTokenIndex,
   firstSpokenTokenIndex,
+  tokenIndexAtTime,
 } from '../src/lib/karaoke.ts';
 import {
   matchToneNumberedPinyin,
@@ -33,23 +36,46 @@ import {
   shouldShowPinyin,
 } from '../src/lib/pinyinTools.ts';
 import {
+  computeItemStats,
   computeQuizResult,
   createRng,
   hashString,
   isAnswerCorrect,
+  normalizePinyinAnswer,
   normalizeQuizAnswer,
   quizRatingForScore,
+  responseSimilarity,
   shuffleSeeded,
 } from '../src/lib/quizEngine.ts';
 import {
   ALL_QUIZZES,
   LESSON_QUIZZES,
   QUIZ_BY_ID,
+  QUIZ_VARIANT_COUNT,
   REVIEW_QUIZZES,
   getQuizById,
+  getQuizVariant,
   shiftPinyinTone,
 } from '../src/data/quizBank.ts';
 import { lintZaojuSentence } from '../src/lib/zaojuLinter.ts';
+import { scorePronunciation, extractHanzi } from '../src/lib/pronunciation.ts';
+import {
+  decryptBackupText,
+  encryptBackupText,
+  isEncryptedBackup,
+} from '../src/lib/backupCrypto.ts';
+import {
+  CURRENT_BACKUP_SCHEMA_VERSION,
+  mergeImportedSettings,
+  migrateBackupPayload,
+  sanitizeSettingsForBackup,
+} from '../src/lib/backupFormat.ts';
+import { aggregateQuizOutcomes } from '../src/lib/fsrs.ts';
+import {
+  basicAuthHeader,
+  downloadBackupFromWebdav,
+  uploadBackupToWebdav,
+} from '../src/lib/cloudSync.ts';
 
 test('zaojuLinter catches real slide errors', () => {
   const s1 = lintZaojuSentence('这个衣服紧的，我热机了');
@@ -443,4 +469,366 @@ test('quiz distractors shift pinyin tones and generation is deterministic per le
   assert.ok(pinyinQ.options.includes(pinyinQ.answer));
   const shifted = pinyinQ.options.filter((o) => o !== pinyinQ.answer);
   assert.equal(new Set(shifted).size, 3);
+});
+
+test('karaoke timing manifests align word boundaries and estimate fallback', () => {
+  const tokens = [
+    { text: '昨天', source: 'book1-4' },
+    { text: '，', source: 'punct' },
+    { text: '我', source: 'book1-4' },
+    { text: '去', source: 'book1-4' },
+    { text: '超市', source: 'book1-4' },
+    { text: '。', source: 'punct' },
+  ];
+  const words = [
+    { text: '昨天', startMs: 0, endMs: 400 },
+    { text: '我', startMs: 500, endMs: 600 },
+    { text: '去', startMs: 600, endMs: 700 },
+    { text: '超市', startMs: 700, endMs: 1200 },
+  ];
+  const manifest = alignWordsToTokens(tokens, words, 1300, 'l1-main-1', 'female');
+  assert.equal(manifest.source, 'word-boundaries');
+  assert.deepEqual(
+    manifest.tokens.map((t) => t.tokenIndex),
+    [0, 2, 3, 4]
+  );
+  assert.equal(tokenIndexAtTime(manifest, 100).tokenIndex, 0);
+  assert.equal(tokenIndexAtTime(manifest, 650).tokenIndex, 3);
+  assert.equal(tokenIndexAtTime(manifest, 900).tokenIndex, 4);
+  assert.equal(tokenIndexAtTime(manifest, 5000).tokenIndex, 4);
+  assert.equal(tokenIndexAtTime(manifest, -50).tokenIndex, 0);
+
+  const estimated = buildEstimatedManifest(tokens, 1000, 'l1-main-1', 'male');
+  assert.equal(estimated.source, 'estimated');
+  assert.equal(estimated.tokens.length, 4);
+  assert.equal(estimated.tokens[0].startMs, 0);
+  assert.equal(estimated.tokens[estimated.tokens.length - 1].endMs, 1000);
+  assert.ok(['estimated'].includes(alignWordsToTokens(tokens, [], 900, 'k', 'female').source));
+  assert.equal(tokenIndexAtTime({ ...estimated, tokens: [] }, 500).tokenIndex, -1);
+});
+
+test('smarter grading: accepted variants, pinyin tolerance, similarity and calibration', () => {
+  assert.equal(normalizePinyinAnswer('chāoshì'), 'chaoshi');
+  assert.equal(normalizePinyinAnswer('chao1 shi4'), 'chaoshi');
+  assert.equal(normalizePinyinAnswer('lǜ sè'), 'lvse');
+
+  const fill = {
+    id: 'f1',
+    kind: 'fill-blank',
+    skill: 'Spelling',
+    prompt: '',
+    answer: '超市',
+    acceptedAnswers: ['超級市場'],
+    acceptedPinyin: [['chāo', 'shì']],
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(fill, '超市'), true);
+  assert.equal(isAnswerCorrect(fill, '超級市場'), true);
+  assert.equal(isAnswerCorrect(fill, 'chao shi'), true);
+  assert.equal(isAnswerCorrect(fill, 'chao shi'), true);
+  assert.equal(isAnswerCorrect(fill, 'chāoshì'), true);
+  assert.equal(isAnswerCorrect(fill, 'chāoshi'), true);
+  assert.equal(isAnswerCorrect(fill, 'chao1shi4'), true);
+  assert.equal(isAnswerCorrect(fill, 'chao1 shi4'), true);
+  assert.equal(isAnswerCorrect(fill, 'chao4shi2'), false);
+  assert.equal(isAnswerCorrect(fill, 'chāoshī'), false);
+  assert.equal(isAnswerCorrect(fill, 'chao1shi'), false);
+  assert.equal(isAnswerCorrect(fill, 'chaoshi2'), false);
+  assert.equal(isAnswerCorrect(fill, 'chāo1shi4'), false);
+  assert.equal(isAnswerCorrect(fill, '超市chaoshi'), false);
+  assert.equal(isAnswerCorrect(fill, 'chaoshi!'), false);
+  assert.equal(isAnswerCorrect(fill, 'chaosh'), false);
+  assert.equal(isAnswerCorrect(fill, '商店'), false);
+
+  const lv = {
+    id: 'f2',
+    kind: 'fill-blank',
+    skill: 'Spelling',
+    prompt: '',
+    answer: '绿色',
+    acceptedPinyin: [['lǜ', 'sè']],
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(lv, 'lǜsè'), true);
+  assert.equal(isAnswerCorrect(lv, 'lü4se4'), true);
+  assert.equal(isAnswerCorrect(lv, 'lv4se4'), true);
+  assert.equal(isAnswerCorrect(lv, 'lvse'), true);
+  assert.equal(isAnswerCorrect(lv, 'luse'), false);
+  assert.equal(isAnswerCorrect(lv, 'lv4se2'), false);
+
+  const neutral = {
+    id: 'f3',
+    kind: 'fill-blank',
+    skill: 'Spelling',
+    prompt: '',
+    answer: '孩子',
+    acceptedPinyin: [['hái', 'zi']],
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(neutral, 'háizi'), true);
+  assert.equal(isAnswerCorrect(neutral, 'hai2zi5'), true);
+  assert.equal(isAnswerCorrect(neutral, 'hai2zi4'), false);
+  assert.equal(isAnswerCorrect(neutral, 'hai2zi'), false);
+
+  const mcqWithAlt = {
+    id: 'm1',
+    kind: 'mcq',
+    skill: 'Meaning',
+    prompt: '',
+    options: ['a', 'b', 'c'],
+    answer: 'b',
+    acceptedAnswers: ['B variant'],
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(mcqWithAlt, 'b'), true);
+  assert.equal(isAnswerCorrect(mcqWithAlt, 'b variant'), true);
+  assert.equal(isAnswerCorrect(mcqWithAlt, 'a'), false);
+
+  assert.ok(responseSimilarity('我去超市买东西', '我去超市买东西') === 1);
+  assert.ok(responseSimilarity('我去超市', '我去超市买东西') < 1);
+  assert.equal(responseSimilarity('', 'abc'), 0);
+
+  const attempts = [
+    {
+      quizId: 'lesson-1',
+      quizTitle: 'L1',
+      correct: 1,
+      total: 2,
+      scorePct: 50,
+      durationSec: 10,
+      takenAt: '2026-12-01T00:00:00.000Z',
+      wrongQuestionIds: ['q2'],
+      bySkill: {},
+      questionResults: { q1: { correct: true }, q2: { correct: false } },
+    },
+    {
+      quizId: 'lesson-1',
+      quizTitle: 'L1',
+      correct: 2,
+      total: 2,
+      scorePct: 100,
+      durationSec: 10,
+      takenAt: '2026-12-02T00:00:00.000Z',
+      wrongQuestionIds: [],
+      bySkill: {},
+      questionResults: { q1: { correct: true }, q2: { correct: true }, q3: { correct: true } },
+    },
+    {
+      quizId: 'lesson-1',
+      quizTitle: 'L1',
+      correct: 1,
+      total: 2,
+      scorePct: 50,
+      durationSec: 10,
+      takenAt: '2026-12-03T00:00:00.000Z',
+      wrongQuestionIds: ['q1'],
+      bySkill: {},
+      questionResults: { q1: { correct: false }, q2: { correct: true } },
+    },
+    {
+      quizId: 'lesson-1',
+      quizTitle: 'L1',
+      correct: 2,
+      total: 2,
+      scorePct: 100,
+      durationSec: 10,
+      takenAt: '2026-12-04T00:00:00.000Z',
+      wrongQuestionIds: [],
+      bySkill: {},
+      questionResults: { q1: { correct: true }, q2: { correct: true } },
+    },
+  ];
+  const stats = computeItemStats(attempts);
+  assert.equal(stats.q1.attempts, 4);
+  assert.equal(stats.q1.correct, 3);
+  assert.equal(stats.q1.pValue, 0.75);
+  assert.equal(typeof stats.q1.discrimination, 'number');
+  assert.equal(stats.q3.attempts, 1);
+  assert.equal(stats.q3.discrimination, null);
+  assert.equal(stats.q2.pValue, 0.75);
+});
+
+test('quiz variants rotate items and keep every variant valid', () => {
+  assert.equal(QUIZ_VARIANT_COUNT, 3);
+  const stripPunct = (s) =>
+    [...s].filter((ch) => !/[\s，。！？、；：,.!?]/.test(ch)).sort().join('');
+  let differsFromCanonical = 0;
+
+  for (const canonical of ALL_QUIZZES) {
+    for (let v = 1; v < QUIZ_VARIANT_COUNT; v++) {
+      const quiz = getQuizVariant(canonical.id, v);
+      assert.ok(quiz, `${canonical.id} variant ${v} should build`);
+      assert.equal(quiz.id, canonical.id);
+      assert.equal(quiz.variant, v);
+      assert.ok(quiz.questions.length >= 14, `${canonical.id} v${v} question count`);
+      const ids = new Set(quiz.questions.map((q) => q.id));
+      assert.equal(ids.size, quiz.questions.length, `${canonical.id} v${v} unique ids`);
+      for (const q of quiz.questions) {
+        assert.ok(q.skill && q.prompt && q.explanation && q.answer);
+        if (q.kind === 'mcq') {
+          const options = q.options ?? [];
+          assert.ok(options.length >= 3, `${canonical.id} v${v}/${q.id} options`);
+          assert.equal(new Set(options).size, options.length, `${canonical.id} v${v}/${q.id} unique options`);
+          assert.ok(options.includes(q.answer), `${canonical.id} v${v}/${q.id} answer in options`);
+        } else if (q.kind === 'true-false') {
+          assert.ok(q.answer === 'true' || q.answer === 'false');
+        } else if (q.kind === 'scramble') {
+          const chunks = q.chunks ?? [];
+          assert.ok(chunks.length >= 2);
+          assert.equal(stripPunct(chunks.join('')), stripPunct(q.answer));
+        }
+        assert.equal(isAnswerCorrect(q, q.answer), true, `${canonical.id} v${v}/${q.id} canonical`);
+      }
+      const perfect = computeQuizResult(
+        quiz.questions,
+        Object.fromEntries(quiz.questions.map((q) => [q.id, q.answer]))
+      );
+      assert.equal(perfect.scorePct, 100, `${canonical.id} v${v} perfect score`);
+      if (JSON.stringify(quiz.questions) !== JSON.stringify(canonical.questions)) {
+        differsFromCanonical += 1;
+      }
+    }
+  }
+  assert.ok(differsFromCanonical >= ALL_QUIZZES.length, 'variants should differ from canonical');
+  assert.equal(getQuizVariant('missing', 1), undefined);
+  assert.equal(getQuizVariant('lesson-1', 3).variant, 0);
+});
+
+test('pronunciation hints score Hanzi and pinyin transcripts', () => {
+  assert.deepEqual(extractHanzi('你好，中文！'), ['你', '好', '中', '文']);
+  const exact = scorePronunciation('我喜欢中文', '我喜欢中文');
+  assert.equal(exact.score, 100);
+  assert.equal(exact.missing.length, 0);
+  assert.equal(exact.usedPinyin, false);
+
+  const partial = scorePronunciation('我喜欢中文', '我喜欢');
+  assert.equal(partial.score, 60);
+  assert.deepEqual(partial.missing, ['中', '文']);
+
+  const wrong = scorePronunciation('我喜欢中文', '他是老师');
+  assert.ok(wrong.score < 50);
+
+  const pinyin = scorePronunciation('超市', 'chao shi', 'chāoshì');
+  assert.equal(pinyin.usedPinyin, true);
+  assert.equal(pinyin.score, 100);
+  assert.equal(scorePronunciation('超市', '', 'chāoshì').score, 0);
+});
+
+test('backup encryption round-trips and rejects wrong passphrases', async () => {
+  const plain = JSON.stringify({ schemaVersion: 2, studyRecords: [{ lexemeId: 'w-x' }] });
+  const encrypted = await encryptBackupText(plain, 'correct horse battery');
+  assert.equal(isEncryptedBackup(encrypted), true);
+  assert.equal(isEncryptedBackup(plain), false);
+  assert.ok(!encrypted.includes('w-x'));
+  const envelope = JSON.parse(encrypted);
+  assert.equal(envelope.cipher, 'AES-256-GCM');
+  assert.ok(envelope.iterations >= 10000);
+  assert.equal(await decryptBackupText(encrypted, 'correct horse battery'), plain);
+  await assert.rejects(() => decryptBackupText(encrypted, 'wrong passphrase'));
+  await assert.rejects(() => encryptBackupText(plain, 'ab'));
+  await assert.rejects(() => decryptBackupText(plain, 'whatever'));
+});
+
+test('backup schema migration accepts v1/v2 and normalizes missing tables', () => {
+  const v1 = migrateBackupPayload({
+    schemaVersion: 1,
+    exportedAt: '2026-12-01T00:00:00.000Z',
+    studyRecords: [{ lexemeId: 'w-a' }],
+    settings: { theme: 'dark' },
+  });
+  assert.equal(v1.schemaVersion, CURRENT_BACKUP_SCHEMA_VERSION);
+  assert.equal(v1.studyRecords.length, 1);
+  assert.deepEqual(v1.quizAttempts, []);
+  assert.deepEqual(v1.itemFlags, []);
+  assert.deepEqual(v1.settings, { theme: 'dark' });
+
+  const v2 = migrateBackupPayload({
+    schemaVersion: 2,
+    studyRecords: [],
+    quizAttempts: [{ quizId: 'lesson-1' }],
+    itemFlags: [{ questionId: 'q1' }],
+  });
+  assert.equal(v2.quizAttempts.length, 1);
+  assert.equal(v2.itemFlags.length, 1);
+  assert.ok(v2.exportedAt);
+
+  assert.throws(() => migrateBackupPayload(null));
+  assert.throws(() => migrateBackupPayload({ schemaVersion: 3, studyRecords: [] }));
+  assert.throws(() => migrateBackupPayload({ schemaVersion: 1 }));
+});
+
+test('FSRS quiz bridge maps missed lexemes to Again and clean lexemes to Good', () => {
+  const plan = aggregateQuizOutcomes([
+    { lexemeId: 'w-a', correct: true },
+    { lexemeId: 'w-b', correct: true },
+    { lexemeId: 'w-b', correct: false },
+    { lexemeId: undefined, correct: false },
+    { lexemeId: 'c-好', correct: true },
+  ]);
+  const map = new Map(plan.map((p) => [p.lexemeId, p.rating]));
+  assert.equal(map.get('w-a'), 3); // Rating.Good
+  assert.equal(map.get('w-b'), 1); // Rating.Again (any miss)
+  assert.equal(map.get('c-好'), 3);
+  assert.equal(plan.length, 3);
+  assert.equal(basicAuthHeader(undefined, undefined), null);
+  assert.ok(basicAuthHeader('user', 'pass').startsWith('Basic '));
+});
+
+test('backup exports hide secrets and imports never restore them', () => {
+  const sanitized = sanitizeSettingsForBackup({
+    aiApiKey: 'sk-secret',
+    syncPassword: 'dav-password',
+    theme: 'dark',
+    fsrsQuizBridge: true,
+  });
+  assert.equal(sanitized.aiApiKey, '');
+  assert.equal(sanitized.syncPassword, '');
+  assert.equal(sanitized.theme, 'dark');
+  assert.equal(sanitized.fsrsQuizBridge, true);
+
+  const merged = mergeImportedSettings(
+    { aiApiKey: 'local-ai-key', syncPassword: 'local-dav-password', theme: 'light' },
+    { aiApiKey: 'evil-key', syncPassword: 'evil-password', theme: 'dark', newPerDay: 20 }
+  );
+  assert.equal(merged.aiApiKey, 'local-ai-key');
+  assert.equal(merged.syncPassword, 'local-dav-password');
+  assert.equal(merged.theme, 'dark');
+  assert.equal(merged.newPerDay, 20);
+});
+
+test('WebDAV upload/download send expected requests and surface HTTP errors', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('missing')) return new Response('', { status: 404 });
+    if (init?.method === 'PUT') return new Response('', { status: 201 });
+    return new Response('{"ok":true}', { status: 200 });
+  };
+  try {
+    const cfg = {
+      url: 'https://dav.example.com/zhongwen5-backup.json',
+      username: 'user',
+      password: 'pass',
+    };
+    await uploadBackupToWebdav(cfg, '{"a":1}');
+    assert.equal(calls[0].init.method, 'PUT');
+    assert.equal(calls[0].init.body, '{"a":1}');
+    assert.equal(calls[0].init.headers['Content-Type'], 'application/json');
+    assert.equal(
+      calls[0].init.headers.Authorization,
+      `Basic ${Buffer.from('user:pass').toString('base64')}`
+    );
+    const text = await downloadBackupFromWebdav(cfg);
+    assert.equal(calls[1].init.method, 'GET');
+    assert.equal(text, '{"ok":true}');
+    await assert.rejects(
+      () => uploadBackupToWebdav({ url: 'https://dav.example.com/missing.json' }, '{}'),
+      /HTTP 404/
+    );
+    await assert.rejects(() => downloadBackupFromWebdav({ url: 'ftp://bad' }), /http\(s\)/i);
+    await assert.rejects(() => uploadBackupToWebdav({ url: 'not-a-url' }, '{}'), /http\(s\)/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

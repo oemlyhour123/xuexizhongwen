@@ -282,4 +282,28 @@ export function computeFourStrands(
   };
 }
 
+export interface QuizOutcome {
+  lexemeId?: string;
+  correct: boolean;
+}
+
+/**
+ * Two-way FSRS bridge: maps per-question quiz outcomes to one FSRS grade per
+ * linked lexeme. Any miss on a lexeme maps to Again; all correct maps to Good.
+ */
+export function aggregateQuizOutcomes(
+  outcomes: readonly QuizOutcome[]
+): Array<{ lexemeId: string; rating: Grade }> {
+  const anyWrong = new Map<string, boolean>();
+  for (const outcome of outcomes) {
+    if (!outcome.lexemeId) continue;
+    const prev = anyWrong.get(outcome.lexemeId) ?? false;
+    anyWrong.set(outcome.lexemeId, prev || !outcome.correct);
+  }
+  return Array.from(anyWrong.entries()).map(([lexemeId, wrong]) => ({
+    lexemeId,
+    rating: wrong ? Rating.Again : Rating.Good,
+  }));
+}
+
 export { Grades, Rating, State, type Card, type Grade, type ReviewLog };

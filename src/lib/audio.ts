@@ -1,3 +1,10 @@
+import {
+  isTimingManifest,
+  timingManifestUrl,
+  tokenIndexAtTime,
+  type KaraokeTimingManifest,
+} from './karaoke.ts';
+
 export type VoiceGender = 'female' | 'male';
 
 export interface AudioProgressInfo {
@@ -5,6 +12,10 @@ export interface AudioProgressInfo {
   charIndex: number;
   /** Normalized playback progress 0..1. */
   fraction: number;
+  /** Exact token index when word-boundary timing metadata is available. */
+  tokenIndex?: number;
+  /** Where the timing came from. */
+  timingSource?: 'manifest' | 'boundary' | 'estimate';
 }
 
 export interface PlayMandarinAudioOptions {
@@ -21,6 +32,29 @@ let activeAudioEl: HTMLAudioElement | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeToken = 0;
 let activeCleanup: (() => void) | null = null;
+const timingManifestCache = new Map<string, KaraokeTimingManifest | null>();
+
+async function loadTimingManifest(
+  voice: VoiceGender,
+  audioKey: string
+): Promise<KaraokeTimingManifest | null> {
+  const url = timingManifestUrl(voice, audioKey);
+  if (timingManifestCache.has(url)) return timingManifestCache.get(url) ?? null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      timingManifestCache.set(url, null);
+      return null;
+    }
+    const data: unknown = await res.json();
+    const manifest = isTimingManifest(data) ? data : null;
+    timingManifestCache.set(url, manifest);
+    return manifest;
+  } catch {
+    timingManifestCache.set(url, null);
+    return null;
+  }
+}
 
 function runActiveCleanup(): void {
   const cleanup = activeCleanup;
@@ -75,7 +109,10 @@ function speakWithWebSpeech(
   voice: VoiceGender,
   rate: number,
   token: number,
-  hooks: { onStart?: () => void; onProgress?: (charIndex: number) => void }
+  hooks: {
+    onStart?: () => void;
+    onProgress?: (charIndex: number, timingSource: 'boundary' | 'estimate') => void;
+  }
 ): Promise<void> {
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -125,13 +162,13 @@ function speakWithWebSpeech(
       }
       resolve();
     };
-    const reportChar = (charIndex: number) => {
+    const reportChar = (charIndex: number, timingSource: 'boundary' | 'estimate' = 'estimate') => {
       if (!hooks.onProgress || activeToken !== token) return;
       // Monotonic: never let the estimated timer jump backward after a boundary event.
       const clamped = Math.max(0, Math.min(text.length, Math.round(charIndex)));
       if (clamped < reportedChar) return;
       reportedChar = clamped;
-      hooks.onProgress(clamped);
+      hooks.onProgress(clamped, timingSource);
     };
 
     activeUtterance = utt;
@@ -179,7 +216,7 @@ function speakWithWebSpeech(
       // keep the timed estimator running in that case.
       if ((ev.name === 'sentence' || ev.name === '') && ev.charIndex === 0) return;
       lastBoundary = { charIndex: ev.charIndex, at: performance.now() };
-      reportChar(ev.charIndex);
+      reportChar(ev.charIndex, 'boundary');
     };
     utt.onend = finish;
     utt.onerror = finish;
@@ -200,11 +237,30 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     if (!onProgress || activeToken !== token) return;
     const clamped = Math.max(0, Math.min(1, fraction));
     const charIndex = Math.min(text.length, Math.floor(clamped * text.length));
-    onProgress({ charIndex, fraction: clamped });
+    onProgress({ charIndex, fraction: clamped, timingSource: 'estimate' });
   };
 
   if (audioKey && typeof window !== 'undefined') {
     const src = `/audio/${voice}/${audioKey}.mp3`;
+    let timingManifest: KaraokeTimingManifest | null = null;
+    void loadTimingManifest(voice, audioKey).then((m) => {
+      timingManifest = m;
+    });
+    const reportAtTime = (el: HTMLAudioElement, progress: number) => {
+      const clamped = Math.max(0, Math.min(1, progress));
+      if (!onProgress || activeToken !== token) return;
+      if (timingManifest && timingManifest.tokens.length > 0) {
+        const { tokenIndex } = tokenIndexAtTime(timingManifest, el.currentTime * 1000);
+        onProgress({
+          charIndex: Math.min(text.length, Math.floor(clamped * text.length)),
+          fraction: clamped,
+          tokenIndex,
+          timingSource: 'manifest',
+        });
+        return;
+      }
+      reportFraction(clamped);
+    };
     const played = await new Promise<boolean>((resolve) => {
       const el = new Audio(src);
       el.playbackRate = rate;
@@ -253,15 +309,15 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
             return;
           }
           if (Number.isFinite(el.duration) && el.duration > 0) {
-            reportFraction(el.currentTime / el.duration);
+            reportAtTime(el, el.currentTime / el.duration);
           } else {
-            reportFraction((performance.now() - fallbackStart) / estDurationMs);
+            reportAtTime(el, (performance.now() - fallbackStart) / estDurationMs);
           }
         }, 90);
       };
       el.ontimeupdate = () => {
         if (Number.isFinite(el.duration) && el.duration > 0) {
-          reportFraction(el.currentTime / el.duration);
+          reportAtTime(el, el.currentTime / el.duration);
         }
       };
       el.onended = () => finish(true);
@@ -275,11 +331,12 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   await speakWithWebSpeech(text, voice, rate, token, {
     onStart,
     onProgress: onProgress
-      ? (charIndex) => {
+      ? (charIndex, timingSource) => {
           if (activeToken !== token) return;
           onProgress({
             charIndex,
             fraction: text.length > 0 ? Math.min(1, charIndex / text.length) : 1,
+            timingSource,
           });
         }
       : undefined,
@@ -289,7 +346,8 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
 export interface ShadowingRecorder {
   isSupported: boolean;
   start: () => Promise<void>;
-  stop: () => Promise<string | null>;
+  stop: () => Promise<{ url: string; blob: Blob; mimeType: string } | null>;
+  cancel: () => void;
 }
 
 export function createShadowingRecorder(): ShadowingRecorder {
@@ -303,34 +361,74 @@ export function createShadowingRecorder(): ShadowingRecorder {
   let stream: MediaStream | null = null;
   let chunks: BlobPart[] = [];
 
+  const releaseStream = () => {
+    stream?.getTracks().forEach((tr) => tr.stop());
+    stream = null;
+  };
+
+  const cancel = () => {
+    chunks = [];
+    if (recorder) {
+      recorder.onstop = null;
+      recorder.ondataavailable = null;
+      try {
+        if (recorder.state !== 'inactive') recorder.stop();
+      } catch {
+        // ignore recorder already stopped
+      }
+      recorder = null;
+    }
+    releaseStream();
+  };
+
   return {
     isSupported,
     async start() {
       if (!isSupported) {
         throw new Error('Microphone recording is not supported in this browser.');
       }
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      chunks = [];
-      recorder = new MediaRecorder(stream);
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
-      };
-      recorder.start();
+      // Clean up any previous recorder/stream before requesting a new one.
+      cancel();
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        chunks = [];
+        const activeStream = stream;
+        const mr = new MediaRecorder(activeStream);
+        recorder = mr;
+        mr.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunks.push(ev.data);
+        };
+        mr.start();
+      } catch (err) {
+        cancel();
+        throw err;
+      }
     },
+    cancel,
     stop() {
       return new Promise((resolve) => {
-        if (!recorder) {
+        const mr = recorder;
+        if (!mr || mr.state === 'inactive') {
+          cancel();
           resolve(null);
           return;
         }
-        recorder.onstop = () => {
-          const blob = new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
-          stream?.getTracks().forEach((tr) => tr.stop());
-          stream = null;
-          recorder = null;
-          resolve(URL.createObjectURL(blob));
+        const activeStream = stream;
+        mr.onstop = () => {
+          const mimeType = mr.mimeType || 'audio/webm';
+          const blob = new Blob(chunks, { type: mimeType });
+          activeStream?.getTracks().forEach((tr) => tr.stop());
+          if (stream === activeStream) stream = null;
+          if (recorder === mr) recorder = null;
+          chunks = [];
+          resolve({ url: URL.createObjectURL(blob), blob, mimeType });
         };
-        recorder.stop();
+        try {
+          mr.stop();
+        } catch {
+          cancel();
+          resolve(null);
+        }
       });
     },
   };

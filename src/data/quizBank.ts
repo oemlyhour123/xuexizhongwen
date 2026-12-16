@@ -1,3 +1,4 @@
+import { pinyin } from 'pinyin-pro';
 import {
   ALL_HANZI,
   ALL_LESSONS,
@@ -22,6 +23,32 @@ import type {
 
 function sentenceText(s: Sentence): string {
   return s.tokens.map((tk) => tk.text).join('');
+}
+
+/**
+ * Splits the app's taught Pinyin string into syllables using the Hanzi answer
+ * for syllable boundaries, so tone checks match the pinyin shown in lessons.
+ */
+export function pinyinSyllables(answer: string, taughtPinyin: string): string[] {
+  const toneless = pinyin(answer, { toneType: 'none', type: 'array' }) as unknown as string[];
+  const rawChars = Array.from(taughtPinyin.replace(/[\s'’]/g, ''));
+  if (Array.isArray(toneless) && toneless.length > 0) {
+    const out: string[] = [];
+    let cursor = 0;
+    let ok = true;
+    for (const syl of toneless) {
+      const len = Array.from(String(syl)).length;
+      if (cursor + len > rawChars.length) {
+        ok = false;
+        break;
+      }
+      out.push(rawChars.slice(cursor, cursor + len).join(''));
+      cursor += len;
+    }
+    if (ok && cursor === rawChars.length) return out;
+  }
+  const numeric = pinyin(answer, { toneType: 'num', type: 'array' }) as unknown as string[];
+  return Array.isArray(numeric) ? numeric.map(String) : [];
 }
 
 function sentencePinyin(s: Sentence): string {
@@ -161,8 +188,8 @@ function shuffleOptions(correct: string, distractors: string[], seed: number): s
 // spelling/usage, and sentence comprehension — all auto-graded from Book 5.
 // ---------------------------------------------------------------------------
 
-function buildLessonQuiz(lesson: LessonData): Quiz {
-  const seedBase = hashString(lesson.id);
+function buildLessonQuiz(lesson: LessonData, variant = 0): Quiz {
+  const seedBase = hashString(variant === 0 ? lesson.id : `${lesson.id}#v${variant}`);
   const questions: QuizQuestion[] = [];
   const allVocab = [...lesson.vocab, ...lesson.readingVocab];
 
@@ -269,6 +296,7 @@ function buildLessonQuiz(lesson: LessonData): Quiz {
       hint: `Pinyin: ${v.pinyin} · ${v.word.length} character(s)`,
       answer: v.word,
       acceptedAnswers: accepted,
+      acceptedPinyin: [pinyinSyllables(v.word, v.pinyin)],
       explanation: `「${v.word}」 (${v.pinyin}) — ${v.exampleSentence} (${v.exampleEnglish})`,
       lexemeId: v.id,
     });
@@ -301,6 +329,7 @@ function buildLessonQuiz(lesson: LessonData): Quiz {
 
   return {
     id: lesson.id,
+    variant,
     kind: 'lesson',
     lessonId: lesson.id,
     unitNumber: lesson.unit,
@@ -374,8 +403,8 @@ function buildCumulativeQuestions(seedBase: number): QuizQuestion[] {
   return out;
 }
 
-function buildReviewQuiz(review: UnitReviewData): Quiz {
-  const seedBase = hashString(review.id);
+function buildReviewQuiz(review: UnitReviewData, variant = 0): Quiz {
+  const seedBase = hashString(variant === 0 ? review.id : `${review.id}#v${variant}`);
   const questions: QuizQuestion[] = [];
 
   // Pinyin dictation → typed answer
@@ -390,6 +419,7 @@ function buildReviewQuiz(review: UnitReviewData): Quiz {
       audioText: item.answer,
       hint: `${item.answer.length} character(s)`,
       answer: item.answer,
+      acceptedPinyin: [pinyinSyllables(item.answer, item.pinyin)],
       explanation: `${item.pinyin} → ${item.answer} (${item.gloss})`,
       lexemeId,
     });
@@ -558,6 +588,7 @@ function buildReviewQuiz(review: UnitReviewData): Quiz {
 
   return {
     id: review.id,
+    variant,
     kind: 'review',
     reviewId: review.id,
     unitNumber: review.unitNumber,
@@ -572,7 +603,48 @@ export const REVIEW_QUIZZES: Quiz[] = BOOK5_REVIEWS.map((review) => buildReviewQ
 export const ALL_QUIZZES: Quiz[] = [...LESSON_QUIZZES, ...REVIEW_QUIZZES];
 export const QUIZ_BY_ID: Map<string, Quiz> = new Map(ALL_QUIZZES.map((quiz) => [quiz.id, quiz]));
 
+/** Number of distinct item/distractor variants rotated across retakes. */
+export const QUIZ_VARIANT_COUNT = 3;
+
+const variantCache = new Map<string, Quiz>();
+
+/**
+ * Returns the canonical quiz (variant 0) or an alternate variant generated with
+ * a different seed so selections, distractors and order rotate across retakes.
+ */
+export function getQuizVariant(id: string | undefined | null, variant = 0): Quiz | undefined {
+  if (!id) return undefined;
+  const canonical = QUIZ_BY_ID.get(id);
+  if (!canonical) return undefined;
+  const v = ((Math.floor(variant) % QUIZ_VARIANT_COUNT) + QUIZ_VARIANT_COUNT) % QUIZ_VARIANT_COUNT;
+  if (v === 0) return canonical;
+  const key = `${id}#${v}`;
+  const cached = variantCache.get(key);
+  if (cached) return cached;
+  let built: Quiz | undefined;
+  if (canonical.kind === 'lesson') {
+    const lesson = ALL_LESSONS.find((l) => l.id === canonical.lessonId);
+    if (lesson) built = buildLessonQuiz(lesson, v);
+  } else {
+    const review = BOOK5_REVIEWS.find((r) => r.id === canonical.reviewId);
+    if (review) built = buildReviewQuiz(review, v);
+  }
+  if (built) variantCache.set(key, built);
+  return built;
+}
+
 export function getQuizById(id: string | undefined | null): Quiz | undefined {
   if (!id) return undefined;
   return QUIZ_BY_ID.get(id);
 }
+
+export const ALL_QUESTION_PROMPTS: Map<string, { prompt: string; skill: string; quizId: string }> = (() => {
+  const map = new Map<string, { prompt: string; skill: string; quizId: string }>();
+  for (const quiz of ALL_QUIZZES) {
+    for (const q of quiz.questions) {
+      const label = q.promptZh ? `${q.promptZh} — ${q.prompt}` : q.prompt;
+      map.set(q.id, { prompt: label, skill: q.skill, quizId: quiz.id });
+    }
+  }
+  return map;
+})();

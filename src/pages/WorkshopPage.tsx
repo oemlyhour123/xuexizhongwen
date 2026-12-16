@@ -12,15 +12,23 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { BOOK5_MEASURE_WORD_REFERENCE, BOOK5_REVIEWS } from '../data/book5Reviews.ts';
+import { pinyinSyllables } from '../data/quizBank.ts';
 import { getLessonById, LEXEME_MAP, resolveLexemeId } from '../data/curriculum.ts';
 import { requestAiZaojuCoach } from '../lib/aiCoach.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import { db, logStudyActivity, type AppSettings, type ZaojuEntry } from '../lib/db.ts';
 import { createInitialRecord } from '../lib/fsrs.ts';
+import { isAnswerCorrect, responseSimilarity } from '../lib/quizEngine.ts';
 import { lintZaojuSentence, type LintIssue } from '../lib/zaojuLinter.ts';
 import type { UnitReviewData } from '../types/curriculum.ts';
 
 export type WorkshopTab = 'grammar' | 'zaoju' | 'reviews';
+
+const REWRITE_RUBRIC = [
+  'Uses the required structure or cue',
+  'Keeps the original meaning intact',
+  'Grammar and word choice sound natural',
+];
 
 interface WorkshopPageProps {
   initialLessonId?: string;
@@ -78,6 +86,8 @@ export function WorkshopPage({
   const [correctionRevealed, setCorrectionRevealed] = useState<Record<string, boolean>>({});
   const [rewriteInputs, setRewriteInputs] = useState<Record<string, string>>({});
   const [rewriteRevealed, setRewriteRevealed] = useState<Record<string, boolean>>({});
+  const [rewriteRubric, setRewriteRubric] = useState<Record<string, boolean[]>>({});
+  const [rewriteConfirmed, setRewriteConfirmed] = useState<Record<string, boolean>>({});
   const [scramblePicks, setScramblePicks] = useState<Record<string, number[]>>({});
   const [clozePassageAnswers, setClozePassageAnswers] = useState<Record<string, string>>({});
 
@@ -636,7 +646,18 @@ export function WorkshopPage({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {activeReview.pinyinDictation.map((item) => {
                   const val = (dictInputs[item.id] ?? '').trim();
-                  const isCorrect = val === item.answer;
+                  const isCorrect = isAnswerCorrect(
+                    {
+                      id: item.id,
+                      kind: 'fill-blank',
+                      skill: '',
+                      prompt: '',
+                      answer: item.answer,
+                      acceptedPinyin: [pinyinSyllables(item.answer, item.pinyin)],
+                      explanation: '',
+                    },
+                    val
+                  );
                   const revealed = dictRevealed[item.id];
                   return (
                     <div
@@ -1308,6 +1329,11 @@ export function WorkshopPage({
                 {activeReview.rewrites.map((item, idx) => {
                   const val = rewriteInputs[item.id] ?? '';
                   const revealed = rewriteRevealed[item.id];
+                  const rubric = rewriteRubric[item.id] ?? REWRITE_RUBRIC.map(() => false);
+                  const confirmed = Boolean(rewriteConfirmed[item.id]);
+                  const similarity = val.trim()
+                    ? Math.round(responseSimilarity(val, item.modelAnswer) * 100)
+                    : 0;
                   return (
                     <div
                       key={item.id}
@@ -1324,9 +1350,10 @@ export function WorkshopPage({
                         <input
                           type="text"
                           value={val}
-                          onChange={(e) =>
-                            setRewriteInputs((p) => ({ ...p, [item.id]: e.target.value }))
-                          }
+                          onChange={(e) => {
+                            setRewriteInputs((p) => ({ ...p, [item.id]: e.target.value }));
+                            setRewriteConfirmed((p) => ({ ...p, [item.id]: false }));
+                          }}
                           placeholder="Write your transformation..."
                           className="flex-1 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm"
                         />
@@ -1340,6 +1367,51 @@ export function WorkshopPage({
                           {revealed ? 'Hide Model' : 'Show Model'}
                         </button>
                       </div>
+                      {val.trim() && (
+                        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold">
+                              Rubric self-check · {similarity}% similar to model
+                            </span>
+                            {confirmed && (
+                              <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade)] font-semibold">
+                                ✓ Human-confirmed
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[var(--ink-muted)]">
+                            Open rewrites are not auto-graded. Check each criterion, then confirm
+                            yourself.
+                          </p>
+                          <div className="space-y-1">
+                            {REWRITE_RUBRIC.map((criterion, cIdx) => (
+                              <label key={criterion} className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={rubric[cIdx] ?? false}
+                                  onChange={(e) => {
+                                    const next = [...rubric];
+                                    next[cIdx] = e.target.checked;
+                                    setRewriteRubric((p) => ({ ...p, [item.id]: next }));
+                                    setRewriteConfirmed((p) => ({ ...p, [item.id]: false }));
+                                  }}
+                                />
+                                <span>{criterion}</span>
+                              </label>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!rubric.every(Boolean)}
+                            onClick={() =>
+                              setRewriteConfirmed((p) => ({ ...p, [item.id]: true }))
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-[var(--jade)] text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            Confirm my rewrite
+                          </button>
+                        </div>
+                      )}
                       {revealed && (
                         <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 text-xs space-y-1">
                           <div className="flex items-center justify-between font-semibold text-[var(--jade)]">

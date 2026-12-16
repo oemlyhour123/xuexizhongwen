@@ -15,7 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
-import { exportBackupJson, importBackupJson, type AppSettings } from '../lib/db.ts';
+import { decryptBackupText, encryptBackupText, isEncryptedBackup } from '../lib/backupCrypto.ts';
+import { downloadBackupFromWebdav, uploadBackupToWebdav } from '../lib/cloudSync.ts';
+import {
+  clearShadowingClips,
+  exportBackupJson,
+  importBackupJson,
+  type AppSettings,
+} from '../lib/db.ts';
 
 export type NavTab =
   | 'dashboard'
@@ -64,6 +71,10 @@ export function Layout({
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [passphrase, setPassphrase] = useState('');
+  const [encryptBackups, setEncryptBackups] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isDark = settings.theme === 'dark';
@@ -75,14 +86,19 @@ export function Layout({
   const handleExport = async () => {
     try {
       const json = await exportBackupJson();
-      const blob = new Blob([json], { type: 'application/json' });
+      const output = encryptBackups ? await encryptBackupText(json, passphrase) : json;
+      const blob = new Blob([output], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `zhongwen5-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `zhongwen5-backup-${new Date().toISOString().slice(0, 10)}${
+        encryptBackups ? '.enc' : ''
+      }.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setBackupMessage('Backup JSON downloaded.');
+      setBackupMessage(
+        encryptBackups ? 'Encrypted backup downloaded.' : 'Backup JSON downloaded.'
+      );
     } catch (err) {
       setBackupMessage(err instanceof Error ? err.message : 'Export failed.');
     }
@@ -92,7 +108,10 @@ export function Layout({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
+      let text = await file.text();
+      if (isEncryptedBackup(text)) {
+        text = await decryptBackupText(text, passphrase);
+      }
       const res = await importBackupJson(text);
       setBackupMessage(`Restored ${res.restoredRecords} study records.`);
       onBackupRestored();
@@ -100,6 +119,50 @@ export function Layout({
       setBackupMessage(err instanceof Error ? err.message : 'Invalid backup file.');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleCloudSync = async (direction: 'upload' | 'download') => {
+    if (!settings.syncEndpoint?.trim()) {
+      setSyncMessage('Enter a WebDAV file URL first.');
+      return;
+    }
+    setSyncing(true);
+    setSyncMessage(null);
+    try {
+      const config = {
+        url: settings.syncEndpoint,
+        username: settings.syncUsername,
+        password: settings.syncPassword,
+      };
+      if (direction === 'upload') {
+        const json = await exportBackupJson();
+        const payload = encryptBackups ? await encryptBackupText(json, passphrase) : json;
+        await uploadBackupToWebdav(config, payload);
+        setSyncMessage('Backup uploaded to your WebDAV storage.');
+      } else {
+        let text = await downloadBackupFromWebdav(config);
+        if (isEncryptedBackup(text)) {
+          text = await decryptBackupText(text, passphrase);
+        }
+        const res = await importBackupJson(text);
+        setSyncMessage(`Restored ${res.restoredRecords} study records from WebDAV.`);
+        onBackupRestored();
+      }
+    } catch (err) {
+      setSyncMessage(err instanceof Error ? err.message : 'Sync failed.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleClearClips = async () => {
+    try {
+      const removed = await clearShadowingClips();
+      window.dispatchEvent(new Event('zhongwen5-clips-changed'));
+      setBackupMessage(`Deleted ${removed} saved shadowing clip${removed === 1 ? '' : 's'}.`);
+    } catch (err) {
+      setBackupMessage(err instanceof Error ? err.message : 'Could not delete clips.');
     }
   };
 
@@ -364,8 +427,72 @@ export function Layout({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-[var(--border)] space-y-2">
+              <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+                <div>
+                  <div className="font-medium">Two-way FSRS quiz bridge</div>
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    Update linked cards from quiz answers (correct → Good, missed → Again)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ fsrsQuizBridge: !settings.fsrsQuizBridge })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                    settings.fsrsQuizBridge
+                      ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {settings.fsrsQuizBridge ? 'Enabled' : 'Off'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+                <div>
+                  <div className="font-medium">Save shadowing clips locally</div>
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    Store recordings in IndexedDB so they survive reloads. Off = session only.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ saveShadowingClips: !settings.saveShadowingClips })
+                  }
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                    settings.saveShadowingClips
+                      ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {settings.saveShadowingClips ? 'Saving' : 'Session only'}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleClearClips()}
+                className="text-xs text-[var(--seal)] underline text-left"
+              >
+                Delete all saved shadowing recordings
+              </button>
+
+              <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
                 <div className="font-medium">Data Backup &amp; Restore</div>
+                <label className="flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={encryptBackups}
+                    onChange={(e) => setEncryptBackups(e.target.checked)}
+                  />
+                  <span>Encrypt backups with the passphrase below (AES-256-GCM)</span>
+                </label>
+                <input
+                  type="password"
+                  placeholder="Backup passphrase (needed for encrypted export/import)"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                />
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -373,7 +500,7 @@ export function Layout({
                     className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Export JSON
+                    {encryptBackups ? 'Export encrypted' : 'Export JSON'}
                   </button>
                   <button
                     type="button"
@@ -386,13 +513,76 @@ export function Layout({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="application/json"
+                    accept="application/json,.json,.enc"
                     onChange={handleImportFile}
                     className="hidden"
                   />
                 </div>
                 {backupMessage && (
                   <p className="text-xs text-[var(--jade)] font-medium">{backupMessage}</p>
+                )}
+                <p className="text-[11px] text-[var(--ink-muted)] leading-relaxed">
+                  Encrypted files use PBKDF2-SHA256 (150,000 iterations) + AES-256-GCM.
+                  Shadowing audio blobs are not included in JSON backups. Backup schema v2
+                  accepts older v1 files and preserves item flags and quiz outcomes. Secrets (AI
+                  key, WebDAV password) are removed from exports and are never imported from a file.
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
+                <div className="font-medium">Optional User-Owned Cloud Sync (WebDAV)</div>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  Point to one existing backup file on your own WebDAV server (Nextcloud, ownCloud,
+                  etc.). Upload overwrites that file; download replaces local data. The server must
+                  allow browser CORS requests. Credentials stay in this browser’s IndexedDB, are
+                  excluded from backups, and are not encrypted at rest. Uploads use the encryption
+                  settings above; the passphrase is kept only in memory.
+                </p>
+                <input
+                  type="url"
+                  placeholder="https://cloud.example.com/.../zhongwen5-backup.json"
+                  value={settings.syncEndpoint ?? ''}
+                  onChange={(e) => onUpdateSettings({ syncEndpoint: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="WebDAV username"
+                    autoComplete="off"
+                    value={settings.syncUsername ?? ''}
+                    onChange={(e) => onUpdateSettings({ syncUsername: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                  />
+                  <input
+                    type="password"
+                    placeholder="WebDAV password"
+                    autoComplete="off"
+                    value={settings.syncPassword ?? ''}
+                    onChange={(e) => onUpdateSettings({ syncPassword: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={syncing}
+                    onClick={() => void handleCloudSync('upload')}
+                    className="flex-1 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+                  >
+                    Upload backup
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncing}
+                    onClick={() => void handleCloudSync('download')}
+                    className="flex-1 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+                  >
+                    Download &amp; restore
+                  </button>
+                </div>
+                {syncMessage && (
+                  <p className="text-xs text-[var(--jade)] font-medium">{syncMessage}</p>
                 )}
               </div>
             </div>
