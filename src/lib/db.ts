@@ -19,6 +19,7 @@ import {
 } from './backupFormat.ts';
 import type { PinyinMode } from './pinyinTools.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
+import type { SyncSnapshot } from './syncMerge.ts';
 import type { LintIssue } from './zaojuLinter.ts';
 
 export type PrereqKnowledgeStatus = 'unknown' | 'known' | 'needs-review';
@@ -31,6 +32,7 @@ export interface PrereqStatusRecord {
 
 export interface ZaojuEntry {
   id?: number;
+  clientId?: string;
   lessonId: string;
   targetWord: string;
   input: string;
@@ -77,11 +79,19 @@ export interface ShadowingClipRecord {
 
 export interface ItemFlagRecord {
   id?: number;
+  clientId?: string;
   quizId: string;
   questionId: string;
   quizTitle: string;
   prompt: string;
   createdAt: string;
+}
+
+export function makeClientId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `cid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -144,12 +154,79 @@ class ZhongwenDatabase extends Dexie {
       itemFlags: '++id, quizId, questionId, createdAt',
       settings: 'key',
     });
+    this.version(4)
+      .stores({
+        studyRecords: 'lexemeId, skillStage, lastReviewedAt, updatedAt',
+        prereqStatus: 'char, status, updatedAt',
+        reviewLogs: '++id, clientId, lexemeId, strand, timestamp',
+        zaojuEntries: '++id, clientId, lessonId, targetWord, createdAt',
+        quizAttempts: '++id, clientId, quizId, takenAt',
+        shadowingClips: '++id, lessonId, sentenceId, createdAt',
+        itemFlags: '++id, clientId, quizId, questionId, createdAt',
+        settings: 'key',
+      })
+      .upgrade(async (tx) => {
+        const nowIso = new Date().toISOString();
+        await tx
+          .table('studyRecords')
+          .toCollection()
+          .modify((rec: StudyRecord) => {
+            if (!rec.updatedAt) {
+              rec.updatedAt = rec.lastReviewedAt ?? nowIso;
+            }
+          });
+        await tx
+          .table('reviewLogs')
+          .toCollection()
+          .modify((row: ReviewLogEntry) => {
+            if (!row.clientId) row.clientId = makeClientId();
+          });
+        await tx
+          .table('zaojuEntries')
+          .toCollection()
+          .modify((row: ZaojuEntry) => {
+            if (!row.clientId) row.clientId = makeClientId();
+          });
+        await tx
+          .table('quizAttempts')
+          .toCollection()
+          .modify((row: QuizAttemptRecord) => {
+            if (!row.clientId) row.clientId = makeClientId();
+          });
+        await tx
+          .table('itemFlags')
+          .toCollection()
+          .modify((row: ItemFlagRecord) => {
+            if (!row.clientId) row.clientId = makeClientId();
+          });
+      });
   }
 }
 
-export const SCHEMA_VERSIONS = [1, 2, 3] as const;
+export const SCHEMA_VERSIONS = [1, 2, 3, 4] as const;
 
 export const db = new ZhongwenDatabase();
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.storage) return false;
+  try {
+    if (typeof navigator.storage.persisted === 'function') {
+      const already = await navigator.storage.persisted();
+      if (already) return true;
+    }
+    if (typeof navigator.storage.persist === 'function') {
+      return await navigator.storage.persist();
+    }
+  } catch {
+    // ignore storage permission failures in restricted contexts
+  }
+  return false;
+}
+
+export async function loadSettingsUpdatedAt(): Promise<string> {
+  const row = await db.settings.get('settingsUpdatedAt');
+  return typeof row?.value === 'string' && row.value ? row.value : new Date(0).toISOString();
+}
 
 export async function loadSettings(): Promise<AppSettings> {
   const row = await db.settings.get('app');
@@ -162,7 +239,11 @@ export async function loadSettings(): Promise<AppSettings> {
 export async function saveSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
   const current = await loadSettings();
   const next = { ...current, ...partial };
-  await db.settings.put({ key: 'app', value: next });
+  const nowIso = new Date().toISOString();
+  await db.settings.bulkPut([
+    { key: 'app', value: next },
+    { key: 'settingsUpdatedAt', value: nowIso },
+  ]);
   return next;
 }
 
@@ -217,6 +298,7 @@ export async function logStudyActivity(
   rating = 3
 ): Promise<void> {
   await db.reviewLogs.add({
+    clientId: makeClientId(),
     lexemeId,
     strand,
     rating,
@@ -226,7 +308,10 @@ export async function logStudyActivity(
 }
 
 export async function saveQuizAttempt(attempt: QuizAttemptRecord): Promise<number> {
-  return db.quizAttempts.add(attempt);
+  return db.quizAttempts.add({
+    ...attempt,
+    clientId: attempt.clientId ?? makeClientId(),
+  });
 }
 
 /** Writes Good/Again ratings from quiz question outcomes to linked FSRS cards. */
@@ -288,7 +373,10 @@ export async function updateLatestClipFeedback(
 }
 
 export async function saveItemFlag(flag: ItemFlagRecord): Promise<number> {
-  return db.itemFlags.add(flag);
+  return db.itemFlags.add({
+    ...flag,
+    clientId: flag.clientId ?? makeClientId(),
+  });
 }
 
 export async function listItemFlags(): Promise<ItemFlagRecord[]> {
@@ -303,7 +391,10 @@ export async function trackWordTap(lexemeId: string): Promise<{ tapCount: number
   const existing = await db.studyRecords.get(lexemeId);
   if (existing) {
     const nextTap = (existing.tapCount ?? 0) + 1;
-    await db.studyRecords.update(lexemeId, { tapCount: nextTap });
+    await db.studyRecords.update(lexemeId, {
+      tapCount: nextTap,
+      updatedAt: new Date().toISOString(),
+    });
     return { tapCount: nextTap, autoAdded: false };
   }
   // Auto-enroll on tap so adaptive Pinyin & tap-tracking stay unified; start with tapCount=1
@@ -421,4 +512,108 @@ export async function importBackupJson(rawText: string): Promise<{ restoredRecor
   );
 
   return { restoredRecords: revivedRecords.length };
+}
+
+export async function getSyncSnapshot(): Promise<SyncSnapshot> {
+  const [
+    studyRecords,
+    prereqStatus,
+    reviewLogs,
+    zaojuEntries,
+    quizAttempts,
+    itemFlags,
+    settings,
+    settingsUpdatedAt,
+  ] = await Promise.all([
+    db.studyRecords.toArray(),
+    db.prereqStatus.toArray(),
+    db.reviewLogs.toArray(),
+    db.zaojuEntries.toArray(),
+    db.quizAttempts.toArray(),
+    db.itemFlags.toArray(),
+    loadSettings(),
+    loadSettingsUpdatedAt(),
+  ]);
+
+  return {
+    studyRecords,
+    prereqStatus,
+    reviewLogs,
+    zaojuEntries,
+    quizAttempts,
+    itemFlags,
+    settings,
+    settingsUpdatedAt,
+  };
+}
+
+export async function applyMergedSyncSnapshot(merged: SyncSnapshot): Promise<void> {
+  const revivedRecords: StudyRecord[] = merged.studyRecords.map((r) => ({
+    ...r,
+    fsrsCard: reviveFsrsCard(r.fsrsCard),
+  }));
+
+  await db.transaction(
+    'rw',
+    [
+      db.studyRecords,
+      db.prereqStatus,
+      db.reviewLogs,
+      db.zaojuEntries,
+      db.quizAttempts,
+      db.itemFlags,
+      db.settings,
+    ],
+    async () => {
+      await db.studyRecords.clear();
+      await db.prereqStatus.clear();
+      await db.reviewLogs.clear();
+      await db.zaojuEntries.clear();
+      await db.quizAttempts.clear();
+      await db.itemFlags.clear();
+
+      if (revivedRecords.length > 0) await db.studyRecords.bulkPut(revivedRecords);
+      if (merged.prereqStatus.length > 0) await db.prereqStatus.bulkPut(merged.prereqStatus);
+      if (merged.reviewLogs.length > 0) {
+        await db.reviewLogs.bulkPut(
+          merged.reviewLogs.map((l) => {
+            const copy = { ...l };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      if (merged.zaojuEntries.length > 0) {
+        await db.zaojuEntries.bulkPut(
+          merged.zaojuEntries.map((z) => {
+            const copy = { ...z };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      if (merged.quizAttempts.length > 0) {
+        await db.quizAttempts.bulkPut(
+          merged.quizAttempts.map((q) => {
+            const copy = { ...q };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      if (merged.itemFlags.length > 0) {
+        await db.itemFlags.bulkPut(
+          merged.itemFlags.map((f) => {
+            const copy = { ...f };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      await db.settings.bulkPut([
+        { key: 'app', value: merged.settings },
+        { key: 'settingsUpdatedAt', value: merged.settingsUpdatedAt },
+      ]);
+    }
+  );
 }

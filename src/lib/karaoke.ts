@@ -92,8 +92,17 @@ export interface TimedWord {
   endMs: number;
 }
 
-export function timingManifestUrl(voice: string, audioKey: string): string {
-  return `/audio/timings/${voice}/${audioKey}.json`;
+export function normalizeAudioBaseUrl(raw?: string): string {
+  const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
+  return trimmed || '/audio';
+}
+
+export function audioClipUrl(voice: string, audioKey: string, baseUrl?: string): string {
+  return `${normalizeAudioBaseUrl(baseUrl)}/${voice}/${audioKey}.mp3`;
+}
+
+export function timingManifestUrl(voice: string, audioKey: string, baseUrl?: string): string {
+  return `${normalizeAudioBaseUrl(baseUrl)}/timings/${voice}/${audioKey}.json`;
 }
 
 export function isTimingManifest(value: unknown): value is KaraokeTimingManifest {

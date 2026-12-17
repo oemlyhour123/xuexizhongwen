@@ -16,7 +16,13 @@ import { pinyinSyllables } from '../data/quizBank.ts';
 import { getLessonById, LEXEME_MAP, resolveLexemeId } from '../data/curriculum.ts';
 import { requestAiZaojuCoach } from '../lib/aiCoach.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
-import { db, logStudyActivity, type AppSettings, type ZaojuEntry } from '../lib/db.ts';
+import {
+  db,
+  logStudyActivity,
+  makeClientId,
+  type AppSettings,
+  type ZaojuEntry,
+} from '../lib/db.ts';
 import { createInitialRecord } from '../lib/fsrs.ts';
 import { isAnswerCorrect, responseSimilarity } from '../lib/quizEngine.ts';
 import { lintZaojuSentence, type LintIssue } from '../lib/zaojuLinter.ts';
@@ -38,6 +44,11 @@ interface WorkshopPageProps {
   zaojuEntries: ZaojuEntry[];
   onRefreshData: () => void;
   onOpenQuiz?: (reviewId: UnitReviewData['id']) => void;
+  onStateChange?: (next: {
+    lessonId?: string;
+    subTab?: WorkshopTab;
+    reviewId?: UnitReviewData['id'];
+  }) => void;
 }
 
 export function WorkshopPage({
@@ -48,6 +59,7 @@ export function WorkshopPage({
   zaojuEntries,
   onRefreshData,
   onOpenQuiz,
+  onStateChange,
 }: WorkshopPageProps) {
   const [subTab, setSubTab] = useState<WorkshopTab>(initialSubTab);
   const [lessonId, setLessonId] = useState(initialLessonId);
@@ -119,6 +131,7 @@ export function WorkshopPage({
   const handleSaveZaoju = async () => {
     if (!sentenceInput.trim()) return;
     await db.zaojuEntries.add({
+      clientId: makeClientId(),
       lessonId: lesson.id,
       targetWord: activePrompt?.word ?? '',
       input: sentenceInput.trim(),
@@ -175,6 +188,7 @@ export function WorkshopPage({
     setSavedMsg(null);
     setAiResult(null);
     setSubTab('zaoju');
+    onStateChange?.({ lessonId: targetLesson.id, subTab: 'zaoju' });
   };
 
   return (
@@ -193,7 +207,14 @@ export function WorkshopPage({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setSubTab(tab.id)}
+                onClick={() => {
+                  setSubTab(tab.id);
+                  onStateChange?.({
+                    subTab: tab.id,
+                    lessonId,
+                    reviewId: activeReviewId,
+                  });
+                }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   subTab === tab.id
                     ? 'bg-[var(--seal)] text-white'
@@ -215,6 +236,7 @@ export function WorkshopPage({
               setSavedMsg(null);
               setAiResult(null);
               setShowModels(false);
+              onStateChange?.({ lessonId: id, subTab });
             }}
           />
         )}
@@ -609,7 +631,10 @@ export function WorkshopPage({
                   <button
                     key={rev.id}
                     type="button"
-                    onClick={() => setActiveReviewId(rev.id)}
+                    onClick={() => {
+                      setActiveReviewId(rev.id);
+                      onStateChange?.({ subTab: 'reviews', reviewId: rev.id });
+                    }}
                     className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
                       active
                         ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'

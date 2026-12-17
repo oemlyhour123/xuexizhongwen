@@ -56,6 +56,7 @@ interface QuizPageProps {
   onRefreshData: () => void;
   onOpenReader?: (lessonId: string) => void;
   onOpenReview?: (reviewId: UnitReviewData['id']) => void;
+  onQuizChange?: (quizId?: string) => void;
 }
 
 type QuizFilter = 'all' | 'lesson' | 'review';
@@ -118,6 +119,7 @@ export function QuizPage({
   onRefreshData,
   onOpenReader,
   onOpenReview,
+  onQuizChange,
 }: QuizPageProps) {
   const initialValidQuizId =
     initialQuizId && QUIZ_BY_ID.has(initialQuizId) ? initialQuizId : null;
@@ -199,7 +201,7 @@ export function QuizPage({
   }, []);
 
   const startQuiz = useCallback(
-    (quizId: string, variant?: number) => {
+    (quizId: string, variant?: number, notify = true) => {
       if (!QUIZ_BY_ID.has(quizId)) return;
       resetSession();
       const priorAttempts = attemptsRef.current.filter((a) => a.quizId === quizId).length;
@@ -207,16 +209,22 @@ export function QuizPage({
       setActiveVariant(nextVariant);
       setActiveQuizId(quizId);
       setScreen('quiz');
+      if (notify) onQuizChange?.(quizId);
       scrollToTop();
     },
-    [resetSession]
+    [resetSession, onQuizChange]
   );
 
   useEffect(() => {
     if (initialQuizId && QUIZ_BY_ID.has(initialQuizId)) {
-      startQuiz(initialQuizId);
+      startQuiz(initialQuizId, undefined, false);
+    } else if (initialQuizId === undefined) {
+      stopAudio();
+      resetSession();
+      setActiveQuizId(null);
+      setScreen('list');
     }
-  }, [initialQuizId, startQuiz]);
+  }, [initialQuizId, startQuiz, resetSession, stopAudio]);
 
   useEffect(() => {
     if (screen === 'list') return;
@@ -426,6 +434,7 @@ export function QuizPage({
     resetSession();
     setActiveQuizId(null);
     setScreen('list');
+    onQuizChange?.(undefined);
     scrollToTop();
   };
 

@@ -70,6 +70,7 @@ interface ReaderPageProps {
   onRefreshData: () => void;
   onOpenInHanziLab: (char: string, lessonId: string) => void;
   onOpenQuiz?: (lessonId: string) => void;
+  onLessonChange?: (lessonId: string) => void;
 }
 
 const PINYIN_MODES: Array<{ id: PinyinMode; label: string }> = [
@@ -88,6 +89,7 @@ export function ReaderPage({
   onRefreshData,
   onOpenInHanziLab,
   onOpenQuiz,
+  onLessonChange,
 }: ReaderPageProps) {
   const [lessonId, setLessonId] = useState(initialLessonId);
   const [register, setRegister] = useState<RegisterTab>('main');
@@ -553,6 +555,7 @@ export function ReaderPage({
       const existing = recordMap.get(lexemeId) ?? createInitialRecord(lexemeId);
       const boosted = {
         ...existing,
+        updatedAt: new Date().toISOString(),
         fsrsCard: {
           ...existing.fsrsCard,
           stability: Math.max(existing.fsrsCard.stability, 5),
@@ -609,6 +612,7 @@ export function ReaderPage({
             stopPlayback();
             setLessonId(id);
             setSelectedToken(null);
+            onLessonChange?.(id);
           }}
         />
 

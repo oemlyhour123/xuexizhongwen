@@ -1,7 +1,76 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
-})
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: 'prompt',
+      manifest: false,
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,svg,webmanifest}'],
+        navigateFallback: '/index.html',
+        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//],
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+        runtimeCaching: [
+          {
+            urlPattern: /\/hanzi-data\/u[0-9a-f]+\.json$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'hanzi-stroke-cache-v1',
+              expiration: {
+                maxEntries: 1800,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+          {
+            urlPattern: /\/audio\/.*\.(?:mp3|json)$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'local-audio-cache-v1',
+              expiration: {
+                maxEntries: 600,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/[^/]+\.public\.blob\.vercel-storage\.com\/.*\.(?:mp3|json)$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'cdn-audio-cache-v1',
+              expiration: {
+                maxEntries: 600,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+        ],
+      },
+    }),
+  ],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'vendor-hanzi', test: /hanzi-writer/ },
+            { name: 'vendor-pinyin', test: /pinyin-pro/ },
+            { name: 'vendor-supabase', test: /@supabase/ },
+            { name: 'vendor-storage', test: /(dexie|ts-fsrs)/ },
+            { name: 'data-quizbank', test: /src[\\/]data[\\/]quizBank\.ts/ },
+            { name: 'data-reviews', test: /src[\\/]data[\\/]book5Reviews\.ts/ },
+          ],
+        },
+      },
+    },
+  },
+});

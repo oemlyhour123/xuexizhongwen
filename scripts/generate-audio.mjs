@@ -2,25 +2,61 @@
  * Optional on-demand HVPT audio generator for Book 5 (Lessons 1–12) sentences.
  * Generates female (zh-CN-XiaoxiaoNeural) and male (zh-CN-YunxiNeural) MP3 files
  * into public/audio/female/ and public/audio/male/, plus karaoke timing
- * manifests (Edge TTS WordBoundary timestamps aligned to sentence tokens) into
- * public/audio/timings/{voice}/{audioKey}.json.
+ * manifests into public/audio/timings/{voice}/{audioKey}.json.
+ *
+ * Engines:
+ *   1. Official Azure Speech REST API when AZURE_SPEECH_KEY + AZURE_SPEECH_REGION are set.
+ *   2. Unofficial free `msedge-tts` (`npm install -D msedge-tts`) with word-boundary metadata.
  *
  * Usage:
- *   npm install -D msedge-tts
  *   npm run generate:audio
- *
- * Note: The runtime app automatically falls back to zh-CN Web Speech API and
- * estimated timing if static MP3/timing files are not present, so this script
- * is strictly optional.
+ *   node scripts/generate-audio.mjs --limit 5 --voice female
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ALL_LESSONS } from '../src/data/curriculum.ts';
-import { alignWordsToTokens } from '../src/lib/karaoke.ts';
+import { alignWordsToTokens, buildEstimatedManifest } from '../src/lib/karaoke.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
+
+function loadLocalEnv() {
+  for (const name of ['.env.local', '.env']) {
+    const file = path.join(rootDir, name);
+    if (!fs.existsSync(file)) continue;
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (!m || process.env[m[1]]) continue;
+      process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+    }
+  }
+}
+
+function parseArgs(argv) {
+  let limit = Infinity;
+  let voiceFilter = 'all';
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--limit' && argv[i + 1]) {
+      const n = Number.parseInt(argv[++i], 10);
+      if (Number.isFinite(n) && n > 0) limit = n;
+    } else if (argv[i] === '--voice' && argv[i + 1]) {
+      const v = argv[++i].toLowerCase();
+      if (v === 'female' || v === 'male' || v === 'all') voiceFilter = v;
+    }
+  }
+  return { limit, voiceFilter };
+}
+
+function escapeXml(str) {
+  return str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
 
 function collectJsonObjects(buffer) {
   const objects = [];
@@ -74,7 +110,6 @@ function extractWordBoundaries(rawMetadata) {
     const duration = Number(data.Duration ?? data.duration ?? 0);
     const text = data.text?.Text ?? data.text?.text ?? data.Text ?? data.text ?? '';
     if (!text) continue;
-    // Edge TTS reports offsets/durations in 100-nanosecond ticks.
     words.push({
       text: String(text),
       startMs: offset / 10000,
@@ -84,11 +119,31 @@ function extractWordBoundaries(rawMetadata) {
   return words;
 }
 
-async function synthItem(tts, item, outDir, timingDir, gender) {
-  const audioFile = path.join(outDir, `${item.audioKey}.mp3`);
-  const timingFile = path.join(timingDir, `${item.audioKey}.json`);
-  if (fs.existsSync(audioFile) && fs.existsSync(timingFile)) return 'cached';
+async function synthViaAzure(item, voiceName, gender, azureKey, azureRegion, outFile, timingFile) {
+  const ssml = `<speak version="1.0" xml:lang="zh-CN"><voice xml:lang="zh-CN" name="${voiceName}">${escapeXml(item.text)}</voice></speak>`;
+  const endpoint = `https://${azureRegion}.tts.speech.microsoft.com/cognitiveservices/v1`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Ocp-Apim-Subscription-Key': azureKey,
+      'Content-Type': 'application/ssml+xml',
+      'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+      'User-Agent': 'zhongwen5-studio',
+    },
+    body: ssml,
+  });
+  if (!res.ok) {
+    throw new Error(`Azure TTS HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 120)}`);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  fs.writeFileSync(outFile, buf);
+  const estDurationMs = Math.max(650, item.text.length * 230);
+  const manifest = buildEstimatedManifest(item.tokens, estDurationMs, item.audioKey, gender, 'estimated');
+  fs.writeFileSync(timingFile, JSON.stringify(manifest, null, 2));
+  return 'estimated';
+}
 
+async function synthViaEdgeOnce(tts, item, outFile, timingFile, gender) {
   const { audioStream, metadataStream } = tts.toStream(item.text);
   const chunks = [];
   let rawMetadata = '';
@@ -130,7 +185,11 @@ async function synthItem(tts, item, outDir, timingDir, gender) {
     }
   });
 
-  fs.writeFileSync(audioFile, Buffer.concat(chunks));
+  if (chunks.length === 0) {
+    throw new Error('Empty audio stream received from msedge-tts');
+  }
+
+  fs.writeFileSync(outFile, Buffer.concat(chunks));
 
   const words = extractWordBoundaries(rawMetadata);
   const durationMs =
@@ -149,20 +208,47 @@ async function synthItem(tts, item, outDir, timingDir, gender) {
   return words.length > 0 ? 'aligned' : 'estimated';
 }
 
+async function withRetries(fn, retries = 2) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function main() {
-  let MsEdgeTTS, OUTPUT_FORMAT;
-  try {
-    ({ MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts'));
-  } catch {
-    console.log('msedge-tts is not installed. Run `npm install -D msedge-tts` if you want pre-rendered neural MP3s + word-aligned karaoke timings.');
-    console.log('The web app will use built-in zh-CN browser speech synthesis and estimated timing seamlessly without static audio.');
-    return;
+  loadLocalEnv();
+  const { limit, voiceFilter } = parseArgs(process.argv.slice(2));
+
+  const azureKey = (process.env.AZURE_SPEECH_KEY ?? '').trim();
+  const azureRegion = (process.env.AZURE_SPEECH_REGION ?? '').trim();
+  const useAzure = Boolean(azureKey && azureRegion);
+
+  let MsEdgeTTS;
+  let OUTPUT_FORMAT;
+  if (!useAzure) {
+    try {
+      ({ MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts'));
+    } catch {
+      console.log('Neither Azure Speech keys nor msedge-tts are configured.');
+      console.log('Set AZURE_SPEECH_KEY + AZURE_SPEECH_REGION or run `npm install -D msedge-tts`.');
+      return;
+    }
   }
 
-  const voices = [
+  const allVoices = [
     { gender: 'female', voiceName: 'zh-CN-XiaoxiaoNeural' },
     { gender: 'male', voiceName: 'zh-CN-YunxiNeural' },
   ];
+  const voices =
+    voiceFilter === 'all' ? allVoices : allVoices.filter((v) => v.gender === voiceFilter);
 
   const items = [];
   const seenKeys = new Set();
@@ -181,22 +267,37 @@ async function main() {
     }
   }
 
+  let processed = 0;
   for (const v of voices) {
     const outDir = path.join(rootDir, 'public', 'audio', v.gender);
     const timingDir = path.join(rootDir, 'public', 'audio', 'timings', v.gender);
     fs.mkdirSync(outDir, { recursive: true });
     fs.mkdirSync(timingDir, { recursive: true });
-    const tts = new MsEdgeTTS();
-    await tts.setMetadata(v.voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
-      wordBoundaryEnabled: true,
-    });
+
+    let tts = null;
+    if (!useAzure) {
+      tts = new MsEdgeTTS();
+      await tts.setMetadata(v.voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
+        wordBoundaryEnabled: true,
+      });
+    }
 
     for (const item of items) {
+      if (processed >= limit) break;
+      const outFile = path.join(outDir, `${item.audioKey}.mp3`);
+      const timingFile = path.join(timingDir, `${item.audioKey}.json`);
+      if (fs.existsSync(outFile) && fs.existsSync(timingFile)) continue;
+
       try {
-        const status = await synthItem(tts, item, outDir, timingDir, v.gender);
-        if (status === 'cached') continue;
+        const status = await withRetries(() =>
+          useAzure
+            ? synthViaAzure(item, v.voiceName, v.gender, azureKey, azureRegion, outFile, timingFile)
+            : synthViaEdgeOnce(tts, item, outFile, timingFile, v.gender)
+        );
+        processed += 1;
         console.log(`Generated [${v.gender}] ${item.audioKey}.mp3 (${status} timing)`);
       } catch (err) {
+        processed += 1;
         console.warn(`Skipped ${item.audioKey} (${v.gender}):`, err?.message || err);
       }
     }

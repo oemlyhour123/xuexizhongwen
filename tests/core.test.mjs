@@ -24,12 +24,27 @@ import {
 } from '../src/lib/fsrs.ts';
 import {
   alignWordsToTokens,
+  audioClipUrl,
   buildEstimatedManifest,
   charIndexFromFraction,
   computeActiveTokenIndex,
   firstSpokenTokenIndex,
+  normalizeAudioBaseUrl,
+  timingManifestUrl,
   tokenIndexAtTime,
 } from '../src/lib/karaoke.ts';
+import {
+  buildAppPath,
+  parseAppRoute,
+  qualifyBookId,
+  stripBookPrefix,
+} from '../src/lib/router.ts';
+import {
+  mergeAppendOnly,
+  mergePrereqStatus,
+  mergeStudyRecords,
+  mergeSyncedSettings,
+} from '../src/lib/syncMerge.ts';
 import {
   matchToneNumberedPinyin,
   numberedToMarkedPinyin,
@@ -831,4 +846,114 @@ test('WebDAV upload/download send expected requests and surface HTTP errors', as
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('URL router parses and round-trips multi-book paths and query state', () => {
+  assert.deepEqual(parseAppRoute('/'), { tab: 'dashboard', bookId: 'b5' });
+  assert.deepEqual(parseAppRoute('/b5/lesson/5'), {
+    tab: 'reader',
+    bookId: 'b5',
+    lessonId: 'lesson-5',
+  });
+  assert.equal(buildAppPath({ tab: 'reader', bookId: 'b5', lessonId: 'lesson-5' }), '/b5/lesson/5');
+
+  const hanziRoute = parseAppRoute('/b5/hanzi/%E8%B6%85', '?lesson=2');
+  assert.equal(hanziRoute.tab, 'hanzi');
+  assert.equal(hanziRoute.char, '超');
+  assert.equal(hanziRoute.lessonId, 'lesson-2');
+  assert.equal(buildAppPath(hanziRoute), '/b5/hanzi/%E8%B6%85?lesson=2');
+
+  const contrastRoute = parseAppRoute('/b5/hanzi', '?mode=contrast&sub=polyphones');
+  assert.equal(contrastRoute.hanziMode, 'contrast');
+  assert.equal(contrastRoute.hanziContrastSubTab, 'polyphones');
+  assert.equal(buildAppPath(contrastRoute), '/b5/hanzi?mode=contrast&sub=polyphones');
+
+  const quizRoute = parseAppRoute('/b5/quiz/final-review');
+  assert.equal(quizRoute.tab, 'quiz');
+  assert.equal(quizRoute.quizId, 'final-review');
+  assert.equal(buildAppPath(quizRoute), '/b5/quiz/final-review');
+
+  const workshopReview = parseAppRoute('/b5/workshop/reviews', '?review=review-3');
+  assert.equal(workshopReview.tab, 'workshop');
+  assert.equal(workshopReview.workshopTab, 'reviews');
+  assert.equal(workshopReview.reviewId, 'review-3');
+  assert.equal(buildAppPath(workshopReview), '/b5/workshop/reviews?review=review-3');
+
+  assert.equal(parseAppRoute('/unknown/junk').tab, 'dashboard');
+  assert.equal(qualifyBookId('b5', 'lesson-1'), 'lesson-1');
+  assert.equal(qualifyBookId('b6', 'lesson-1'), 'b6:lesson-1');
+  assert.deepEqual(stripBookPrefix('b6:lesson-1'), { bookId: 'b6', localId: 'lesson-1' });
+});
+
+test('audio URL helpers support both local /audio and remote Vercel Blob CDN', () => {
+  assert.equal(normalizeAudioBaseUrl(''), '/audio');
+  assert.equal(
+    normalizeAudioBaseUrl('https://store.public.blob.vercel-storage.com/audio/'),
+    'https://store.public.blob.vercel-storage.com/audio'
+  );
+  assert.equal(audioClipUrl('female', 'l1-m1'), '/audio/female/l1-m1.mp3');
+  assert.equal(
+    audioClipUrl('male', 'l4-d2', 'https://store.public.blob.vercel-storage.com/audio/'),
+    'https://store.public.blob.vercel-storage.com/audio/male/l4-d2.mp3'
+  );
+  assert.equal(
+    timingManifestUrl('female', 'l1-m1', 'https://cdn.example.com/audio'),
+    'https://cdn.example.com/audio/timings/female/l1-m1.json'
+  );
+});
+
+test('cloud sync merge resolves conflicts per-record and keeps local secrets', () => {
+  const older = createInitialRecord('w-chaoshi', new Date('2026-12-01T10:00:00Z'));
+  const newer = {
+    ...older,
+    tapCount: 4,
+    updatedAt: '2026-12-02T10:00:00.000Z',
+  };
+  const mergedSr = mergeStudyRecords([older], [newer]);
+  assert.equal(mergedSr.length, 1);
+  assert.equal(mergedSr[0].tapCount, 4);
+
+  const mergedPre = mergePrereqStatus(
+    [{ char: '我', status: 'needs-review', updatedAt: '2026-12-01T00:00:00Z' }],
+    [{ char: '我', status: 'known', updatedAt: '2026-12-03T00:00:00Z' }]
+  );
+  assert.equal(mergedPre[0].status, 'known');
+
+  const mergedLogs = mergeAppendOnly(
+    [{ clientId: 'c1', lexemeId: 'w-a', rating: 3, strand: 'input', durationSec: 10, timestamp: '2026-12-01T00:00:00Z' }],
+    [
+      { clientId: 'c1', lexemeId: 'w-a', rating: 3, strand: 'input', durationSec: 10, timestamp: '2026-12-01T00:00:00Z' },
+      { clientId: 'c2', lexemeId: 'w-b', rating: 4, strand: 'output', durationSec: 20, timestamp: '2026-12-02T00:00:00Z' },
+    ],
+    (x) => `${x.timestamp}|${x.lexemeId}`
+  );
+  assert.equal(mergedLogs.length, 2);
+
+  const { merged: mergedCfg } = mergeSyncedSettings(
+    {
+      theme: 'light',
+      pinyinMode: 'adaptive',
+      toneColors: true,
+      newPerDay: 12,
+      maxReviewsPerDay: 60,
+      desiredRetention: 0.88,
+      voiceGender: 'female',
+      aiApiKey: 'local-openai-key',
+      syncPassword: 'local-dav-password',
+      fsrsQuizBridge: true,
+      saveShadowingClips: true,
+    },
+    {
+      theme: 'dark',
+      aiApiKey: 'remote-bad-key',
+      syncPassword: 'remote-bad-password',
+      newPerDay: 20,
+    },
+    '2026-12-01T00:00:00Z',
+    '2026-12-02T00:00:00Z'
+  );
+  assert.equal(mergedCfg.theme, 'dark');
+  assert.equal(mergedCfg.newPerDay, 20);
+  assert.equal(mergedCfg.aiApiKey, 'local-openai-key');
+  assert.equal(mergedCfg.syncPassword, 'local-dav-password');
 });

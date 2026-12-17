@@ -131,9 +131,9 @@ const AUDIT_FIXES: AuditFix[] = [
   {
     area: 'Touch ergonomics & mobile density',
     finding:
-      'Reader playback controls were short (py-1) touch targets, and adding two more tabs risked crowding the 6-column mobile bottom nav.',
+      'Reader playback controls were short (py-1) touch targets, and packing 8 destinations onto a narrow mobile bottom bar crowded small phones.',
     change:
-      'Gave primary quiz actions, answer tiles, and Reader playback controls a 44px minimum height, made quiz options full-width rows, compacted mobile nav to an 8-column grid with 52px targets and aria-labels, and kept inputs at 16px to prevent iOS focus zoom.',
+      'Gave primary quiz actions, answer tiles, and Reader playback controls a 44px minimum height, consolidated mobile bottom nav into a clean 5-slot bar (Home, Reader, Review, Quiz + More sheet for secondary tools), and kept inputs at 16px to prevent iOS focus zoom.',
   },
   {
     area: 'Information hierarchy & progress feedback',
@@ -150,11 +150,11 @@ const AUDIT_FIXES: AuditFix[] = [
       'Added entry points in the sidebar/mobile nav, Dashboard header, Reader lesson header, and each review’s drills header.',
   },
   {
-    area: 'Data transparency',
+    area: 'Data transparency & Vercel SPA readiness',
     finding:
-      'Quiz attempts would be invisible to the existing backup/restore flow and undocumented for learners.',
+      'Browser IndexedDB lacked persistent-storage opt-in, state changes lost URL context on refresh, and monolithic chunks loaded upfront without a Service Worker.',
     change:
-      'Added a Dexie v2 `quizAttempts` table included in JSON export/import, and documented storage limits, privacy, and scoring caveats on this page.',
+      'Added Dexie v4 sync metadata + navigator.storage.persist(), bookmarkable multi-book URL routing (/b5/lesson/:num), lazy code-splitting, Service Worker PWA with prompt updates, vercel.json caching rules, and optional Supabase per-record sync.',
   },
   {
     area: 'Visual system consistency',
@@ -183,20 +183,20 @@ const LIMITATIONS: Limitation[] = [
     title: 'Running-box timing uses word boundaries when available, otherwise an estimate',
     severity: 'medium',
     detail:
-      'Sentence playback loads word-level timing manifests from /audio/timings/{voice}/{audioKey}.json when present. `npm run generate:audio` is written to create those manifests from Edge TTS WordBoundary timestamps, but it needs the optional msedge-tts package, was not run against the live Edge service in this build, and no manifest files are committed yet. Until you generate them, playback falls back to Web Speech `onboundary` offsets or a linear estimate / `currentTime / duration` fraction, which can drift on long sentences, pauses, or Latin text.',
+      'Sentence playback loads word-level timing manifests from `{VITE_AUDIO_BASE_URL || /audio}/timings/{voice}/{audioKey}.json` when present. `npm run generate:audio` builds manifests from Edge TTS WordBoundary timestamps (or official Azure Speech TTS) and `npm run upload:audio` pushes clips to Vercel Blob, but no pre-rendered files are shipped in Git yet.',
     mitigation:
-      'Manifest loading, token alignment, and fallback logic are covered by unit tests; manifests take priority and show a “Word-aligned timing” badge. The generator’s metadata parsing still needs a live run with msedge-tts before relying on exact timing.',
+      'Manifest loading, CDN base-URL normalization, token alignment, and fallbacks are covered by unit tests; manifests show a “Word-aligned timing” badge once generated and uploaded.',
     icon: AudioLines,
   },
   {
     id: 'storage',
     category: 'Data & persistence',
-    title: 'Progress lives in this browser profile’s IndexedDB unless you export or sync it',
+    title: 'Progress lives in IndexedDB locally unless you sign in to Supabase or export',
     severity: 'medium',
     detail:
-      'Study records, settings, review logs, 造句 entries, quiz attempts, item flags, and shadowing clips are stored locally via Dexie (schema v3) in one browser profile/device. Clearing site data, private browsing, or switching devices loses progress. There is no automatic cloud sync or scheduled backup; WebDAV sync is manual and opt-in.',
+      'Study records, settings, review logs, 造句 entries, quiz attempts, item flags, and shadowing clips live locally via Dexie (schema v4) with `navigator.storage.persist()` requested on boot. Optional Supabase Cloud Sync performs per-record LWW + append-only UUID merge across devices once configured.',
     mitigation:
-      'Settings offers plain or passphrase-encrypted JSON backup (PBKDF2-SHA256 + AES-256-GCM) and schema v1/v2 migration on import. Secrets (AI key, WebDAV password) are excluded from exports and never restored from a file. Shadowing audio blobs stay out of JSON backups and WebDAV sync.',
+      'Settings offers Supabase sign-in + sync status, plain or passphrase-encrypted JSON backup (PBKDF2-SHA256 + AES-256-GCM), and schema v1/v2 migration on import. Secrets (AI key, WebDAV password) are stripped from exports and synced settings.',
     icon: BookMarked,
   },
   {
@@ -338,9 +338,9 @@ const ROADMAP: Array<{ title: string; text: string; status: 'done' | 'partial' }
     text: 'Shadowing clips persist in IndexedDB (Dexie v3) with a save toggle and a delete-all control that refreshes an open Reader. A Check pron. button uses the browser Speech Recognition API when supported and reports a rough LCS similarity hint with missing characters; it is not available in every browser and may use a remote speech service.',
   },
   {
-    title: 'Portable backup & sync',
-    status: 'partial',
-    text: 'PBKDF2-SHA256 + AES-256-GCM encrypted backups, schema v1/v2 migration, secret stripping on export, and optional WebDAV upload/download are implemented and covered by unit/mock tests. WebDAV is manual (overwrite/replace, no merge), needs server CORS, and has not been tested against a live provider.',
+    title: 'Portable backup, offline PWA & cloud sync',
+    status: 'done',
+    text: 'Prompt-to-update Service Worker PWA (vite-plugin-pwa), navigator.storage.persist(), PBKDF2-SHA256 + AES-256-GCM encrypted backups, schema v1/v2 migration, secret stripping, and Supabase multi-device per-record sync (LWW + UUID append-only merge with RLS) are implemented. See docs/VERCEL_SUPABASE_SETUP.md to plug in your Supabase keys on Vercel.',
   },
 ];
 

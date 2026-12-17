@@ -67,6 +67,7 @@ export interface QuizResult {
 
 export interface QuizAttemptRecord {
   id?: number;
+  clientId?: string;
   quizId: string;
   quizTitle: string;
   correct: number;

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Layout, type NavTab } from './components/Layout.tsx';
+import { PwaUpdateBanner } from './components/PwaUpdateBanner.tsx';
 import {
   db,
   DEFAULT_SETTINGS,
@@ -7,32 +8,74 @@ import {
   enrollUnitIntoFsrs,
   ensureSeeded,
   loadSettings,
+  requestPersistentStorage,
   saveSettings,
   type AppSettings,
   type PrereqStatusRecord,
   type ZaojuEntry,
 } from './lib/db.ts';
-import type { UnitReviewData } from './types/curriculum.ts';
 import { buildDailyQueue, type ReviewLogEntry, type StudyRecord } from './lib/fsrs.ts';
-import { Dashboard } from './pages/Dashboard.tsx';
-import { DiagnosticPage } from './pages/DiagnosticPage.tsx';
-import { HanziLabPage } from './pages/HanziLabPage.tsx';
-import { QuizPage } from './pages/QuizPage.tsx';
-import { ReaderPage } from './pages/ReaderPage.tsx';
-import { ResearchPage } from './pages/ResearchPage.tsx';
-import { ReviewPage } from './pages/ReviewPage.tsx';
-import { WorkshopPage } from './pages/WorkshopPage.tsx';
+import {
+  buildAppPath,
+  DEFAULT_BOOK_ID,
+  parseAppRoute,
+  type AppRouteState,
+} from './lib/router.ts';
+import {
+  getSupabaseSession,
+  onSupabaseAuthChange,
+  signOutSupabase,
+  syncWithSupabase,
+} from './lib/supabaseSync.ts';
+import type { UnitReviewData } from './types/curriculum.ts';
+
+const Dashboard = lazy(() => import('./pages/Dashboard.tsx').then((m) => ({ default: m.Dashboard })));
+const ReaderPage = lazy(() => import('./pages/ReaderPage.tsx').then((m) => ({ default: m.ReaderPage })));
+const HanziLabPage = lazy(() => import('./pages/HanziLabPage.tsx').then((m) => ({ default: m.HanziLabPage })));
+const QuizPage = lazy(() => import('./pages/QuizPage.tsx').then((m) => ({ default: m.QuizPage })));
+const ReviewPage = lazy(() => import('./pages/ReviewPage.tsx').then((m) => ({ default: m.ReviewPage })));
+const WorkshopPage = lazy(() => import('./pages/WorkshopPage.tsx').then((m) => ({ default: m.WorkshopPage })));
+const DiagnosticPage = lazy(() =>
+  import('./pages/DiagnosticPage.tsx').then((m) => ({ default: m.DiagnosticPage }))
+);
+const ResearchPage = lazy(() =>
+  import('./pages/ResearchPage.tsx').then((m) => ({ default: m.ResearchPage }))
+);
+
+function PageLoadingFallback() {
+  return (
+    <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center text-sm text-[var(--ink-muted)]">
+      Loading studio module...
+    </div>
+  );
+}
 
 export function App() {
+  const initialRoute = useMemo<AppRouteState>(() => {
+    if (typeof window === 'undefined') {
+      return { tab: 'dashboard', bookId: DEFAULT_BOOK_ID };
+    }
+    return parseAppRoute(window.location.pathname, window.location.search);
+  }, []);
+
   const [ready, setReady] = useState(false);
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [lessonId, setLessonId] = useState('lesson-1');
-  const [quizId, setQuizId] = useState<string | undefined>(undefined);
-  const [hanziChar, setHanziChar] = useState<string | undefined>(undefined);
-  const [hanziMode, setHanziMode] = useState<'lesson' | 'contrast'>('lesson');
-  const [hanziContrastSubTab, setHanziContrastSubTab] = useState<'lookalikes' | 'polyphones'>('lookalikes');
-  const [workshopTab, setWorkshopTab] = useState<'grammar' | 'zaoju' | 'reviews'>('zaoju');
-  const [reviewId, setReviewId] = useState<UnitReviewData['id']>('review-1');
+  const [bookId, setBookId] = useState<string>(initialRoute.bookId || DEFAULT_BOOK_ID);
+  const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
+  const [lessonId, setLessonId] = useState(initialRoute.lessonId || 'lesson-1');
+  const [quizId, setQuizId] = useState<string | undefined>(initialRoute.quizId);
+  const [hanziChar, setHanziChar] = useState<string | undefined>(initialRoute.char);
+  const [hanziMode, setHanziMode] = useState<'lesson' | 'contrast'>(
+    initialRoute.hanziMode ?? 'lesson'
+  );
+  const [hanziContrastSubTab, setHanziContrastSubTab] = useState<'lookalikes' | 'polyphones'>(
+    initialRoute.hanziContrastSubTab ?? 'lookalikes'
+  );
+  const [workshopTab, setWorkshopTab] = useState<'grammar' | 'zaoju' | 'reviews'>(
+    initialRoute.workshopTab ?? 'zaoju'
+  );
+  const [reviewId, setReviewId] = useState<UnitReviewData['id']>(
+    initialRoute.reviewId ?? 'review-1'
+  );
 
   const [records, setRecords] = useState<StudyRecord[]>([]);
   const [prereqs, setPrereqs] = useState<PrereqStatusRecord[]>([]);
@@ -40,7 +83,25 @@ export function App() {
   const [zaojuEntries, setZaojuEntries] = useState<ZaojuEntry[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
-  const refreshData = useCallback(async () => {
+  const [storagePersisted, setStoragePersisted] = useState(false);
+  const [cloudUserId, setCloudUserId] = useState<string | null>(null);
+  const [cloudEmail, setCloudEmail] = useState<string | null>(null);
+  const [cloudLastSynced, setCloudLastSynced] = useState<string | null>(null);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const pushRouteUrl = useCallback((state: AppRouteState, replace = false) => {
+    if (typeof window === 'undefined') return;
+    const nextPath = buildAppPath(state);
+    const currentPath = `${window.location.pathname}${window.location.search}`;
+    if (currentPath !== nextPath) {
+      if (replace) window.history.replaceState(null, '', nextPath);
+      else window.history.pushState(null, '', nextPath);
+    }
+  }, []);
+
+  const readDataFromDb = useCallback(async () => {
     const [recRows, preRows, logRows, zRows, cfg] = await Promise.all([
       db.studyRecords.toArray(),
       db.prereqStatus.toArray(),
@@ -55,13 +116,96 @@ export function App() {
     setSettings(cfg);
   }, []);
 
+  const runCloudSync = useCallback(
+    async (userId: string) => {
+      setCloudSyncing(true);
+      setCloudError(null);
+      try {
+        const res = await syncWithSupabase(userId);
+        setCloudLastSynced(res.syncedAt);
+        await readDataFromDb();
+      } catch (err) {
+        setCloudError(err instanceof Error ? err.message : 'Cloud sync failed.');
+      } finally {
+        setCloudSyncing(false);
+      }
+    },
+    [readDataFromDb]
+  );
+
+  const refreshData = useCallback(async () => {
+    await readDataFromDb();
+    if (cloudUserId && (typeof navigator === 'undefined' || navigator.onLine)) {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        void runCloudSync(cloudUserId);
+      }, 8000);
+    }
+  }, [readDataFromDb, cloudUserId, runCloudSync]);
+
   useEffect(() => {
     (async () => {
       await ensureSeeded();
-      await refreshData();
+      await readDataFromDb();
+      const persisted = await requestPersistentStorage();
+      setStoragePersisted(persisted);
       setReady(true);
     })();
-  }, [refreshData]);
+  }, [readDataFromDb]);
+
+  // Listen for Supabase session & browser online recovery
+  useEffect(() => {
+    let active = true;
+    void getSupabaseSession().then((sess) => {
+      if (!active || !sess) return;
+      setCloudUserId(sess.user.id);
+      setCloudEmail(sess.user.email ?? sess.user.id);
+      void runCloudSync(sess.user.id);
+    });
+    const unsubscribe = onSupabaseAuthChange((sess) => {
+      if (!active) return;
+      if (sess) {
+        setCloudUserId(sess.user.id);
+        setCloudEmail(sess.user.email ?? sess.user.id);
+        void runCloudSync(sess.user.id);
+      } else {
+        setCloudUserId(null);
+        setCloudEmail(null);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+  }, [runCloudSync]);
+
+  useEffect(() => {
+    if (!cloudUserId) return;
+    const onOnline = () => {
+      void runCloudSync(cloudUserId);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [cloudUserId, runCloudSync]);
+
+  // Sync browser Back/Forward history navigation
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseAppRoute(window.location.pathname, window.location.search);
+      setBookId(parsed.bookId || DEFAULT_BOOK_ID);
+      setActiveTab(parsed.tab);
+      if (parsed.lessonId) setLessonId(parsed.lessonId);
+      setQuizId(parsed.tab === 'quiz' ? parsed.quizId : undefined);
+      setHanziChar(parsed.char);
+      if (parsed.hanziMode) setHanziMode(parsed.hanziMode);
+      if (parsed.hanziContrastSubTab) setHanziContrastSubTab(parsed.hanziContrastSubTab);
+      if (parsed.workshopTab) setWorkshopTab(parsed.workshopTab);
+      if (parsed.reviewId) setReviewId(parsed.reviewId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Apply light/dark theme class to <html>
   useEffect(() => {
@@ -111,23 +255,36 @@ export function App() {
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
     }
   ) => {
-    if (opts?.lessonId) setLessonId(opts.lessonId);
-    if (opts?.char !== undefined) {
-      setHanziChar(opts.char);
-    } else if (opts?.lessonId) {
-      setHanziChar(undefined);
-    }
-    if (opts?.hanziMode) {
-      setHanziMode(opts.hanziMode);
-    } else if (tab === 'hanzi' && opts?.lessonId) {
-      setHanziMode('lesson');
-    }
-    if (opts?.hanziContrastSubTab) setHanziContrastSubTab(opts.hanziContrastSubTab);
-    if (opts?.workshopTab) setWorkshopTab(opts.workshopTab);
-    if (opts?.reviewId) setReviewId(opts.reviewId);
-    if (opts?.quizId !== undefined) setQuizId(opts.quizId);
-    else if (tab === 'quiz') setQuizId(undefined);
+    const nextLessonId = opts?.lessonId ?? lessonId;
+    const nextChar =
+      opts?.char !== undefined ? opts.char : opts?.lessonId ? undefined : hanziChar;
+    const nextHanziMode =
+      opts?.hanziMode ?? (tab === 'hanzi' && opts?.lessonId ? 'lesson' : hanziMode);
+    const nextContrastSub = opts?.hanziContrastSubTab ?? hanziContrastSubTab;
+    const nextWorkshopTab = opts?.workshopTab ?? workshopTab;
+    const nextReviewId = opts?.reviewId ?? reviewId;
+    const nextQuizId = opts?.quizId !== undefined ? opts.quizId : tab === 'quiz' ? undefined : quizId;
+
+    if (opts?.lessonId) setLessonId(nextLessonId);
+    setHanziChar(nextChar);
+    setHanziMode(nextHanziMode);
+    setHanziContrastSubTab(nextContrastSub);
+    setWorkshopTab(nextWorkshopTab);
+    setReviewId(nextReviewId);
+    setQuizId(tab === 'quiz' ? nextQuizId : undefined);
     setActiveTab(tab);
+
+    pushRouteUrl({
+      tab,
+      bookId,
+      lessonId: nextLessonId,
+      char: nextChar,
+      hanziMode: nextHanziMode,
+      hanziContrastSubTab: nextContrastSub,
+      workshopTab: nextWorkshopTab,
+      reviewId: nextReviewId,
+      quizId: tab === 'quiz' ? nextQuizId : undefined,
+    });
   };
 
   if (!ready) {
@@ -142,102 +299,157 @@ export function App() {
     <Layout
       activeTab={activeTab}
       onSelectTab={(t) => {
-        if (t === 'quiz') setQuizId(undefined);
-        setActiveTab(t);
+        if (t === 'quiz') {
+          handleNavigate('quiz');
+        } else {
+          handleNavigate(t);
+        }
       }}
       dueCount={queueInfo.queue.length}
       settings={settings}
       onUpdateSettings={handleUpdateSettings}
       onBackupRestored={refreshData}
+      storagePersisted={storagePersisted}
+      cloudEmail={cloudEmail}
+      cloudLastSynced={cloudLastSynced}
+      cloudSyncing={cloudSyncing}
+      cloudError={cloudError}
+      onCloudSyncNow={() => {
+        if (cloudUserId) void runCloudSync(cloudUserId);
+      }}
+      onCloudSignOut={() => {
+        void signOutSupabase();
+      }}
     >
-      {activeTab === 'dashboard' && (
-        <Dashboard
-          records={records}
-          prereqs={prereqs}
-          logs={logs}
-          queueInfo={queueInfo}
-          settings={settings}
-          onNavigate={handleNavigate}
-          onEnrollLesson={handleEnrollLesson}
-          onEnrollUnit={handleEnrollUnit}
-        />
-      )}
+      <Suspense fallback={<PageLoadingFallback />}>
+        {activeTab === 'dashboard' && (
+          <Dashboard
+            records={records}
+            prereqs={prereqs}
+            logs={logs}
+            queueInfo={queueInfo}
+            settings={settings}
+            onNavigate={handleNavigate}
+            onEnrollLesson={handleEnrollLesson}
+            onEnrollUnit={handleEnrollUnit}
+          />
+        )}
 
-      {activeTab === 'reader' && (
-        <ReaderPage
-          initialLessonId={lessonId}
-          records={records}
-          prereqs={prereqs}
-          settings={settings}
-          onUpdateSettings={handleUpdateSettings}
-          onRefreshData={refreshData}
-          onOpenInHanziLab={(ch, lId) => {
-            setHanziChar(ch);
-            setLessonId(lId);
-            setHanziMode('lesson');
-            setActiveTab('hanzi');
-          }}
-          onOpenQuiz={(lId) => handleNavigate('quiz', { quizId: lId, lessonId: lId })}
-        />
-      )}
+        {activeTab === 'reader' && (
+          <ReaderPage
+            initialLessonId={lessonId}
+            records={records}
+            prereqs={prereqs}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onRefreshData={refreshData}
+            onLessonChange={(id) => {
+              setLessonId(id);
+              pushRouteUrl({ tab: 'reader', bookId, lessonId: id });
+            }}
+            onOpenInHanziLab={(ch, lId) => {
+              handleNavigate('hanzi', { lessonId: lId, char: ch, hanziMode: 'lesson' });
+            }}
+            onOpenQuiz={(lId) => handleNavigate('quiz', { quizId: lId, lessonId: lId })}
+          />
+        )}
 
-      {activeTab === 'hanzi' && (
-        <HanziLabPage
-          initialLessonId={lessonId}
-          initialChar={hanziChar}
-          initialMode={hanziMode}
-          initialContrastSubTab={hanziContrastSubTab}
-          records={records}
-          settings={settings}
-          onRefreshData={refreshData}
-        />
-      )}
+        {activeTab === 'hanzi' && (
+          <HanziLabPage
+            initialLessonId={lessonId}
+            initialChar={hanziChar}
+            initialMode={hanziMode}
+            initialContrastSubTab={hanziContrastSubTab}
+            records={records}
+            settings={settings}
+            onRefreshData={refreshData}
+            onStateChange={(next) => {
+              const nextLesson = next.lessonId ?? lessonId;
+              const nextCharVal = next.char !== undefined ? next.char : hanziChar;
+              const nextModeVal = next.mode ?? hanziMode;
+              const nextSubVal = next.contrastSubTab ?? hanziContrastSubTab;
+              if (next.lessonId) setLessonId(nextLesson);
+              if (next.char !== undefined) setHanziChar(nextCharVal);
+              if (next.mode) setHanziMode(nextModeVal);
+              if (next.contrastSubTab) setHanziContrastSubTab(nextSubVal);
+              pushRouteUrl({
+                tab: 'hanzi',
+                bookId,
+                lessonId: nextLesson,
+                char: nextCharVal,
+                hanziMode: nextModeVal,
+                hanziContrastSubTab: nextSubVal,
+              });
+            }}
+          />
+        )}
 
-      {activeTab === 'quiz' && (
-        <QuizPage
-          initialQuizId={quizId}
-          settings={settings}
-          onRefreshData={refreshData}
-          onOpenReader={(lId) => handleNavigate('reader', { lessonId: lId })}
-          onOpenReview={(revId) =>
-            handleNavigate('workshop', { workshopTab: 'reviews', reviewId: revId })
-          }
-        />
-      )}
+        {activeTab === 'quiz' && (
+          <QuizPage
+            initialQuizId={quizId}
+            settings={settings}
+            onRefreshData={refreshData}
+            onQuizChange={(id) => {
+              setQuizId(id);
+              pushRouteUrl({ tab: 'quiz', bookId, quizId: id });
+            }}
+            onOpenReader={(lId) => handleNavigate('reader', { lessonId: lId })}
+            onOpenReview={(revId) =>
+              handleNavigate('workshop', { workshopTab: 'reviews', reviewId: revId })
+            }
+          />
+        )}
 
-      {activeTab === 'review' && (
-        <ReviewPage
-          queueInfo={queueInfo}
-          records={records}
-          settings={settings}
-          onRefreshData={refreshData}
-          onEnrollLesson={handleEnrollLesson}
-          onEnrollUnit={handleEnrollUnit}
-          onUpdateSettings={handleUpdateSettings}
-        />
-      )}
+        {activeTab === 'review' && (
+          <ReviewPage
+            queueInfo={queueInfo}
+            records={records}
+            settings={settings}
+            onRefreshData={refreshData}
+            onEnrollLesson={handleEnrollLesson}
+            onEnrollUnit={handleEnrollUnit}
+            onUpdateSettings={handleUpdateSettings}
+          />
+        )}
 
-      {activeTab === 'workshop' && (
-        <WorkshopPage
-          initialLessonId={lessonId}
-          initialSubTab={workshopTab}
-          initialReviewId={reviewId}
-          settings={settings}
-          zaojuEntries={zaojuEntries}
-          onRefreshData={refreshData}
-          onOpenQuiz={(revId) => handleNavigate('quiz', { quizId: revId })}
-        />
-      )}
+        {activeTab === 'workshop' && (
+          <WorkshopPage
+            initialLessonId={lessonId}
+            initialSubTab={workshopTab}
+            initialReviewId={reviewId}
+            settings={settings}
+            zaojuEntries={zaojuEntries}
+            onRefreshData={refreshData}
+            onStateChange={(next) => {
+              const nextSub = next.subTab ?? workshopTab;
+              const nextL = next.lessonId ?? lessonId;
+              const nextRev = next.reviewId ?? reviewId;
+              if (next.subTab) setWorkshopTab(nextSub);
+              if (next.lessonId) setLessonId(nextL);
+              if (next.reviewId) setReviewId(nextRev);
+              pushRouteUrl({
+                tab: 'workshop',
+                bookId,
+                lessonId: nextL,
+                workshopTab: nextSub,
+                reviewId: nextRev,
+              });
+            }}
+            onOpenQuiz={(revId) => handleNavigate('quiz', { quizId: revId })}
+          />
+        )}
 
-      {activeTab === 'diagnostic' && (
-        <DiagnosticPage
-          prereqs={prereqs}
-          settings={settings}
-          onRefreshData={refreshData}
-        />
-      )}
+        {activeTab === 'diagnostic' && (
+          <DiagnosticPage
+            prereqs={prereqs}
+            settings={settings}
+            onRefreshData={refreshData}
+          />
+        )}
 
-      {activeTab === 'research' && <ResearchPage />}
+        {activeTab === 'research' && <ResearchPage />}
+      </Suspense>
+      <PwaUpdateBanner />
     </Layout>
   );
 }

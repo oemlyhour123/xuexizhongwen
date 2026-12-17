@@ -39,6 +39,12 @@ interface HanziLabPageProps {
   records: StudyRecord[];
   settings: AppSettings;
   onRefreshData: () => void;
+  onStateChange?: (next: {
+    lessonId?: string;
+    char?: string;
+    mode?: 'lesson' | 'contrast';
+    contrastSubTab?: ContrastSubTab;
+  }) => void;
 }
 
 export function HanziLabPage({
@@ -49,6 +55,7 @@ export function HanziLabPage({
   records,
   settings,
   onRefreshData,
+  onStateChange,
 }: HanziLabPageProps) {
   const [mode, setMode] = useState<'lesson' | 'contrast'>(initialMode);
   const [lessonId, setLessonId] = useState<string>(initialLessonId);
@@ -281,6 +288,7 @@ export function HanziLabPage({
     setLessonId(hit.lessonId);
     setSelectedChar(hit.char);
     setMode('lesson');
+    onStateChange?.({ lessonId: hit.lessonId, char: hit.char, mode: 'lesson' });
   };
 
   return (
@@ -290,14 +298,25 @@ export function HanziLabPage({
         selectedLessonId={lessonId}
         onSelectLesson={(id) => {
           const l = getLessonById(id);
+          const firstChar = l.hanzi[0]?.char ?? '超';
           setLessonId(id);
-          setSelectedChar(l.hanzi[0]?.char ?? '超');
+          setSelectedChar(firstChar);
           setMode('lesson');
+          onStateChange?.({ lessonId: id, char: firstChar, mode: 'lesson' });
         }}
         rightSlot={
           <button
             type="button"
-            onClick={() => setMode((m) => (m === 'contrast' ? 'lesson' : 'contrast'))}
+            onClick={() => {
+              const nextMode = mode === 'contrast' ? 'lesson' : 'contrast';
+              setMode(nextMode);
+              onStateChange?.({
+                mode: nextMode,
+                contrastSubTab,
+                lessonId,
+                char: activeItem?.char,
+              });
+            }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
               mode === 'contrast'
                 ? 'bg-[var(--amber)] text-white border-[var(--amber)]'
@@ -317,7 +336,10 @@ export function HanziLabPage({
             <div className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1">
               <button
                 type="button"
-                onClick={() => setContrastSubTab('lookalikes')}
+                onClick={() => {
+                  setContrastSubTab('lookalikes');
+                  onStateChange?.({ mode: 'contrast', contrastSubTab: 'lookalikes' });
+                }}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   contrastSubTab === 'lookalikes'
                     ? 'bg-[var(--amber)] text-white'
@@ -328,7 +350,10 @@ export function HanziLabPage({
               </button>
               <button
                 type="button"
-                onClick={() => setContrastSubTab('polyphones')}
+                onClick={() => {
+                  setContrastSubTab('polyphones');
+                  onStateChange?.({ mode: 'contrast', contrastSubTab: 'polyphones' });
+                }}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   contrastSubTab === 'polyphones'
                     ? 'bg-[var(--seal)] text-white'
@@ -341,7 +366,10 @@ export function HanziLabPage({
 
             <button
               type="button"
-              onClick={() => setMode('lesson')}
+              onClick={() => {
+                setMode('lesson');
+                onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-medium hover:bg-[var(--surface-muted)]"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -761,7 +789,10 @@ export function HanziLabPage({
                   <button
                     key={lexId}
                     type="button"
-                    onClick={() => setSelectedChar(h.char)}
+                    onClick={() => {
+                      setSelectedChar(h.char);
+                      onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
+                    }}
                     className={`relative px-3 py-2 rounded-xl border text-center min-w-[54px] transition-colors ${
                       active
                         ? 'bg-[var(--seal-soft)] border-[var(--seal)] ring-1 ring-[var(--seal)]'
@@ -798,7 +829,10 @@ export function HanziLabPage({
                       <button
                         key={`read-${h.char}`}
                         type="button"
-                        onClick={() => setSelectedChar(h.char)}
+                        onClick={() => {
+                          setSelectedChar(h.char);
+                          onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
+                        }}
                         className={`px-3 py-1.5 rounded-xl border text-center min-w-[50px] ${
                           active
                             ? 'bg-[var(--seal-soft)] border-[var(--seal)]'

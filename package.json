@@ -7,12 +7,14 @@
     "prepare:hanzi": "node scripts/copy-hanzi-data.mjs",
     "verify": "node scripts/verify-corpus.mjs",
     "generate:audio": "node scripts/generate-audio.mjs",
+    "upload:audio": "node scripts/upload-audio-blob.mjs",
     "dev": "npm run prepare:hanzi && vite",
     "build": "npm run prepare:hanzi && tsc -b && vite build",
     "preview": "vite preview",
     "test": "node --test tests/core.test.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
     "dexie": "^4.4.7",
     "hanzi-writer": "^3.7.3",
     "lucide-react": "^1.91.0",
@@ -25,9 +27,11 @@
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@vercel/blob": "^2.9.0",
     "@vitejs/plugin-react": "^6.3.1",
     "hanzi-writer-data": "^2.0.1",
     "typescript": "^7.0.2",
-    "vite": "^8.4.3"
+    "vite": "^8.4.3",
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

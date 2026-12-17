@@ -1,15 +1,21 @@
 import {
   BookOpen,
+  Cloud,
+  CloudOff,
   Compass,
   Download,
   Home,
   Layers,
   ListChecks,
+  LogOut,
   Microscope,
   Moon,
+  MoreHorizontal,
   PenTool,
+  RefreshCw,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Sun,
   Upload,
   X,
@@ -23,16 +29,14 @@ import {
   importBackupJson,
   type AppSettings,
 } from '../lib/db.ts';
+import type { AppTab } from '../lib/router.ts';
+import {
+  isSupabaseConfigured,
+  signInWithGoogle,
+  signInWithMagicLink,
+} from '../lib/supabaseSync.ts';
 
-export type NavTab =
-  | 'dashboard'
-  | 'reader'
-  | 'hanzi'
-  | 'quiz'
-  | 'review'
-  | 'workshop'
-  | 'diagnostic'
-  | 'research';
+export type NavTab = AppTab;
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -41,8 +45,18 @@ interface LayoutProps {
   settings: AppSettings;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onBackupRestored: () => void;
+  storagePersisted?: boolean;
+  cloudEmail?: string | null;
+  cloudLastSynced?: string | null;
+  cloudSyncing?: boolean;
+  cloudError?: string | null;
+  onCloudSyncNow?: () => void;
+  onCloudSignOut?: () => void;
   children: ReactNode;
 }
+
+const PRIMARY_MOBILE_TABS = new Set<NavTab>(['dashboard', 'reader', 'review', 'quiz']);
+const SECONDARY_MOBILE_TABS: NavTab[] = ['hanzi', 'workshop', 'diagnostic', 'research'];
 
 const NAV_ITEMS: Array<{
   id: NavTab;
@@ -67,15 +81,54 @@ export function Layout({
   settings,
   onUpdateSettings,
   onBackupRestored,
+  storagePersisted = false,
+  cloudEmail = null,
+  cloudLastSynced = null,
+  cloudSyncing = false,
+  cloudError = null,
+  onCloudSyncNow,
+  onCloudSignOut,
   children,
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [passphrase, setPassphrase] = useState('');
   const [encryptBackups, setEncryptBackups] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authStatus, setAuthStatus] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const supabaseEnabled = isSupabaseConfigured();
+  const isSecondaryActive = SECONDARY_MOBILE_TABS.includes(activeTab);
+
+  const handleMagicLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthStatus(null);
+    try {
+      await signInWithMagicLink(authEmail);
+      setAuthStatus('Magic link sent! Check your email and open the link on this device.');
+    } catch (err) {
+      setAuthStatus(err instanceof Error ? err.message : 'Could not send magic link.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setAuthLoading(true);
+    setAuthStatus(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setAuthStatus(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setAuthLoading(false);
+    }
+  };
 
   const isDark = settings.theme === 'dark';
 
@@ -265,33 +318,106 @@ export function Layout({
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">{children}</div>
       </main>
 
-      {/* Mobile Bottom Nav */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/95 backdrop-blur border-t border-[var(--border)] grid grid-cols-8">
-        {NAV_ITEMS.map((item) => {
+      {/* Mobile Bottom Nav (5 clean slots + More sheet) */}
+      <nav
+        aria-label="Primary mobile navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/95 backdrop-blur border-t border-[var(--border)] grid grid-cols-5"
+      >
+        {NAV_ITEMS.filter((item) => PRIMARY_MOBILE_TABS.has(item.id)).map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelectTab(item.id)}
+              onClick={() => {
+                setMoreOpen(false);
+                onSelectTab(item.id);
+              }}
               aria-label={`${item.zh} · ${item.en}`}
               aria-current={active ? 'page' : undefined}
-              className={`relative flex flex-col items-center justify-center py-2 min-h-[52px] text-[10px] leading-tight ${
+              className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
                 active ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
               }`}
             >
               <Icon className="w-4 h-4 mb-0.5" />
               <span>{item.zh}</span>
               {item.id === 'review' && dueCount > 0 && (
-                <span className="absolute top-0.5 right-1 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal)] text-white text-[10px] font-mono">
+                <span className="absolute top-1 right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal)] text-white text-[10px] font-mono">
                   {dueCount > 99 ? '99+' : dueCount}
                 </span>
               )}
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMoreOpen((v) => !v)}
+          aria-label="More study tools"
+          aria-expanded={moreOpen}
+          className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
+            isSecondaryActive || moreOpen ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
+          }`}
+        >
+          <MoreHorizontal className="w-4 h-4 mb-0.5" />
+          <span>更多</span>
+        </button>
       </nav>
+
+      {/* Mobile More Destinations Drawer */}
+      {moreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-black/40 flex items-end"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="w-full bg-[var(--surface)] border-t border-[var(--border)] rounded-t-2xl p-4 pb-20 space-y-2 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-1 pb-2 border-b border-[var(--border)]">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                More Study Studios
+              </span>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(false)}
+                className="p-2 rounded-lg hover:bg-[var(--surface-muted)]"
+                aria-label="Close menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              {NAV_ITEMS.filter((item) => SECONDARY_MOBILE_TABS.includes(item.id)).map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectTab(item.id);
+                      setMoreOpen(false);
+                    }}
+                    aria-current={active ? 'page' : undefined}
+                    className={`flex items-center gap-2.5 px-3.5 py-3 min-h-[48px] rounded-xl border text-left text-xs ${
+                      active
+                        ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)] font-semibold'
+                        : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)]'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <div>
+                      <div className="font-semibold">{item.zh}</div>
+                      <div className="text-[11px] opacity-80">{item.en}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Settings & Backup Modal */}
       {settingsOpen && (
@@ -477,6 +603,107 @@ export function Layout({
               </button>
 
               <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-medium flex items-center gap-1.5">
+                    {cloudEmail ? (
+                      <Cloud className="w-4 h-4 text-[var(--jade)]" />
+                    ) : (
+                      <CloudOff className="w-4 h-4 text-[var(--ink-muted)]" />
+                    )}
+                    <span>Cloud Sync (Supabase)</span>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                      storagePersisted
+                        ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                        : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    {storagePersisted ? 'Storage Persisted' : 'Browser-Managed'}
+                  </span>
+                </div>
+
+                {!supabaseEnabled ? (
+                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs text-[var(--ink-muted)] space-y-1">
+                    <div className="font-semibold text-[var(--ink)]">Guest Local-Only Mode</div>
+                    <p>
+                      Studying offline in local IndexedDB. To sync FSRS cards, quizzes &amp; 造句
+                      across laptop + phone, add <code className="font-mono">VITE_SUPABASE_URL</code>{' '}
+                      and <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> in Vercel (see{' '}
+                      <code className="font-mono">docs/VERCEL_SUPABASE_SETUP.md</code>).
+                    </p>
+                  </div>
+                ) : cloudEmail ? (
+                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-[var(--jade)]">Signed in as {cloudEmail}</div>
+                        <div className="text-[var(--ink-muted)] mt-0.5">
+                          {cloudLastSynced
+                            ? `Last synced: ${new Date(cloudLastSynced).toLocaleTimeString()}`
+                            : 'Ready to sync per-record across devices'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={cloudSyncing}
+                        onClick={() => onCloudSyncNow?.()}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                        {cloudSyncing ? 'Syncing...' : 'Sync Now'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onCloudSignOut?.()}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] font-semibold"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        Sign Out
+                      </button>
+                    </div>
+                    {cloudError && <p className="text-[var(--seal)] font-medium">{cloudError}</p>}
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
+                    <p className="text-[var(--ink-muted)]">
+                      Sign in optionally to merge FSRS cards, quiz scores, and 造句 notes across your
+                      phone and computer (per-record LWW + append-only logs).
+                    </p>
+                    <form onSubmit={handleMagicLink} className="flex gap-2">
+                      <input
+                        type="email"
+                        required
+                        placeholder="you@example.com"
+                        value={authEmail}
+                        onChange={(e) => setAuthEmail(e.target.value)}
+                        className="flex-1 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={authLoading}
+                        className="px-3 py-2 rounded-lg bg-[var(--seal)] text-white font-semibold shrink-0 disabled:opacity-50"
+                      >
+                        Magic Link
+                      </button>
+                    </form>
+                    <button
+                      type="button"
+                      disabled={authLoading}
+                      onClick={() => void handleGoogleLogin()}
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] font-semibold disabled:opacity-50"
+                    >
+                      Continue with Google
+                    </button>
+                    {authStatus && <p className="text-[var(--jade)] font-medium">{authStatus}</p>}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
                 <div className="font-medium">Data Backup &amp; Restore</div>
                 <label className="flex items-center gap-2 text-xs">
                   <input
@@ -529,9 +756,11 @@ export function Layout({
                 </p>
               </div>
 
-              <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
-                <div className="font-medium">Optional User-Owned Cloud Sync (WebDAV)</div>
-                <p className="text-xs text-[var(--ink-muted)]">
+              <details className="pt-2 border-t border-[var(--border)] space-y-2.5">
+                <summary className="cursor-pointer font-medium text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] select-none">
+                  Advanced: Manual WebDAV File Sync
+                </summary>
+                <p className="text-xs text-[var(--ink-muted)] pt-2">
                   Point to one existing backup file on your own WebDAV server (Nextcloud, ownCloud,
                   etc.). Upload overwrites that file; download replaces local data. The server must
                   allow browser CORS requests. Credentials stay in this browser’s IndexedDB, are
@@ -584,7 +813,7 @@ export function Layout({
                 {syncMessage && (
                   <p className="text-xs text-[var(--jade)] font-medium">{syncMessage}</p>
                 )}
-              </div>
+              </details>
             </div>
           </div>
         </div>

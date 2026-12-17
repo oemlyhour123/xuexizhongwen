@@ -21,11 +21,13 @@ export interface StudyRecord {
   lapses: number;
   tapCount: number;
   lastReviewedAt?: string;
+  updatedAt?: string;
   lastErrorType?: 'tone' | 'lookalike' | 'measure-word' | 'grammar';
 }
 
 export interface ReviewLogEntry {
   id?: number;
+  clientId?: string;
   lexemeId: string;
   rating: number;
   strand: LearningStrand;
@@ -83,6 +85,7 @@ export function createInitialRecord(
     skillStage: initialStage,
     lapses: 0,
     tapCount: 0,
+    updatedAt: now.toISOString(),
   };
 }
 
@@ -137,13 +140,15 @@ export function gradeRecord(
     }
   }
 
+  const nowIso = now.toISOString();
   return {
     updated: {
       ...record,
       fsrsCard: nextCard,
       skillStage: nextStage,
       lapses: grade === Rating.Again ? record.lapses + 1 : record.lapses,
-      lastReviewedAt: now.toISOString(),
+      lastReviewedAt: nowIso,
+      updatedAt: nowIso,
     },
     log: outcome.log,
   };

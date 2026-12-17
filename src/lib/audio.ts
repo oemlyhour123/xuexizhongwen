@@ -1,5 +1,7 @@
 import {
+  audioClipUrl,
   isTimingManifest,
+  normalizeAudioBaseUrl,
   timingManifestUrl,
   tokenIndexAtTime,
   type KaraokeTimingManifest,
@@ -33,12 +35,19 @@ let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeToken = 0;
 let activeCleanup: (() => void) | null = null;
 const timingManifestCache = new Map<string, KaraokeTimingManifest | null>();
+const failedAudioUrls = new Set<string>();
+
+function resolveAudioBaseUrl(): string {
+  const raw = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_AUDIO_BASE_URL : undefined;
+  return normalizeAudioBaseUrl(raw);
+}
 
 async function loadTimingManifest(
   voice: VoiceGender,
-  audioKey: string
+  audioKey: string,
+  baseUrl: string
 ): Promise<KaraokeTimingManifest | null> {
-  const url = timingManifestUrl(voice, audioKey);
+  const url = timingManifestUrl(voice, audioKey, baseUrl);
   if (timingManifestCache.has(url)) return timingManifestCache.get(url) ?? null;
   try {
     const res = await fetch(url);
@@ -241,90 +250,103 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   };
 
   if (audioKey && typeof window !== 'undefined') {
-    const src = `/audio/${voice}/${audioKey}.mp3`;
-    let timingManifest: KaraokeTimingManifest | null = null;
-    void loadTimingManifest(voice, audioKey).then((m) => {
-      timingManifest = m;
-    });
-    const reportAtTime = (el: HTMLAudioElement, progress: number) => {
-      const clamped = Math.max(0, Math.min(1, progress));
-      if (!onProgress || activeToken !== token) return;
-      if (timingManifest && timingManifest.tokens.length > 0) {
-        const { tokenIndex } = tokenIndexAtTime(timingManifest, el.currentTime * 1000);
-        onProgress({
-          charIndex: Math.min(text.length, Math.floor(clamped * text.length)),
-          fraction: clamped,
-          tokenIndex,
-          timingSource: 'manifest',
-        });
-        return;
-      }
-      reportFraction(clamped);
-    };
-    const played = await new Promise<boolean>((resolve) => {
-      const el = new Audio(src);
-      el.playbackRate = rate;
-      if ('preservesPitch' in el) {
-        (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
-      }
-      activeAudioEl = el;
-
-      let done = false;
-      let fallbackTimer: ReturnType<typeof setInterval> | null = null;
-      let fallbackStart = 0;
-      const estDurationMs = Math.max(
-        650,
-        (text.length * 230) / Math.max(0.6, Math.min(1.5, rate))
-      );
-      const stopFallback = () => {
-        if (fallbackTimer !== null) {
-          clearInterval(fallbackTimer);
-          fallbackTimer = null;
+    const baseUrl = resolveAudioBaseUrl();
+    const src = audioClipUrl(voice, audioKey, baseUrl);
+    if (!failedAudioUrls.has(src)) {
+      let timingManifest: KaraokeTimingManifest | null = null;
+      void loadTimingManifest(voice, audioKey, baseUrl).then((m) => {
+        timingManifest = m;
+      });
+      const reportAtTime = (el: HTMLAudioElement, progress: number) => {
+        const clamped = Math.max(0, Math.min(1, progress));
+        if (!onProgress || activeToken !== token) return;
+        if (timingManifest && timingManifest.tokens.length > 0) {
+          const { tokenIndex } = tokenIndexAtTime(timingManifest, el.currentTime * 1000);
+          onProgress({
+            charIndex: Math.min(text.length, Math.floor(clamped * text.length)),
+            fraction: clamped,
+            tokenIndex,
+            timingSource: 'manifest',
+          });
+          return;
         }
+        reportFraction(clamped);
       };
-      const finish = (ok: boolean) => {
-        if (done) return;
-        done = true;
-        stopFallback();
-        if (activeToken === token) {
-          activeAudioEl = null;
-          activeCleanup = null;
+      const played = await new Promise<boolean>((resolve) => {
+        const el = new Audio();
+        if (/^https?:\/\//i.test(src)) {
+          el.crossOrigin = 'anonymous';
         }
-        resolve(ok);
-      };
+        el.src = src;
+        el.playbackRate = rate;
+        if ('preservesPitch' in el) {
+          (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
+        }
+        activeAudioEl = el;
 
-      activeCleanup = () => {
-        stopFallback();
-        finish(false);
-      };
-
-      el.onplaying = () => {
-        if (activeToken !== token) return;
-        onStart?.();
-        stopFallback();
-        fallbackStart = performance.now();
-        fallbackTimer = setInterval(() => {
-          if (activeToken !== token) {
-            stopFallback();
-            return;
+        let done = false;
+        let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+        let fallbackStart = 0;
+        const estDurationMs = Math.max(
+          650,
+          (text.length * 230) / Math.max(0.6, Math.min(1.5, rate))
+        );
+        const stopFallback = () => {
+          if (fallbackTimer !== null) {
+            clearInterval(fallbackTimer);
+            fallbackTimer = null;
           }
+        };
+        const finish = (ok: boolean, markFailed = false) => {
+          if (done) return;
+          done = true;
+          stopFallback();
+          if (markFailed && activeToken === token) {
+            failedAudioUrls.add(src);
+          }
+          if (activeToken === token) {
+            activeAudioEl = null;
+            activeCleanup = null;
+          }
+          resolve(ok);
+        };
+
+        activeCleanup = () => {
+          stopFallback();
+          finish(false, false);
+        };
+
+        el.onplaying = () => {
+          if (activeToken !== token) return;
+          onStart?.();
+          stopFallback();
+          fallbackStart = performance.now();
+          fallbackTimer = setInterval(() => {
+            if (activeToken !== token) {
+              stopFallback();
+              return;
+            }
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              reportAtTime(el, el.currentTime / el.duration);
+            } else {
+              reportAtTime(el, (performance.now() - fallbackStart) / estDurationMs);
+            }
+          }, 90);
+        };
+        el.ontimeupdate = () => {
           if (Number.isFinite(el.duration) && el.duration > 0) {
             reportAtTime(el, el.currentTime / el.duration);
-          } else {
-            reportAtTime(el, (performance.now() - fallbackStart) / estDurationMs);
           }
-        }, 90);
-      };
-      el.ontimeupdate = () => {
-        if (Number.isFinite(el.duration) && el.duration > 0) {
-          reportAtTime(el, el.currentTime / el.duration);
-        }
-      };
-      el.onended = () => finish(true);
-      el.onerror = () => finish(false);
-      el.play().catch(() => finish(false));
-    });
-    if (played || activeToken !== token) return;
+        };
+        el.onended = () => finish(true, false);
+        el.onerror = () => finish(false, true);
+        el.play().catch((err) => {
+          const isAbort = err instanceof DOMException && err.name === 'AbortError';
+          finish(false, !isAbort && activeToken === token);
+        });
+      });
+      if (played || activeToken !== token) return;
+    }
   }
 
   if (activeToken !== token) return;
