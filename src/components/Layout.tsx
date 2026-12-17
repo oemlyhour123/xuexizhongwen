@@ -8,7 +8,6 @@ import {
   Layers,
   ListChecks,
   LogOut,
-  Microscope,
   Moon,
   MoreHorizontal,
   PenTool,
@@ -56,7 +55,7 @@ interface LayoutProps {
 }
 
 const PRIMARY_MOBILE_TABS = new Set<NavTab>(['dashboard', 'reader', 'review', 'quiz']);
-const SECONDARY_MOBILE_TABS: NavTab[] = ['hanzi', 'workshop', 'diagnostic', 'research'];
+const SECONDARY_MOBILE_TABS: NavTab[] = ['hanzi', 'workshop', 'diagnostic'];
 
 const NAV_ITEMS: Array<{
   id: NavTab;
@@ -71,7 +70,6 @@ const NAV_ITEMS: Array<{
   { id: 'review', zh: '复习', en: 'FSRS Review', icon: RotateCcw },
   { id: 'workshop', zh: '造句', en: 'Grammar & 造句', icon: PenTool },
   { id: 'diagnostic', zh: '诊断', en: 'Bk 1–4 Bridge', icon: Compass },
-  { id: 'research', zh: '研究', en: 'Research & Limits', icon: Microscope },
 ];
 
 export function Layout({
@@ -388,32 +386,37 @@ export function Layout({
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2 pt-1">
-              {NAV_ITEMS.filter((item) => SECONDARY_MOBILE_TABS.includes(item.id)).map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectTab(item.id);
-                      setMoreOpen(false);
-                    }}
-                    aria-current={active ? 'page' : undefined}
-                    className={`flex items-center gap-2.5 px-3.5 py-3 min-h-[48px] rounded-xl border text-left text-xs ${
-                      active
-                        ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)] font-semibold'
-                        : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)]'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <div>
-                      <div className="font-semibold">{item.zh}</div>
-                      <div className="text-[11px] opacity-80">{item.en}</div>
-                    </div>
-                  </button>
-                );
-              })}
+              {NAV_ITEMS.filter((item) => SECONDARY_MOBILE_TABS.includes(item.id)).map(
+                (item, idx, arr) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  const spanFull = arr.length % 2 === 1 && idx === arr.length - 1;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectTab(item.id);
+                        setMoreOpen(false);
+                      }}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex items-center gap-2.5 px-3.5 py-3 min-h-[48px] rounded-xl border text-left text-xs ${
+                        spanFull ? 'col-span-2' : ''
+                      } ${
+                        active
+                          ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)] font-semibold'
+                          : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <div>
+                        <div className="font-semibold">{item.zh}</div>
+                        <div className="text-[11px] opacity-80">{item.en}</div>
+                      </div>
+                    </button>
+                  );
+                }
+              )}
             </div>
           </div>
         </div>

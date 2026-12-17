@@ -12,7 +12,7 @@ A local-first Mandarin study studio built for the **complete *Zhongwen* Book 5 c
 - **FSRS v6 Spaced Repetition & Optional Supabase Cloud Sync**: Local-first IndexedDB storage (`dexie` v4) works offline immediately in guest mode; optional Magic Link / Google sign-in merges FSRS cards, quiz attempts, and `造句` logs per-record across devices via Supabase Postgres + RLS (`supabase/migrations/001_init_sync.sql`), plus AES-256-GCM encrypted JSON backup/restore.
 - **Grammar, 造句 Coach & Reviews Workshop**: Pattern snowball & substitution drills across Lessons 1–12, a 26-measure-word reference table, a 22-rule offline Tier-1 L2 sentence linter, and interactive drills for all 4 Unit Reviews (`综合练习 一–四`) plus the Final Review (`总练习`). Each review links directly to its scored quiz.
 - **Books 1–4 Readiness Diagnostic**: Prerequisite mastery bridge across 597 prior vocabulary/character entries filterable by Book 5 all-units or Units 1–4 individually.
-- **Research, UX Audit & Limitations**: An in-app **研究 Research & Limits** page documenting the learning-science basis, UX audit fixes, honest limitations, and deployment roadmap. See [docs/RESEARCH_AND_LIMITATIONS.md](docs/RESEARCH_AND_LIMITATIONS.md) and [docs/VERCEL_SUPABASE_SETUP.md](docs/VERCEL_SUPABASE_SETUP.md).
+- **Research, UX Audit & Limitations**: Repository documentation covering the learning-science basis, UX audit fixes, honest limitations, and deployment roadmap. See [docs/RESEARCH_AND_LIMITATIONS.md](docs/RESEARCH_AND_LIMITATIONS.md) and [docs/VERCEL_SUPABASE_SETUP.md](docs/VERCEL_SUPABASE_SETUP.md).
 
 ## Quick Start
 
@@ -25,7 +25,7 @@ npm run dev
 
 ## Research, UX Audit & Limitations
 
-The **研究 Research & Limits** tab in the app (and [docs/RESEARCH_AND_LIMITATIONS.md](docs/RESEARCH_AND_LIMITATIONS.md)) covers:
+[docs/RESEARCH_AND_LIMITATIONS.md](docs/RESEARCH_AND_LIMITATIONS.md) covers:
 
 - **Research basis** — retrieval practice, FSRS spaced repetition, comprehensible input / Four Strands, bimodal reading-while-listening, high-variability phonetic training, output & corrective feedback, and orthographic awareness.
 - **UI/UX audit applied** — findings and fixes from the `ui-ux-pro-max` heuristic review (note: its Python search CLI could not run because Python is unavailable in this environment, so the skill’s built-in quick-reference rules and manual review were applied).

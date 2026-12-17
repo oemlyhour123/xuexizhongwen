@@ -38,9 +38,6 @@ const WorkshopPage = lazy(() => import('./pages/WorkshopPage.tsx').then((m) => (
 const DiagnosticPage = lazy(() =>
   import('./pages/DiagnosticPage.tsx').then((m) => ({ default: m.DiagnosticPage }))
 );
-const ResearchPage = lazy(() =>
-  import('./pages/ResearchPage.tsx').then((m) => ({ default: m.ResearchPage }))
-);
 
 function PageLoadingFallback() {
   return (
@@ -206,6 +203,20 @@ export function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  // Normalize unknown or removed routes (e.g. /research) back to '/' without touching auth callbacks
+  useEffect(() => {
+    if (
+      typeof window !== 'undefined' &&
+      initialRoute.tab === 'dashboard' &&
+      initialRoute.bookId === DEFAULT_BOOK_ID &&
+      window.location.pathname !== '/' &&
+      !window.location.search &&
+      !window.location.hash
+    ) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [initialRoute]);
 
   // Apply light/dark theme class to <html>
   useEffect(() => {
@@ -446,8 +457,6 @@ export function App() {
             onRefreshData={refreshData}
           />
         )}
-
-        {activeTab === 'research' && <ResearchPage />}
       </Suspense>
       <PwaUpdateBanner />
     </Layout>

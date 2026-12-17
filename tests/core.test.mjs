@@ -880,6 +880,8 @@ test('URL router parses and round-trips multi-book paths and query state', () =>
   assert.equal(buildAppPath(workshopReview), '/b5/workshop/reviews?review=review-3');
 
   assert.equal(parseAppRoute('/unknown/junk').tab, 'dashboard');
+  assert.equal(parseAppRoute('/research').tab, 'dashboard');
+  assert.equal(parseAppRoute('/b5/research').tab, 'dashboard');
   assert.equal(qualifyBookId('b5', 'lesson-1'), 'lesson-1');
   assert.equal(qualifyBookId('b6', 'lesson-1'), 'b6:lesson-1');
   assert.deepEqual(stripBookPrefix('b6:lesson-1'), { bookId: 'b6', localId: 'lesson-1' });

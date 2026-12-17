@@ -7,8 +7,7 @@ export type AppTab =
   | 'quiz'
   | 'review'
   | 'workshop'
-  | 'diagnostic'
-  | 'research';
+  | 'diagnostic';
 
 export const DEFAULT_BOOK_ID = 'b5';
 
@@ -83,7 +82,6 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
   // Top-level book-agnostic destinations
   if (segments[0] === 'review') return { tab: 'review', bookId: DEFAULT_BOOK_ID };
   if (segments[0] === 'diagnostic') return { tab: 'diagnostic', bookId: DEFAULT_BOOK_ID };
-  if (segments[0] === 'research') return { tab: 'research', bookId: DEFAULT_BOOK_ID };
 
   // Detect optional /:bookId prefix (e.g. /b5/... or /b6/...); bare section aliases map to b5
   let bookId = DEFAULT_BOOK_ID;
@@ -152,7 +150,6 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
 
   if (section === 'review') return { tab: 'review', bookId };
   if (section === 'diagnostic') return { tab: 'diagnostic', bookId };
-  if (section === 'research') return { tab: 'research', bookId };
 
   return { tab: 'dashboard', bookId: DEFAULT_BOOK_ID };
 }
@@ -170,8 +167,6 @@ export function buildAppPath(state: AppRouteState): string {
       return '/review';
     case 'diagnostic':
       return '/diagnostic';
-    case 'research':
-      return '/research';
     case 'reader': {
       const n = lessonNumberFromId(state.lessonId);
       return `/${book}/lesson/${n}`;
