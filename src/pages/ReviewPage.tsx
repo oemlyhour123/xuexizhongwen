@@ -1,4 +1,3 @@
-import HanziWriter from 'hanzi-writer';
 import {
   CheckCircle2,
   Eye,
@@ -10,7 +9,9 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
+import { WordVisualCard } from '../components/WordVisualCard.tsx';
 import { BOOK5_UNITS, getHanziLexemeId, LEXEME_MAP } from '../data/curriculum.ts';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import { db, logStudyActivity, type AppSettings } from '../lib/db.ts';
@@ -24,8 +25,8 @@ import {
   type Grade,
   type StudyRecord,
 } from '../lib/fsrs.ts';
-import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
+import { extractHanziChars } from '../lib/strokeGrading.ts';
 
 interface ReviewPageProps {
   queueInfo: DailyQueueResult;
@@ -63,10 +64,13 @@ export function ReviewPage({
   const [produceInput, setProduceInput] = useState('');
   const [produceMode, setProduceMode] = useState<'pinyin' | 'stroke'>('pinyin');
   const [produceCheck, setProduceCheck] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [sessionMode, setSessionMode] = useState<'standard' | 'stroke-recall'>(() =>
+    settings.reviewStrokeDefault === 'recall' ? 'stroke-recall' : 'standard'
+  );
+  const [strokeSummary, setStrokeSummary] = useState<StrokeQuizSummary | null>(null);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [scratchpadDone, setScratchpadDone] = useState<string | null>(null);
   const cardStartRef = useRef<number>(Date.now());
-  const strokeTargetRef = useRef<HTMLDivElement>(null);
-  const strokeWriterRef = useRef<HanziWriter | null>(null);
-  const [strokeSummary, setStrokeSummary] = useState<string | null>(null);
 
   const currentRecord = queueInfo.queue[0];
   const lexeme = currentRecord ? LEXEME_MAP.get(currentRecord.lexemeId) : undefined;
@@ -76,8 +80,6 @@ export function ReviewPage({
     if (!currentRecord) return null;
     return previewSchedules(currentRecord, now, settings.desiredRetention);
   }, [currentRecord, now, settings.desiredRetention]);
-
-  const isSingleChar = Boolean(lexeme && lexeme.word.length === 1);
 
   const toneChoices = useMemo(() => {
     if (!lexeme) return [];
@@ -101,6 +103,8 @@ export function ReviewPage({
     setProduceInput('');
     setProduceCheck(null);
     setStrokeSummary(null);
+    setScratchpadOpen(false);
+    setScratchpadDone(null);
     setProduceMode('pinyin');
     cardStartRef.current = Date.now();
     stopAllAudio();
@@ -110,51 +114,26 @@ export function ReviewPage({
     }
   }, [currentRecord?.lexemeId]);
 
-  // Mount HanziWriter only when user is in produce+stroke mode
-  useEffect(() => {
-    if (
-      !currentRecord ||
-      !lexeme ||
-      currentRecord.skillStage !== 'produce' ||
-      produceMode !== 'stroke' ||
-      !isSingleChar ||
-      !strokeTargetRef.current
-    ) {
-      return;
-    }
+  const handleStrokeComplete = useCallback(
+    (summary: StrokeQuizSummary) => {
+      setStrokeSummary(summary);
+      setRevealed(true);
+      if (lexeme) {
+        playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+      }
+    },
+    [lexeme, settings.voiceGender]
+  );
 
-    const el = strokeTargetRef.current;
-    el.innerHTML = '';
-    const isDark = settings.theme === 'dark';
-    const writer = HanziWriter.create(el, lexeme.word, {
-      width: 176,
-      height: 176,
-      padding: 12,
-      showOutline: false,
-      showCharacter: false,
-      strokeColor: isDark ? '#F2EFE9' : '#1C1917',
-      outlineColor: isDark ? '#3F3A34' : '#D6CFC4',
-      drawingColor: isDark ? '#60A5FA' : '#1D4ED8',
-      drawingWidth: 16,
-      charDataLoader: offlineCharDataLoader,
-    });
-    strokeWriterRef.current = writer;
-
-    writer.quiz({
-      leniency: 1.2,
-      showHintAfterMisses: 2,
-      onComplete: (sum) => {
-        setStrokeSummary(`Completed “${sum.character}” with ${sum.totalMistakes} mistake(s).`);
-        setRevealed(true);
-      },
-    });
-
-    return () => {
-      writer.cancelQuiz();
-      el.innerHTML = '';
-      strokeWriterRef.current = null;
-    };
-  }, [currentRecord?.lexemeId, produceMode, isSingleChar, settings.theme]);
+  const handleSessionMode = (next: 'standard' | 'stroke-recall') => {
+    if (next === sessionMode) return;
+    setSessionMode(next);
+    setRevealed(false);
+    setStrokeSummary(null);
+    setScratchpadOpen(false);
+    setScratchpadDone(null);
+    stopAllAudio();
+  };
 
   const handleGrade = useCallback(
     async (grade: Grade) => {
@@ -290,6 +269,16 @@ export function ReviewPage({
     );
   }
 
+  const hasHanzi = extractHanziChars(lexeme.word).length > 0;
+  const visualCueProps = {
+    word: lexeme.word,
+    pos: lexeme.vocabItem?.pos,
+    gloss: lexeme.gloss,
+    radical: lexeme.hanziItem?.radical,
+    radicalName: lexeme.hanziItem?.radicalName,
+  };
+  const suggestedRating = strokeSummary?.suggestedRating;
+
   const clozeSentence = (() => {
     if (!lexeme.exampleSentence) return null;
     if (lexeme.exampleSentence.includes(lexeme.word)) {
@@ -302,11 +291,41 @@ export function ReviewPage({
     <div className="max-w-2xl mx-auto space-y-4">
       {/* Calm Session Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] font-mono font-semibold text-[var(--ink)]">
             {queueInfo.queue.length} remaining
           </span>
           <span>Stage: <strong className="text-[var(--seal)] uppercase">{currentRecord.skillStage}</strong></span>
+          <div
+            className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden"
+            role="group"
+            aria-label="Review session mode"
+          >
+            <button
+              type="button"
+              onClick={() => handleSessionMode('standard')}
+              aria-pressed={sessionMode === 'standard'}
+              className={`min-h-[44px] px-3 inline-flex items-center text-[11px] font-semibold transition-colors ${
+                sessionMode === 'standard'
+                  ? 'bg-[var(--ink)] text-[var(--bg)]'
+                  : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              Standard FSRS
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSessionMode('stroke-recall')}
+              aria-pressed={sessionMode === 'stroke-recall'}
+              className={`min-h-[44px] px-3 inline-flex items-center gap-1 text-[11px] font-semibold transition-colors ${
+                sessionMode === 'stroke-recall'
+                  ? 'bg-[var(--seal)] text-white'
+                  : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              Stroke Recall 书写
+            </button>
+          </div>
         </div>
         <div className="hidden sm:flex items-center gap-2 font-mono text-[11px]">
           <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·<span>[P] Pinyin</span>
@@ -316,7 +335,7 @@ export function ReviewPage({
       {/* Review Card */}
       <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 shadow-xs space-y-6">
         {/* PROMPT SECTION BY SKILL STAGE */}
-        {currentRecord.skillStage === 'recognize' && (
+        {sessionMode === 'standard' && currentRecord.skillStage === 'recognize' && (
           <div className="text-center space-y-3">
             <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
               Recognition — Recall Pronunciation &amp; Meaning
@@ -330,7 +349,7 @@ export function ReviewPage({
           </div>
         )}
 
-        {currentRecord.skillStage === 'listen-tone' && (
+        {sessionMode === 'standard' && currentRecord.skillStage === 'listen-tone' && (
           <div className="text-center space-y-4">
             <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
               Tone-Pair Discrimination — Listen &amp; Identify Tones
@@ -344,6 +363,11 @@ export function ReviewPage({
               Play Audio ({lexeme.tones.length} syllable{lexeme.tones.length > 1 ? 's' : ''})
             </button>
             <div className="text-xs text-[var(--ink-muted)]">Meaning hint: {lexeme.gloss}</div>
+            {settings.reviewShowVisuals && (
+              <div className="flex justify-center">
+                <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+              </div>
+            )}
             <div className="flex flex-wrap justify-center gap-2 pt-1">
               {toneChoices.map((tc) => {
                 const expected = lexeme.tones.join('-');
@@ -375,7 +399,7 @@ export function ReviewPage({
           </div>
         )}
 
-        {currentRecord.skillStage === 'cloze' && (
+        {sessionMode === 'standard' && currentRecord.skillStage === 'cloze' && (
           <div className="text-center space-y-3">
             <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
               Contextual Cloze — Recall Missing Word
@@ -386,21 +410,26 @@ export function ReviewPage({
             <div className="text-sm text-[var(--ink-muted)]">
               {lexeme.exampleEnglish || lexeme.gloss}
             </div>
+            {settings.reviewShowVisuals && (
+              <div className="flex justify-center pt-1">
+                <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+              </div>
+            )}
           </div>
         )}
 
-        {currentRecord.skillStage === 'produce' && (
+        {sessionMode === 'standard' && currentRecord.skillStage === 'produce' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                 Active Production — {lexeme.gloss}
               </div>
-              {isSingleChar && (
+              {hasHanzi && (
                 <div className="inline-flex rounded-lg border border-[var(--border)] overflow-hidden text-xs">
                   <button
                     type="button"
                     onClick={() => setProduceMode('pinyin')}
-                    className={`px-2.5 py-1 inline-flex items-center gap-1 ${
+                    className={`min-h-[44px] px-3 inline-flex items-center gap-1 ${
                       produceMode === 'pinyin' ? 'bg-[var(--ink)] text-[var(--bg)]' : ''
                     }`}
                   >
@@ -409,7 +438,7 @@ export function ReviewPage({
                   <button
                     type="button"
                     onClick={() => setProduceMode('stroke')}
-                    className={`px-2.5 py-1 inline-flex items-center gap-1 ${
+                    className={`min-h-[44px] px-3 inline-flex items-center gap-1 ${
                       produceMode === 'stroke' ? 'bg-[var(--ink)] text-[var(--bg)]' : ''
                     }`}
                   >
@@ -424,12 +453,18 @@ export function ReviewPage({
               <button
                 type="button"
                 onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
-                className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
+                className="mt-2 inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
               >
                 <Volume2 className="w-3.5 h-3.5" />
                 Audio Prompt
               </button>
             </div>
+
+            {settings.reviewShowVisuals && (
+              <div className="flex justify-center">
+                <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+              </div>
+            )}
 
             {produceMode === 'pinyin' ? (
               <form onSubmit={handleVerifyProducePinyin} className="space-y-2 max-w-md mx-auto">
@@ -462,15 +497,57 @@ export function ReviewPage({
               </form>
             ) : (
               <div className="flex flex-col items-center space-y-2">
-                <div
-                  ref={strokeTargetRef}
-                  className="hanzi-canvas w-[176px] h-[176px] rounded-2xl border border-[var(--border)] bg-[var(--bg)]"
+                <StrokeQuizCanvas
+                  key={currentRecord.lexemeId}
+                  word={lexeme.word}
+                  theme={settings.theme}
+                  mode="recall"
+                  maskTargetChars
+                  size={200}
+                  onComplete={handleStrokeComplete}
                 />
                 {strokeSummary && (
-                  <p className="text-xs text-[var(--jade)] font-medium">{strokeSummary}</p>
+                  <p className="text-xs text-[var(--jade)] font-medium">
+                    {strokeSummary.totalMistakes === 0
+                      ? 'Clean stroke recall — no mistakes.'
+                      : `Completed with ${strokeSummary.totalMistakes} stroke mistake(s).`}
+                  </p>
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {sessionMode === 'stroke-recall' && (
+          <div className="space-y-4">
+            <div className="text-center space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Stroke Recall 书写 — Write from Meaning
+              </div>
+              <div className="text-xl font-bold">{lexeme.gloss}</div>
+              <button
+                type="button"
+                onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                Audio Prompt
+              </button>
+            </div>
+            {settings.reviewShowVisuals && (
+              <div className="flex justify-center">
+                <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+              </div>
+            )}
+            <StrokeQuizCanvas
+              key={currentRecord.lexemeId}
+              word={lexeme.word}
+              theme={settings.theme}
+              mode="recall"
+              maskTargetChars
+              size={224}
+              onComplete={handleStrokeComplete}
+            />
           </div>
         )}
 
@@ -513,6 +590,11 @@ export function ReviewPage({
                 </button>
               </div>
               <div className="text-base font-medium">{lexeme.gloss}</div>
+              {settings.reviewShowVisuals && sessionMode === 'standard' && currentRecord.skillStage === 'recognize' && (
+                <div className="flex justify-center pt-1">
+                  <WordVisualCard {...visualCueProps} className="w-full max-w-sm text-left" />
+                </div>
+              )}
               {lexeme.hanziItem && (
                 <div className="text-xs text-[var(--ink-muted)] max-w-md mx-auto">
                   {lexeme.hanziItem.etymologyNote}
@@ -527,6 +609,14 @@ export function ReviewPage({
               )}
             </div>
 
+            {strokeSummary && (
+              <p className="text-center text-xs font-medium text-[var(--jade)]">
+                {strokeSummary.clean
+                  ? 'Clean stroke recall — no hints, within the mistake budget.'
+                  : `Stroke recall recorded ${strokeSummary.totalMistakes} mistake(s) and ${strokeSummary.hintsUsed} hint(s).`}
+              </p>
+            )}
+
             {/* 4 FSRS Rating Buttons with Exact Computed Intervals */}
             {schedulePreview && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -540,8 +630,13 @@ export function ReviewPage({
                       key={btn.grade}
                       type="button"
                       onClick={() => handleGrade(btn.grade)}
-                      className={`px-3 py-2.5 rounded-xl border text-center transition-colors ${btn.cls}`}
+                      className={`relative px-3 py-2.5 rounded-xl border text-center transition-colors ${btn.cls}`}
                     >
+                      {suggestedRating === btn.grade && (
+                        <span className="block mx-auto mb-0.5 w-fit px-1.5 py-0.5 rounded-full bg-[var(--surface)]/80 text-current text-[10px] font-semibold leading-none">
+                          Suggested
+                        </span>
+                      )}
                       <div className="text-xs font-bold">
                         <span className="font-mono opacity-75 mr-1">[{btn.keyHint}]</span>
                         {btn.label}
@@ -550,6 +645,48 @@ export function ReviewPage({
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {sessionMode === 'standard' && hasHanzi && settings.reviewStrokeDefault !== 'off' && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setScratchpadOpen((v) => !v)}
+                  aria-expanded={scratchpadOpen}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  {scratchpadOpen ? 'Hide Practice Strokes' : 'Practice Strokes'}
+                </button>
+                {scratchpadOpen && (
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
+                    <p className="text-[11px] text-[var(--ink-muted)] text-center">
+                      Guided scratchpad — trace each stroke with the outline on.
+                    </p>
+                    <StrokeQuizCanvas
+                      key={currentRecord.lexemeId}
+                      word={lexeme.word}
+                      theme={settings.theme}
+                      mode="guided"
+                      size={176}
+                      onComplete={(summary) => {
+                        setScratchpadDone(
+                          `Traced ${summary.chars.length} character${
+                            summary.chars.length === 1 ? '' : 's'
+                          } · ${summary.totalMistakes} mistake${
+                            summary.totalMistakes === 1 ? '' : 's'
+                          }.`
+                        );
+                      }}
+                    />
+                    {scratchpadDone && (
+                      <p className="text-[11px] text-[var(--jade)] text-center font-medium">
+                        {scratchpadDone}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

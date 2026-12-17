@@ -526,6 +526,52 @@ export function Layout({
                 </button>
               </div>
 
+              <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+                <div>
+                  <div className="font-medium">Dual-coding visual cues</div>
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    Show picture / usage cues on review cards (Hanzi masked on fronts)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
+                  }
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                    settings.reviewShowVisuals
+                      ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {settings.reviewShowVisuals ? 'Enabled' : 'Off'}
+                </button>
+              </div>
+
+              <label className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+                <div>
+                  <div className="font-medium">Stroke practice default</div>
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    Off, 1-tap scratchpad on the answer, or start in Stroke Recall
+                  </div>
+                </div>
+                <select
+                  value={settings.reviewStrokeDefault}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      reviewStrokeDefault: e.target
+                        .value as AppSettings['reviewStrokeDefault'],
+                    })
+                  }
+                  aria-label="Default stroke practice in review"
+                  className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs shrink-0"
+                >
+                  <option value="off">Off</option>
+                  <option value="scratchpad">Scratchpad</option>
+                  <option value="recall">Stroke Recall mode</option>
+                </select>
+              </label>
+
               <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
                 <div className="font-medium">Optional Tier-2 AI 造句 Coach</div>
                 <p className="text-xs text-[var(--ink-muted)]">

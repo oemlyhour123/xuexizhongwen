@@ -1,0 +1,428 @@
+import HanziWriter from 'hanzi-writer';
+import { Eye, EyeOff, Lightbulb, RotateCcw, ShieldAlert } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
+import { extractHanziChars, gradeStrokePerformance } from '../lib/strokeGrading.ts';
+
+export interface StrokeQuizSummary {
+  word: string;
+  chars: string[];
+  totalMistakes: number;
+  charMistakes: number[];
+  hintsUsed: number;
+  clean: boolean;
+  suggestedRating: 1 | 2 | 3 | 4;
+}
+
+export interface StrokeQuizCanvasProps {
+  word: string;
+  theme: 'light' | 'dark' | 'system';
+  mode?: 'recall' | 'guided';
+  maskTargetChars?: boolean;
+  size?: number;
+  disabled?: boolean;
+  onComplete?: (summary: StrokeQuizSummary) => void;
+}
+
+function prefersDark(theme: StrokeQuizCanvasProps['theme']): boolean {
+  if (theme === 'dark') return true;
+  if (theme === 'light') return false;
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
+}
+
+/** Remounts per word so a new card can never inherit stale stroke state. */
+export function StrokeQuizCanvas(props: StrokeQuizCanvasProps) {
+  return <StrokeQuizCanvasInner key={props.word} {...props} />;
+}
+
+function StrokeQuizCanvasInner({
+  word,
+  theme,
+  mode = 'recall',
+  maskTargetChars = false,
+  size = 200,
+  disabled = false,
+  onComplete,
+}: StrokeQuizCanvasProps) {
+  const chars = useMemo(() => extractHanziChars(word), [word]);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const writerRef = useRef<HanziWriter | null>(null);
+  const runIdRef = useRef(0);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
+  const [charIndex, setCharIndex] = useState(0);
+  const [strokeNum, setStrokeNum] = useState(0);
+  const [totalStrokes, setTotalStrokes] = useState(0);
+  const [totalMistakes, setTotalMistakes] = useState(0);
+  const [hintsUsed, setHintsUsed] = useState(0);
+  const [outlineOn, setOutlineOn] = useState(mode === 'guided');
+  const [strict, setStrict] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const [quizNonce, setQuizNonce] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [status, setStatus] = useState('Trace each stroke in order');
+
+  const totalMistakesRef = useRef(0);
+  const hintsRef = useRef(0);
+  const charMistakesRef = useRef<number[]>(chars.map(() => 0));
+  const strictRef = useRef(false);
+  const outlineRef = useRef(mode === 'guided');
+  const completedRef = useRef(false);
+  const animateNextRef = useRef(false);
+
+  // Keep the outline default in sync when the quiz mode changes.
+  useEffect(() => {
+    const next = mode === 'guided';
+    outlineRef.current = next;
+    setOutlineOn(next);
+  }, [mode]);
+
+  useEffect(() => {
+    if (disabled || chars.length === 0) return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    const runId = ++runIdRef.current;
+    const char = chars[charIndex];
+    el.innerHTML = '';
+    setLoadError(null);
+    setStrokeNum(0);
+    setTotalStrokes(0);
+
+    const isDark = prefersDark(theme);
+    let writer: HanziWriter;
+    try {
+      writer = HanziWriter.create(el, char, {
+        width: size,
+        height: size,
+        padding: 12,
+        showOutline: outlineRef.current,
+        showCharacter: false,
+        strokeColor: isDark ? '#F2EFE9' : '#1C1917',
+        outlineColor: isDark ? '#3F3A34' : '#D6CFC4',
+        drawingColor: isDark ? '#60A5FA' : '#1D4ED8',
+        drawingWidth: Math.max(12, Math.round(size / 12)),
+        leniency: 1.2,
+        charDataLoader: (ch, onLoad, onError) => {
+          offlineCharDataLoader(
+            ch,
+            (data) => {
+              if (runId === runIdRef.current) setTotalStrokes(data.strokes.length);
+              onLoad(data);
+            },
+            (err) => {
+              if (runId === runIdRef.current) {
+                setLoadError(
+                  err instanceof Error ? err.message : 'Local stroke data unavailable.'
+                );
+              }
+              onError(err);
+            }
+          );
+        },
+      });
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not start stroke quiz.');
+      return;
+    }
+    writerRef.current = writer;
+
+    const restartCurrentChar = () => {
+      if (runId !== runIdRef.current) return;
+      runIdRef.current += 1;
+      writer.cancelQuiz();
+      setStatus('Strict reset — write this character again from the start.');
+      setQuizNonce((n) => n + 1);
+    };
+
+    const startQuiz = () => {
+      if (runId !== runIdRef.current) return;
+      setStatus(
+        mode === 'guided' ? 'Guided tracing — outline on' : 'Write the character from memory'
+      );
+      const started = writer.quiz({
+        leniency: 1.2,
+        showHintAfterMisses: mode === 'guided' ? 1 : 3,
+        highlightOnComplete: false,
+        onMistake: (data) => {
+          if (runId !== runIdRef.current) return;
+          totalMistakesRef.current += 1;
+          charMistakesRef.current = charMistakesRef.current.map((count, index) =>
+            index === charIndex ? count + 1 : count
+          );
+          setTotalMistakes(totalMistakesRef.current);
+          setStatus(
+            `Stroke ${data.strokeNum + 1} — try again (${data.mistakesOnStroke} miss${
+              data.mistakesOnStroke === 1 ? '' : 'es'
+            } on this stroke)`
+          );
+          if (strictRef.current && data.mistakesOnStroke >= 3) {
+            restartCurrentChar();
+          }
+        },
+        onCorrectStroke: (data) => {
+          if (runId !== runIdRef.current) return;
+          setStrokeNum(data.strokeNum + 1);
+          setStatus(`Stroke ${data.strokeNum + 1} ✓ — ${data.strokesRemaining} to go`);
+        },
+        onComplete: () => {
+          if (runId !== runIdRef.current || completedRef.current) return;
+          const nextIndex = charIndex + 1;
+          if (nextIndex < chars.length) {
+            setStatus(`Character ${charIndex + 1} done — next character`);
+            setCharIndex(nextIndex);
+            return;
+          }
+          completedRef.current = true;
+          setCompleted(true);
+          const grade = gradeStrokePerformance(
+            totalMistakesRef.current,
+            chars.length,
+            hintsRef.current
+          );
+          setStatus(grade.label);
+          onCompleteRef.current?.({
+            word,
+            chars,
+            totalMistakes: totalMistakesRef.current,
+            charMistakes: [...charMistakesRef.current],
+            hintsUsed: hintsRef.current,
+            clean: grade.clean,
+            suggestedRating: grade.suggestedRating,
+          });
+        },
+      });
+      if (started && typeof started.catch === 'function') {
+        started.catch(() => {
+          /* Missing local data surfaces through charDataLoader above. */
+        });
+      }
+    };
+
+    if (animateNextRef.current) {
+      animateNextRef.current = false;
+      setStatus('Animating stroke order…');
+      void writer.animateCharacter({
+        onComplete: () => {
+          if (runId === runIdRef.current) startQuiz();
+        },
+      });
+    } else {
+      startQuiz();
+    }
+
+    return () => {
+      runIdRef.current += 1;
+      writer.cancelQuiz();
+      el.innerHTML = '';
+      if (writerRef.current === writer) writerRef.current = null;
+    };
+  }, [chars, charIndex, theme, mode, size, disabled, quizNonce, word]);
+
+  const handleHint = () => {
+    if (disabled || completedRef.current) return;
+    const writer = writerRef.current;
+    if (!writer) return;
+    runIdRef.current += 1;
+    writer.cancelQuiz();
+    hintsRef.current += 1;
+    setHintsUsed(hintsRef.current);
+    animateNextRef.current = true;
+    setQuizNonce((n) => n + 1);
+  };
+
+  const handleToggleOutline = () => {
+    if (disabled || completedRef.current) return;
+    const next = !outlineRef.current;
+    outlineRef.current = next;
+    setOutlineOn(next);
+    if (next && mode === 'recall') {
+      hintsRef.current += 1;
+      setHintsUsed(hintsRef.current);
+    }
+    const writer = writerRef.current;
+    if (writer) {
+      if (next) void writer.showOutline();
+      else void writer.hideOutline();
+    }
+  };
+
+  const handleToggleStrict = () => {
+    if (disabled || completedRef.current) return;
+    const next = !strictRef.current;
+    strictRef.current = next;
+    setStrict(next);
+    if (next) {
+      outlineRef.current = false;
+      setOutlineOn(false);
+      void writerRef.current?.hideOutline();
+      setStatus('Strict mode — 3 misses on one stroke resets the character');
+    } else {
+      setStatus('Strict mode off');
+    }
+  };
+
+  const handleReset = () => {
+    if (disabled) return;
+    runIdRef.current += 1;
+    writerRef.current?.cancelQuiz();
+    totalMistakesRef.current = 0;
+    hintsRef.current = 0;
+    charMistakesRef.current = chars.map(() => 0);
+    completedRef.current = false;
+    animateNextRef.current = false;
+    setTotalMistakes(0);
+    setHintsUsed(0);
+    setCompleted(false);
+    setStrokeNum(0);
+    setCharIndex(0);
+    setStatus('Trace each stroke in order');
+    setQuizNonce((n) => n + 1);
+  };
+
+  if (chars.length === 0) {
+    return (
+      <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] p-4 text-center text-xs text-[var(--ink-muted)]">
+        No Hanzi to trace in this item.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <div
+        className="flex flex-wrap items-center justify-center gap-1.5"
+        aria-label="Characters in this word"
+      >
+        {chars.map((ch, index) => {
+          const done = completed || index < charIndex;
+          const current = !completed && index === charIndex;
+          const label = done || !maskTargetChars ? ch : '?';
+          return (
+            <span
+              key={`${ch}-${index}`}
+              aria-label={`Character ${index + 1}: ${done ? 'completed' : 'not yet written'}`}
+              className={`inline-flex items-center justify-center min-w-[40px] h-10 px-2 rounded-xl border font-kaiti text-xl font-bold ${
+                done
+                  ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
+                  : current
+                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+              }`}
+            >
+              {label}
+            </span>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono text-[var(--ink-muted)]">
+        <span className="px-2 py-1 rounded-lg bg-[var(--surface-muted)]">
+          Stroke {strokeNum} / {totalStrokes || '—'}
+        </span>
+        <span
+          className={`px-2 py-1 rounded-lg ${
+            totalMistakes > 0
+              ? 'bg-[var(--seal-soft)] text-[var(--seal)]'
+              : 'bg-[var(--surface-muted)]'
+          }`}
+        >
+          Mistakes {totalMistakes}
+        </span>
+        {hintsUsed > 0 && (
+          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber)]">
+            Hints {hintsUsed}
+          </span>
+        )}
+        {strict && (
+          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber)]">
+            Strict
+          </span>
+        )}
+      </div>
+
+      <div className="flex justify-center">
+        <div
+          className="relative rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden"
+          style={{ width: size, height: size, maxWidth: '100%' }}
+        >
+          <div ref={containerRef} className="hanzi-canvas w-full h-full" />
+          {loadError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg)]/95 p-4 text-center text-xs text-[var(--seal)]">
+              {loadError}
+            </div>
+          )}
+          {disabled && !loadError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg)]/80 text-xs font-semibold text-[var(--ink-muted)]">
+              Paused
+            </div>
+          )}
+        </div>
+      </div>
+
+      <p className="text-center text-[11px] text-[var(--ink-muted)]" aria-live="polite">
+        {status}
+      </p>
+
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <ControlButton
+          onClick={handleHint}
+          disabled={disabled || completed}
+          icon={Lightbulb}
+          label="Hint"
+        />
+        <ControlButton
+          onClick={handleToggleOutline}
+          disabled={disabled || completed}
+          icon={outlineOn ? Eye : EyeOff}
+          label={outlineOn ? 'Outline on' : 'Outline off'}
+          pressed={outlineOn}
+        />
+        <ControlButton
+          onClick={handleToggleStrict}
+          disabled={disabled || completed}
+          icon={ShieldAlert}
+          label="Strict"
+          pressed={strict}
+        />
+        <ControlButton onClick={handleReset} disabled={disabled} icon={RotateCcw} label="Reset" />
+      </div>
+    </div>
+  );
+}
+
+function ControlButton({
+  onClick,
+  disabled,
+  icon: Icon,
+  label,
+  pressed,
+}: {
+  onClick: () => void;
+  disabled?: boolean;
+  icon: typeof Lightbulb;
+  label: string;
+  pressed?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-pressed={pressed}
+      className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-40 ${
+        pressed
+          ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
+          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+      }`}
+    >
+      <Icon className="w-3.5 h-3.5" />
+      {label}
+    </button>
+  );
+}

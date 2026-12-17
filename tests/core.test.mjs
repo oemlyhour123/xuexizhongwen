@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 import {
   BOOK5_LOOK_ALIKES,
@@ -51,19 +52,24 @@ import {
   shouldShowPinyin,
 } from '../src/lib/pinyinTools.ts';
 import {
+  computeHskScoreBreakdown,
   computeItemStats,
   computeQuizResult,
   createRng,
+  evaluateZaojuQuizAnswer,
   hashString,
   isAnswerCorrect,
   normalizePinyinAnswer,
   normalizeQuizAnswer,
+  parseMatchingAnswer,
   quizRatingForScore,
   responseSimilarity,
+  serializeMatchingAnswer,
   shuffleSeeded,
 } from '../src/lib/quizEngine.ts';
 import {
   ALL_QUIZZES,
+  HSK_MOCK_EXAMS,
   LESSON_QUIZZES,
   QUIZ_BY_ID,
   QUIZ_VARIANT_COUNT,
@@ -73,6 +79,8 @@ import {
   shiftPinyinTone,
 } from '../src/data/quizBank.ts';
 import { lintZaojuSentence } from '../src/lib/zaojuLinter.ts';
+import { extractHanziChars, gradeStrokePerformance } from '../src/lib/strokeGrading.ts';
+import { getWordVisualCue, VISUAL_CUE_COUNT } from '../src/data/wordVisuals.ts';
 import { scorePronunciation, extractHanzi } from '../src/lib/pronunciation.ts';
 import {
   decryptBackupText,
@@ -382,10 +390,12 @@ test('quiz engine grades normalized answers, scores skills, and maps scores to r
   assert.ok(a >= 0 && a < 1 && b >= 0 && b < 1 && a !== b);
 });
 
-test('quiz bank covers every lesson and review with valid, auto-gradable questions', () => {
+test('quiz bank covers lessons, reviews & HSK mocks with valid, auto-gradable questions', () => {
   assert.equal(LESSON_QUIZZES.length, ALL_LESSONS.length);
   assert.equal(REVIEW_QUIZZES.length, BOOK5_REVIEWS.length);
-  assert.equal(ALL_QUIZZES.length, 17);
+  assert.equal(HSK_MOCK_EXAMS.length, 5);
+  assert.equal(ALL_QUIZZES.length, 22);
+  assert.equal(QUIZ_BY_ID.size, 22);
   assert.deepEqual(
     LESSON_QUIZZES.map((q) => q.lessonId),
     ALL_LESSONS.map((l) => l.id)
@@ -394,12 +404,22 @@ test('quiz bank covers every lesson and review with valid, auto-gradable questio
     REVIEW_QUIZZES.map((q) => q.reviewId),
     BOOK5_REVIEWS.map((r) => r.id)
   );
+  assert.deepEqual(
+    HSK_MOCK_EXAMS.map((q) => q.id),
+    ['hsk-unit-1', 'hsk-unit-2', 'hsk-unit-3', 'hsk-unit-4', 'hsk-book5-full']
+  );
 
   const stripPunct = (s) =>
     [...s].filter((ch) => !/[\s，。！？、；：,.!?]/.test(ch)).sort().join('');
+  const hanziDataExists = (ch) =>
+    existsSync(
+      new URL(`../public/hanzi-data/u${ch.codePointAt(0).toString(16)}.json`, import.meta.url)
+    );
+  const seenKinds = new Set();
 
   for (const quiz of ALL_QUIZZES) {
     assert.equal(getQuizById(quiz.id)?.id, quiz.id);
+    assert.equal(QUIZ_BY_ID.get(quiz.id)?.id, quiz.id);
     assert.ok(quiz.questions.length >= 14, `${quiz.id} should have at least 14 questions`);
     assert.ok(
       quiz.questions.some((q) => q.kind !== 'mcq'),
@@ -409,6 +429,7 @@ test('quiz bank covers every lesson and review with valid, auto-gradable questio
     assert.equal(ids.size, quiz.questions.length, `${quiz.id} question ids must be unique`);
 
     for (const q of quiz.questions) {
+      seenKinds.add(q.kind);
       assert.ok(
         q.skill && q.prompt && q.explanation && q.answer,
         `${quiz.id}/${q.id} must include skill, prompt, explanation, answer`
@@ -435,6 +456,78 @@ test('quiz bank covers every lesson and review with valid, auto-gradable questio
           stripPunct(q.answer),
           `${quiz.id}/${q.id} tiles must match the canonical sentence`
         );
+      } else if (q.kind === 'matching') {
+        const pairs = q.pairs ?? [];
+        assert.ok(pairs.length >= 3, `${quiz.id}/${q.id} needs at least 3 matching pairs`);
+        assert.equal(
+          new Set(pairs.map((p) => p.id)).size,
+          pairs.length,
+          `${quiz.id}/${q.id} pair ids must be unique`
+        );
+        assert.equal(
+          new Set(pairs.map((p) => p.left)).size,
+          pairs.length,
+          `${quiz.id}/${q.id} left items must be unique`
+        );
+        assert.equal(
+          new Set(pairs.map((p) => p.right)).size,
+          pairs.length,
+          `${quiz.id}/${q.id} right items must be unique`
+        );
+        assert.deepEqual(
+          parseMatchingAnswer(q.answer),
+          Object.fromEntries(pairs.map((p) => [p.id, p.right]))
+        );
+        assert.equal(
+          isAnswerCorrect(q, serializeMatchingAnswer(pairs)),
+          true,
+          `${quiz.id}/${q.id} canonical pairs must pass`
+        );
+        const wrongPairs = Object.fromEntries(
+          pairs.map((p, i) => [p.id, pairs[(i + 1) % pairs.length].right])
+        );
+        assert.equal(
+          isAnswerCorrect(q, serializeMatchingAnswer(wrongPairs)),
+          false,
+          `${quiz.id}/${q.id} shifted pairs must fail`
+        );
+        assert.equal(isAnswerCorrect(q, ''), false);
+        assert.equal(isAnswerCorrect(q, '{}'), false);
+      } else if (q.kind === 'pinyin-to-hanzi') {
+        assert.ok(/\p{Script=Han}/u.test(q.answer), `${quiz.id}/${q.id} answer must contain Hanzi`);
+        assert.ok(
+          !q.acceptedPinyin || q.acceptedPinyin.length === 0,
+          `${quiz.id}/${q.id} strict dictation must not accept Pinyin`
+        );
+        assert.equal(isAnswerCorrect(q, 'pinyin'), false, `${quiz.id}/${q.id} rejects Latin`);
+      } else if (q.kind === 'stroke') {
+        const target = q.strokeTarget ?? q.answer;
+        const chars = extractHanziChars(target);
+        assert.ok(chars.length >= 1, `${quiz.id}/${q.id} stroke target needs Hanzi`);
+        assert.equal(isAnswerCorrect(q, '__stroke_failed__'), false);
+        for (const ch of chars) {
+          assert.ok(
+            hanziDataExists(ch),
+            `${quiz.id}/${q.id} stroke target character ${ch} must have hanzi-data`
+          );
+        }
+      } else if (q.kind === 'zaoju') {
+        assert.ok(q.zaojuTargetWord, `${quiz.id}/${q.id} needs a target word`);
+        assert.ok((q.zaojuMinChars ?? 0) >= 6, `${quiz.id}/${q.id} needs minChars >= 6`);
+        const models = q.zaojuModels ?? [];
+        assert.ok(models.length >= 1, `${quiz.id}/${q.id} needs at least one model sentence`);
+        for (const model of models) {
+          assert.equal(
+            isAnswerCorrect(q, model),
+            true,
+            `${quiz.id}/${q.id} model sentence should pass: ${model}`
+          );
+        }
+        assert.equal(
+          isAnswerCorrect(q, '今天很好。'),
+          false,
+          `${quiz.id}/${q.id} rejects a sentence missing the target word`
+        );
       }
       assert.equal(
         isAnswerCorrect(q, q.answer),
@@ -456,16 +549,102 @@ test('quiz bank covers every lesson and review with valid, auto-gradable questio
     assert.equal(empty.wrongQuestionIds.length, quiz.questions.length);
   }
 
-  // Every lesson quiz includes typed spelling; reviews include varied drill conversions
-  assert.ok(
-    LESSON_QUIZZES.every((q) => q.questions.some((x) => x.kind === 'fill-blank')),
-    'every lesson quiz should include typed fill-blank spelling'
+  assert.deepEqual(
+    [...seenKinds].sort(),
+    [
+      'fill-blank',
+      'matching',
+      'mcq',
+      'pinyin-to-hanzi',
+      'scramble',
+      'stroke',
+      'true-false',
+      'zaoju',
+    ],
+    'the bank should exercise all 8 question kinds'
   );
-  assert.ok(REVIEW_QUIZZES.some((q) => q.questions.some((x) => x.kind === 'scramble')));
+
+  // Lesson quizzes: 22 fixed items with a Listening 5 / Reading 9 / Writing 8 HSK-style split
+  for (const quiz of LESSON_QUIZZES) {
+    assert.equal(quiz.kind, 'lesson');
+    assert.equal(quiz.questions.length, 22, `${quiz.id} should have 22 questions`);
+    const sections = { listening: 0, reading: 0, writing: 0 };
+    for (const q of quiz.questions) {
+      assert.ok(q.hskSection && q.hskPart, `${quiz.id}/${q.id} needs HSK section + part labels`);
+      sections[q.hskSection] += 1;
+    }
+    assert.deepEqual(sections, { listening: 5, reading: 9, writing: 8 });
+    assert.ok(
+      quiz.questions.some((q) => q.kind === 'fill-blank'),
+      `${quiz.id} should include typed fill-blank spelling`
+    );
+    assert.ok(quiz.questions.some((q) => q.kind === 'pinyin-to-hanzi'));
+    assert.equal(quiz.questions.filter((q) => q.kind === 'stroke').length, 2);
+    assert.equal(quiz.questions.filter((q) => q.kind === 'zaoju').length, 1);
+    assert.ok(quiz.questions.some((q) => q.skill.includes('Radicals')), `${quiz.id} needs radicals`);
+    assert.ok(quiz.questions.some((q) => q.kind === 'matching'));
+  }
+
+  // Review quizzes: radical pairing (4 pairs), 2 stroke items, >=2 scrambles, 1 zaoju
+  for (const quiz of REVIEW_QUIZZES) {
+    assert.equal(quiz.kind, 'review');
+    const radicalMatch = quiz.questions.find(
+      (q) => q.kind === 'matching' && q.skill.includes('Radicals')
+    );
+    assert.ok(radicalMatch, `${quiz.id} should include a radical matching item`);
+    assert.equal(radicalMatch.pairs?.length, 4, `${quiz.id} radical matching needs 4 pairs`);
+    assert.equal(quiz.questions.filter((q) => q.kind === 'stroke').length, 2);
+    assert.ok(quiz.questions.filter((q) => q.kind === 'scramble').length >= 2);
+    assert.equal(quiz.questions.filter((q) => q.kind === 'zaoju').length, 1);
+  }
   assert.ok(REVIEW_QUIZZES.some((q) => q.questions.some((x) => x.kind === 'true-false')));
   const finalReview = REVIEW_QUIZZES.find((q) => q.id === 'final-review');
   assert.ok(finalReview && finalReview.questions.some((q) => q.skill.includes('Cumulative')));
-  assert.equal(QUIZ_BY_ID.size, 17);
+
+  // HSK-pattern mock exams: balanced sections, timer, audio replay cap, 300-point scorecard
+  for (const exam of HSK_MOCK_EXAMS) {
+    assert.equal(exam.kind, 'hsk-mock');
+    assert.ok((exam.timeLimitSec ?? 0) >= 1200, `${exam.id} needs a countdown timer`);
+    assert.ok(exam.hskLevelLabel, `${exam.id} needs an HSK level band label`);
+    assert.ok(!exam.lessonId && !exam.reviewId, `${exam.id} should not link to a single lesson`);
+    const perSection = exam.id === 'hsk-book5-full' ? 12 : 8;
+    const sections = { listening: 0, reading: 0, writing: 0 };
+    for (const q of exam.questions) {
+      assert.ok(q.hskSection && q.hskPart, `${exam.id}/${q.id} needs HSK section + part labels`);
+      sections[q.hskSection] += 1;
+    }
+    assert.deepEqual(sections, {
+      listening: perSection,
+      reading: perSection,
+      writing: perSection,
+    });
+    const listening = exam.questions.filter((q) => q.hskSection === 'listening');
+    assert.ok(
+      listening.every((q) => q.maxAudioPlays === 2 && Boolean(q.audioText)),
+      `${exam.id} listening items need audioText and 2 plays`
+    );
+    assert.ok(exam.questions.some((q) => q.kind === 'matching'));
+    assert.ok(exam.questions.some((q) => q.kind === 'pinyin-to-hanzi'));
+    assert.ok(exam.questions.some((q) => q.kind === 'stroke'));
+    assert.ok(exam.questions.some((q) => q.kind === 'scramble'));
+    assert.ok(exam.questions.some((q) => q.kind === 'zaoju'));
+
+    const perfectAnswers = Object.fromEntries(exam.questions.map((q) => [q.id, q.answer]));
+    const perfect = computeHskScoreBreakdown(exam.questions, perfectAnswers);
+    assert.equal(perfect.listening.scaled100, 100, `${exam.id} listening perfect`);
+    assert.equal(perfect.reading.scaled100, 100, `${exam.id} reading perfect`);
+    assert.equal(perfect.writing.scaled100, 100, `${exam.id} writing perfect`);
+    assert.equal(perfect.listening.total, perSection);
+    assert.equal(perfect.total300, 300, `${exam.id} perfect total should be 300`);
+    assert.equal(perfect.passed, true);
+    const blank = computeHskScoreBreakdown(exam.questions, {});
+    assert.equal(blank.total300, 0);
+    assert.equal(blank.passed, false);
+    assert.equal(blank.reading.correct, 0);
+  }
+  assert.equal(HSK_MOCK_EXAMS.find((e) => e.id === 'hsk-book5-full').questions.length, 36);
+  assert.equal(HSK_MOCK_EXAMS.find((e) => e.id === 'hsk-book5-full').timeLimitSec, 2700);
+  assert.equal(HSK_MOCK_EXAMS.find((e) => e.id === 'hsk-unit-1').timeLimitSec, 1500);
 });
 
 test('quiz distractors shift pinyin tones and generation is deterministic per lesson', () => {
@@ -484,6 +663,300 @@ test('quiz distractors shift pinyin tones and generation is deterministic per le
   assert.ok(pinyinQ.options.includes(pinyinQ.answer));
   const shifted = pinyinQ.options.filter((o) => o !== pinyinQ.answer);
   assert.equal(new Set(shifted).size, 3);
+});
+
+test('new question kinds grade matching, strict Hanzi dictation, stroke recall & 造句', () => {
+  const pairs = [
+    { id: 'b', left: '练习', right: 'to practice' },
+    { id: 'a', left: '超市', right: 'supermarket, shop' },
+    { id: 'c', left: '本', right: 'measure word for books' },
+  ];
+  const serialized = serializeMatchingAnswer(pairs);
+  assert.equal(
+    serialized,
+    '{"a":"supermarket, shop","b":"to practice","c":"measure word for books"}'
+  );
+  assert.deepEqual(parseMatchingAnswer(serialized), {
+    a: 'supermarket, shop',
+    b: 'to practice',
+    c: 'measure word for books',
+  });
+  assert.deepEqual(parseMatchingAnswer('not-json'), {});
+  assert.deepEqual(parseMatchingAnswer(''), {});
+  assert.deepEqual(parseMatchingAnswer('[1,2]'), {});
+  assert.deepEqual(parseMatchingAnswer('{"a": 5, "b": "ok"}'), { b: 'ok' });
+  assert.equal(
+    serializeMatchingAnswer({ c: 'three', a: 'one', b: 'two' }),
+    '{"a":"one","b":"two","c":"three"}'
+  );
+
+  const matching = {
+    id: 'mt1',
+    kind: 'matching',
+    skill: 'Matching',
+    prompt: '',
+    answer: serialized,
+    pairs,
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(matching, serialized), true);
+  assert.equal(
+    isAnswerCorrect(
+      matching,
+      serializeMatchingAnswer(Object.fromEntries(pairs.map((p) => [p.id, p.right])))
+    ),
+    true
+  );
+  assert.equal(
+    isAnswerCorrect(
+      matching,
+      serializeMatchingAnswer({
+        a: 'supermarket, shop',
+        b: 'measure word for books',
+        c: 'to practice',
+      })
+    ),
+    false
+  );
+  assert.equal(isAnswerCorrect(matching, '{}'), false);
+  assert.equal(isAnswerCorrect(matching, ''), false);
+  assert.equal(isAnswerCorrect(matching, 'not-json'), false);
+
+  // Strict pinyin-to-hanzi dictation: Hanzi only, Pinyin/Latin never accepted
+  const dictation = {
+    id: 'd1',
+    kind: 'pinyin-to-hanzi',
+    skill: 'Dictation',
+    prompt: '',
+    answer: '超市',
+    acceptedAnswers: ['超級市場'],
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(dictation, '超市'), true);
+  assert.equal(isAnswerCorrect(dictation, ' 超 市 '), true);
+  assert.equal(isAnswerCorrect(dictation, '超級市場'), true);
+  assert.equal(isAnswerCorrect(dictation, 'chaoshi'), false);
+  assert.equal(isAnswerCorrect(dictation, 'chāoshì'), false);
+  assert.equal(isAnswerCorrect(dictation, '超市 chaotic'), false);
+  assert.equal(isAnswerCorrect(dictation, 'chaoshi 超市'), false);
+  assert.equal(isAnswerCorrect(dictation, '超'), false);
+  // By contrast, fill-blank spelling items may still accept Pinyin
+  const spelling = {
+    ...dictation,
+    kind: 'fill-blank',
+    acceptedPinyin: [['chāo', 'shì']],
+  };
+  assert.equal(isAnswerCorrect(spelling, 'chaoshi'), true);
+  assert.equal(isAnswerCorrect(spelling, 'chāoshì'), true);
+  assert.equal(isAnswerCorrect(spelling, 'chaoshi4'), false);
+
+  // Stroke recall: only a clean completed attempt records the canonical text
+  const stroke = {
+    id: 's1',
+    kind: 'stroke',
+    skill: 'Stroke',
+    prompt: '',
+    answer: '超市',
+    strokeTarget: '超市',
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(stroke, '超市'), true);
+  assert.equal(isAnswerCorrect(stroke, '__stroke_failed__'), false);
+  assert.equal(isAnswerCorrect(stroke, ''), false);
+  assert.equal(isAnswerCorrect(stroke, 'chaoshi'), false);
+
+  // 造句: target word, Hanzi length, and linter errors gate correctness; tips never fail
+  const zaoju = {
+    id: 'z1',
+    kind: 'zaoju',
+    skill: 'Sentence Creation',
+    prompt: '',
+    answer: '这个月我花了很多钱买日用品。',
+    zaojuTargetWord: '日用品',
+    zaojuMinChars: 6,
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(zaoju, '这个月我花了很多钱买日用品。'), true);
+  assert.equal(isAnswerCorrect(zaoju, '我去超市买日用品。'), true);
+  assert.equal(isAnswerCorrect(zaoju, '超市里的日用品很便宜。'), true);
+  assert.equal(isAnswerCorrect(zaoju, '我去超市买日用品'), true, 'missing punctuation is only a tip');
+  assert.equal(isAnswerCorrect(zaoju, '今天天气很好。'), false, 'missing target word fails');
+  assert.equal(isAnswerCorrect(zaoju, '日用品好。'), false, 'too few Hanzi fails');
+  assert.equal(isAnswerCorrect(zaoju, '   '), false);
+  assert.equal(isAnswerCorrect(zaoju, '我买了一个书。'), false, 'linter error fails');
+
+  const goodEval = evaluateZaojuQuizAnswer('这个月我花了很多钱买日用品。', '日用品', 6);
+  assert.equal(goodEval.ok, true);
+  assert.equal(goodEval.reasons.length, 0);
+  assert.equal(goodEval.hanziCount, 13);
+  assert.equal(goodEval.issues.length, 0);
+
+  const missingEval = evaluateZaojuQuizAnswer('今天天气很好。', '日用品', 6);
+  assert.equal(missingEval.ok, false);
+  assert.ok(missingEval.reasons.some((r) => r.includes('target word')));
+
+  const shortEval = evaluateZaojuQuizAnswer('日用品好。', '日用品', 6);
+  assert.equal(shortEval.ok, false);
+  assert.equal(shortEval.hanziCount, 4);
+  assert.ok(shortEval.reasons.some((r) => r.includes('at least 6 Hanzi')));
+
+  const emptyEval = evaluateZaojuQuizAnswer('   ', '日用品', 6);
+  assert.equal(emptyEval.ok, false);
+  assert.ok(emptyEval.reasons.some((r) => r.includes('Write a sentence')));
+
+  const tipOnly = evaluateZaojuQuizAnswer('我去超市买日用品', '日用品', 6);
+  assert.equal(tipOnly.ok, true);
+  assert.ok(tipOnly.issues.length > 0);
+  assert.ok(tipOnly.issues.every((i) => i.severity === 'tip'));
+
+  const linterEval = evaluateZaojuQuizAnswer('我买了一个书。', '书', 6);
+  assert.equal(linterEval.ok, false);
+  assert.ok(linterEval.issues.some((i) => i.ruleId === 'measure-word-mismatch'));
+  assert.ok(linterEval.reasons.some((r) => r.includes('measure word')));
+});
+
+test('HSK 300-point scorecard scales sections and applies the 180 pass threshold', () => {
+  const sections = ['listening', 'reading', 'writing'];
+  const questions = sections.flatMap((section) =>
+    Array.from({ length: 5 }, (_, i) => ({
+      id: `${section}-${i}`,
+      kind: 'mcq',
+      skill: 'HSK Mock',
+      prompt: '',
+      options: ['right', 'wrong'],
+      answer: 'right',
+      hskSection: section,
+      explanation: '',
+    }))
+  );
+  const pick = (correctBySection) =>
+    Object.fromEntries(
+      questions.map((q) => {
+        const [section, idx] = q.id.split('-');
+        return [q.id, Number(idx) < correctBySection[section] ? 'right' : 'wrong'];
+      })
+    );
+
+  const perfect = computeHskScoreBreakdown(
+    questions,
+    Object.fromEntries(questions.map((q) => [q.id, 'right']))
+  );
+  assert.equal(perfect.listening.correct, 5);
+  assert.equal(perfect.listening.total, 5);
+  assert.equal(perfect.listening.scaled100, 100);
+  assert.equal(perfect.reading.scaled100, 100);
+  assert.equal(perfect.writing.scaled100, 100);
+  assert.equal(perfect.total300, 300);
+  assert.equal(perfect.passed, true);
+
+  const pass180 = computeHskScoreBreakdown(
+    questions,
+    pick({ listening: 3, reading: 3, writing: 3 })
+  );
+  assert.equal(pass180.listening.scaled100, 60);
+  assert.equal(pass180.reading.scaled100, 60);
+  assert.equal(pass180.writing.scaled100, 60);
+  assert.equal(pass180.listening.correct, 3);
+  assert.equal(pass180.total300, 180);
+  assert.equal(pass180.passed, true, '180/300 is the pass threshold');
+
+  const below180 = computeHskScoreBreakdown(
+    questions,
+    pick({ listening: 3, reading: 3, writing: 2 })
+  );
+  assert.equal(below180.writing.scaled100, 40);
+  assert.equal(below180.writing.correct, 2);
+  assert.equal(below180.total300, 160);
+  assert.equal(below180.passed, false);
+
+  const empty = computeHskScoreBreakdown(questions, {});
+  assert.equal(empty.total300, 0);
+  assert.equal(empty.passed, false);
+  assert.equal(empty.reading.correct, 0);
+  assert.equal(empty.reading.scaled100, 0);
+
+  const partial = computeHskScoreBreakdown(questions, { 'listening-0': 'right' });
+  assert.equal(partial.listening.correct, 1);
+  assert.equal(partial.listening.scaled100, 20);
+  assert.equal(partial.total300, 20);
+  assert.equal(partial.passed, false);
+});
+
+test('stroke grading tiers, Hanzi extraction & dual-coding visual cues', () => {
+  assert.deepEqual(extractHanziChars('你好，abc 123！'), ['你', '好']);
+  assert.deepEqual(extractHanziChars(''), []);
+  assert.deepEqual(extractHanziChars('abc 123'), []);
+
+  // A 2-character word has a mistake budget of 4
+  const clean = gradeStrokePerformance(0, 2, 0);
+  assert.equal(clean.clean, true);
+  assert.equal(clean.maxMistakes, 4);
+  assert.equal(clean.suggestedRating, 4);
+  assert.ok(clean.label.length > 0);
+
+  const good = gradeStrokePerformance(4, 2, 0);
+  assert.equal(good.clean, true);
+  assert.equal(good.suggestedRating, 3);
+
+  const overBudget = gradeStrokePerformance(5, 2, 0);
+  assert.equal(overBudget.clean, false);
+  assert.equal(overBudget.suggestedRating, 2);
+
+  const hinted = gradeStrokePerformance(0, 2, 1);
+  assert.equal(hinted.clean, false);
+  assert.equal(hinted.suggestedRating, 2);
+
+  const manyHints = gradeStrokePerformance(0, 2, 2);
+  assert.equal(manyHints.clean, false);
+  assert.equal(manyHints.suggestedRating, 1);
+
+  const manyMistakes = gradeStrokePerformance(7, 2, 0);
+  assert.equal(manyMistakes.clean, false);
+  assert.equal(manyMistakes.suggestedRating, 1);
+
+  // Single-character minimum budget is 2
+  assert.equal(gradeStrokePerformance(2, 1, 0).maxMistakes, 2);
+  assert.equal(gradeStrokePerformance(2, 1, 0).clean, true);
+  assert.equal(gradeStrokePerformance(3, 1, 0).suggestedRating, 2);
+  assert.equal(gradeStrokePerformance(5, 1, 0).suggestedRating, 1);
+
+  // Dual-coding visual cues: concrete entries carry glyphs; abstract ones carry usage frames
+  assert.ok(VISUAL_CUE_COUNT >= 150, `expected >= 150 curated cues, got ${VISUAL_CUE_COUNT}`);
+  const supermarket = getWordVisualCue('超市');
+  assert.equal(supermarket.concreteness, 'concrete');
+  assert.ok(supermarket.glyph.length > 0);
+  assert.ok(supermarket.sceneLabel.length > 0);
+  assert.ok(!/\p{Script=Han}/u.test(supermarket.glyph), 'glyph must not leak the target Hanzi');
+
+  const abstractCue = getWordVisualCue('觉得');
+  assert.equal(abstractCue.concreteness, 'abstract');
+  assert.equal(abstractCue.glyph, '');
+  assert.ok(abstractCue.grammarFrame && abstractCue.grammarFrame.length > 0);
+
+  const functionWord = getWordVisualCue('但是', { pos: 'conjunction' });
+  assert.equal(functionWord.concreteness, 'abstract');
+  assert.ok(functionWord.grammarFrame);
+
+  const inferred = getWordVisualCue('咖啡', { gloss: 'coffee (drink)' });
+  assert.equal(inferred.concreteness, 'concrete');
+  assert.ok(inferred.glyph.length > 0);
+
+  const unknown = getWordVisualCue('不存在词');
+  assert.equal(unknown.word, '不存在词');
+  assert.equal(unknown.concreteness, 'abstract');
+  assert.equal(unknown.glyph, '');
+  assert.ok(unknown.grammarFrame);
+});
+
+test('zaojuLinter regression: 是…的 passes and measure-word mismatches are errors', () => {
+  const clean = lintZaojuSentence('这个书包是中国制造的。');
+  assert.equal(clean.filter((i) => i.severity === 'error').length, 0);
+
+  const bad = lintZaojuSentence('一个书');
+  assert.ok(
+    bad.some((i) => i.ruleId === 'measure-word-mismatch' && i.severity === 'error' && i.span === '一个书')
+  );
+  assert.ok(bad.some((i) => i.ruleId === 'missing-punctuation' && i.severity === 'tip'));
 });
 
 test('karaoke timing manifests align word boundaries and estimate fallback', () => {

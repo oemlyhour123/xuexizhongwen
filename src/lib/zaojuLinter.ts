@@ -32,6 +32,18 @@ const MEASURE_WORD_TRAPS: Array<{
   { nouns: ['著作'], correctMw: '部', pinyin: 'bù' },
 ];
 
+/**
+ * Short nouns above are also the first character of common compounds that take
+ * a different measure word (or 个). Skip those prefix-only matches so
+ * “这个书包”, “这个车站”, “这个笔记本” and “这个饭馆” are not false positives.
+ */
+const COMPOUND_TAILS: Record<string, string[]> = {
+  书: ['包', '店', '本', '桌', '架', '信', '房', '籍', '法'],
+  车: ['站', '票', '厢', '牌', '灯', '道', '位', '库', '轮', '夫'],
+  笔: ['记', '袋', '筒', '画', '尖', '杆', '墨'],
+  饭: ['馆', '店', '菜', '盒', '票', '碗', '勺'],
+};
+
 const HOMOPHONE_TYPOS: Array<{
   wrong: RegExp;
   span: string;
@@ -133,6 +145,10 @@ export function lintZaojuSentence(input: string, targetWord?: string): LintIssue
       const regex = new RegExp(`([这那哪一两三四五六七八九十几每])个(${noun})`);
       const m = text.match(regex);
       if (m) {
+        const tail = text.charAt((m.index ?? 0) + m[0].length);
+        const compoundTails = COMPOUND_TAILS[noun];
+        if (compoundTails && compoundTails.includes(tail)) continue;
+
         const det = m[1];
         const fixDet = det === '一' ? '一' : det;
         issues.push({

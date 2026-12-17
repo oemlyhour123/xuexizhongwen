@@ -127,7 +127,7 @@ export function Dashboard({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)] hover:bg-[var(--seal)] hover:text-white transition-colors text-xs font-semibold"
           >
             <ListChecks className="w-3.5 h-3.5" />
-            <span>测验 Quizzes</span>
+            <span>测验 &amp; HSK Mock</span>
           </button>
           <button
             type="button"

@@ -1,4 +1,45 @@
-export type QuizQuestionKind = 'mcq' | 'true-false' | 'scramble' | 'fill-blank';
+import { lintZaojuSentence, type LintIssue } from './zaojuLinter.ts';
+
+export type QuizQuestionKind =
+  | 'mcq'
+  | 'true-false'
+  | 'scramble'
+  | 'fill-blank'
+  | 'matching'
+  | 'pinyin-to-hanzi'
+  | 'stroke'
+  | 'zaoju';
+
+export interface MatchingPair {
+  id: string;
+  left: string;
+  right: string;
+  leftSub?: string;
+}
+
+export type HskSection = 'listening' | 'reading' | 'writing';
+
+export interface HskSectionScore {
+  section: HskSection;
+  correct: number;
+  total: number;
+  scaled100: number;
+}
+
+export interface HskScoreBreakdown {
+  listening: HskSectionScore;
+  reading: HskSectionScore;
+  writing: HskSectionScore;
+  total300: number;
+  passed: boolean;
+}
+
+export interface ZaojuQuizEvaluation {
+  ok: boolean;
+  reasons: string[];
+  issues: LintIssue[];
+  hanziCount: number;
+}
 
 export interface QuizQuestion {
   id: string;
@@ -33,18 +74,40 @@ export interface QuizQuestion {
   explanation: string;
   /** Linked FSRS lexeme id for missed-question remediation. */
   lexemeId?: string;
+  /** HSK-pattern section grouping (listening / reading / writing). */
+  hskSection?: HskSection;
+  /** HSK-pattern part badge, e.g. "听力第一部分 · 听词辨义". */
+  hskPart?: string;
+  /** Word shown through WordVisualCard (hidden Hanzi) as a dual-coding cue. */
+  visualCueWord?: string;
+  /** matching: left/right pairs to connect interactively. */
+  pairs?: MatchingPair[];
+  /** Maximum audio replays allowed (exam mode, e.g. HSK listening = 2). */
+  maxAudioPlays?: number;
+  /** stroke: the word whose characters the learner must write. */
+  strokeTarget?: string;
+  /** zaoju: the word the learner's sentence must include. */
+  zaojuTargetWord?: string;
+  /** zaoju: minimum Hanzi character count. */
+  zaojuMinChars?: number;
+  /** zaoju: model sentences shown after checking. */
+  zaojuModels?: string[];
 }
 
 export interface Quiz {
   id: string;
   /** Variant index used for retakes (0 = canonical item set). */
   variant?: number;
-  kind: 'lesson' | 'review';
+  kind: 'lesson' | 'review' | 'hsk-mock';
   title: string;
   subtitle: string;
   lessonId?: string;
   unitNumber?: number;
   reviewId?: string;
+  /** HSK mock exam: countdown limit in seconds. */
+  timeLimitSec?: number;
+  /** HSK mock exam: level band label shown in the UI. */
+  hskLevelLabel?: string;
   questions: QuizQuestion[];
 }
 
@@ -304,12 +367,115 @@ function matchesAcceptedPinyin(answer: string, accepted: string[][]): boolean {
   return false;
 }
 
+/**
+ * Serializes a matching answer as canonical JSON with keys sorted by pair id.
+ * JSON keeps commas, pipes or equals signs inside English glosses safe.
+ */
+export function serializeMatchingAnswer(
+  input: readonly MatchingPair[] | Readonly<Record<string, string>>
+): string {
+  const entries: Array<[string, string]> = Array.isArray(input)
+    ? (input as readonly MatchingPair[]).map((pair) => [pair.id, pair.right] as [string, string])
+    : Object.entries(input as Readonly<Record<string, string>>);
+  const sorted: Record<string, string> = {};
+  for (const [id, right] of [...entries].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+    sorted[id] = right;
+  }
+  return JSON.stringify(sorted);
+}
+
+/** Safely parses a serialized matching answer back into a Record. */
+export function parseMatchingAnswer(raw: string): Record<string, string> {
+  if (typeof raw !== 'string' || raw.trim() === '') return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string') out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Grades a 造句 (sentence-creation) response: target-word inclusion, minimum
+ * Hanzi count and zero linter errors. Linter tips are surfaced but never fail.
+ */
+export function evaluateZaojuQuizAnswer(
+  raw: string,
+  targetWord: string,
+  minChars = 6
+): ZaojuQuizEvaluation {
+  const text = typeof raw === 'string' ? raw : '';
+  const hanziCount = text.match(/\p{Script=Han}/gu)?.length ?? 0;
+  const issues = lintZaojuSentence(text, targetWord || undefined);
+  const reasons: string[] = [];
+  if (text.trim().length === 0) {
+    reasons.push('Write a sentence in Chinese Hanzi.');
+  }
+  if (targetWord && !text.includes(targetWord)) {
+    reasons.push(`Your sentence must include the target word 「${targetWord}」.`);
+  }
+  if (hanziCount < minChars) {
+    reasons.push(`Write at least ${minChars} Hanzi characters (you wrote ${hanziCount}).`);
+  }
+  const errors = issues.filter((issue) => issue.severity === 'error');
+  for (const error of errors) {
+    reasons.push(`${error.span ? `「${error.span}」: ` : ''}${error.message} → ${error.suggestion}`);
+  }
+  return { ok: reasons.length === 0, reasons, issues, hanziCount };
+}
+
 export function isAnswerCorrect(question: QuizQuestion, answer: string | undefined): boolean {
   if (answer === undefined || answer === null) return false;
   if (normalizeQuizAnswer(answer).length === 0) return false;
   const target = normalizeQuizAnswer(answer);
   const accepted = question.acceptedAnswers ?? [];
   const candidates = [question.answer, ...accepted];
+
+  if (question.kind === 'matching') {
+    const got = parseMatchingAnswer(answer);
+    const expectedPairs: MatchingPair[] =
+      question.pairs && question.pairs.length > 0
+        ? question.pairs
+        : Object.entries(parseMatchingAnswer(question.answer)).map(([id, right]) => ({
+            id,
+            left: id,
+            right,
+          }));
+    if (expectedPairs.length === 0) return false;
+    return expectedPairs.every((pair) => {
+      const gotRight = got[pair.id];
+      return (
+        typeof gotRight === 'string' &&
+        normalizeQuizAnswer(gotRight) === normalizeQuizAnswer(pair.right)
+      );
+    });
+  }
+
+  if (question.kind === 'pinyin-to-hanzi') {
+    // Strict Hanzi-only dictation: Latin letters / Pinyin are never accepted.
+    if (/[a-zA-Z]/.test(answer)) return false;
+    if (!/\p{Script=Han}/u.test(answer)) return false;
+    return candidates.some((c) => normalizeQuizAnswer(c) === target);
+  }
+
+  if (question.kind === 'stroke') {
+    const trimmed = answer.trim();
+    if (trimmed.length === 0 || trimmed === '__stroke_failed__') return false;
+    return candidates.some((c) => normalizeQuizAnswer(c) === target);
+  }
+
+  if (question.kind === 'zaoju') {
+    return evaluateZaojuQuizAnswer(
+      answer,
+      question.zaojuTargetWord ?? '',
+      question.zaojuMinChars ?? 6
+    ).ok;
+  }
   // Exact normalized match against the answer and any accepted variants/synonyms.
   // MCQ/TF still require the canonical option unless acceptedAnswers is set.
   if (candidates.some((c) => normalizeQuizAnswer(c) === target)) {
@@ -381,6 +547,43 @@ export function computeQuizResult(
   }));
 
   return { total, answered, correct, scorePct, bySkill, wrongQuestionIds, questionResults };
+}
+
+function scoreHskSection(
+  questions: readonly QuizQuestion[],
+  answers: Readonly<Record<string, string>>,
+  section: HskSection
+): HskSectionScore {
+  const sectionQuestions = questions.filter((q) => q.hskSection === section);
+  let correct = 0;
+  for (const q of sectionQuestions) {
+    const response = answers[q.id];
+    if (
+      response !== undefined &&
+      normalizeQuizAnswer(response).length > 0 &&
+      isAnswerCorrect(q, response)
+    ) {
+      correct += 1;
+    }
+  }
+  const total = sectionQuestions.length;
+  const scaled100 = total > 0 ? Math.round((correct / total) * 100) : 0;
+  return { section, correct, total, scaled100 };
+}
+
+/**
+ * HSK-style 300-point formative scorecard: each section is scaled to 100 and
+ * summed; 180/300 is the conventional pass threshold.
+ */
+export function computeHskScoreBreakdown(
+  questions: readonly QuizQuestion[],
+  answers: Readonly<Record<string, string>>
+): HskScoreBreakdown {
+  const listening = scoreHskSection(questions, answers, 'listening');
+  const reading = scoreHskSection(questions, answers, 'reading');
+  const writing = scoreHskSection(questions, answers, 'writing');
+  const total300 = listening.scaled100 + reading.scaled100 + writing.scaled100;
+  return { listening, reading, writing, total300, passed: total300 >= 180 };
 }
 
 /**

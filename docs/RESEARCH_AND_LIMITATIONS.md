@@ -4,13 +4,15 @@ This document mirrors the in-app **Research & Limits** page (`src/pages/Research
 
 Zhongwen Book 5 Studio is a **local-first formative study tool**. It is not a standardized proficiency exam and does not replace a teacher.
 
+> **Companion document:** [`docs/STUDY_EFFICIENCY_RESEARCH.md`](./STUDY_EFFICIENCY_RESEARCH.md) is the quantitative baseline audit and Phase 3B specification (recomputing item counts per quiz kind, review-drill coverage, and radical/stroke coverage at commit `9c57c49`, grounding Dual-Coding and handwriting research, detailing the multi-modal quiz engine and HSK-pattern mock exams, and benchmarking this project against [`piansah/Mandarin-WEB-V2`](https://github.com/piansah/Mandarin-WEB-V2) from source).
+
 ---
 
 ## 1. Research basis
 
 | Principle | Source (starting point) | How it is applied in the app |
 | --- | --- | --- |
-| Retrieval practice & testing effect | Roediger & Karpicke (2006); Karpicke & Roediger (2008) | 17 scored quizzes (12 lesson quizzes + 4 unit reviews + final review) require active recall before revealing answers, then give immediate corrective feedback and explanations. |
+| Retrieval practice & testing effect | Roediger & Karpicke (2006); Karpicke & Roediger (2008) | 22 scored quizzes (12 lesson quizzes + 4 unit reviews + final review + 5 HSK-pattern mock exams) require active recall before revealing answers, then give immediate corrective feedback and explanations. |
 | Spaced repetition | Free Spaced Repetition Scheduler (FSRS v6 via `ts-fsrs`); target retention 0.88 | Daily queue with backlog smoothing, sibling burying, per-card stability/difficulty, and a Four Strands balance tracker. |
 | Comprehensible input & narrow reading | Krashen (1982); Nation (2007) Four Strands | Four registers per lesson (main text, dialogue, reading passage, adult dialogue), adaptive Pinyin hiding, tap-to-gloss tokens, and reading-while-listening audio for every sentence. |
 | Bimodal input: reading while listening | Dual coding & orthography–phonology mapping research | Token-level karaoke “running box” that follows the spoken word, A-B sentence loop, and a shadowing recorder for fluency practice. |
@@ -18,7 +20,7 @@ Zhongwen Book 5 Studio is a **local-first formative study tool**. It is not a st
 | Output, noticing & corrective feedback | Swain (1995) Output Hypothesis; Schmidt (1990) Noticing Hypothesis | 造句 coach with a rule-cited offline linter, optional AI Coach, saved 造句 notebook, and post-quiz explanations. |
 | Orthographic awareness & character structure | Phonetic–semantic component instruction; stroke-order research | Hanzi Lab stroke animation, component roles, etymology notes, compound words, and contrast drills backed by offline stroke JSON. |
 
-These are design motivations, not evidence that this specific app has been validated in a controlled efficacy trial.
+These are design motivations, not evidence that this specific app has been validated in a controlled efficacy trial. The quantitative audit of how thinly each principle is currently *assessed* (as opposed to taught) is in [`docs/STUDY_EFFICIENCY_RESEARCH.md`](./STUDY_EFFICIENCY_RESEARCH.md) §1.
 
 ---
 
@@ -94,10 +96,21 @@ Impact levels are editorial judgments about how much an issue can affect learnin
 5. **Pronunciation feedback & saved recordings — implemented.** Shadowing clips persist in IndexedDB (Dexie v3) with a save toggle and delete-all control that refreshes an open Reader. A Check pron. button uses browser Speech Recognition when supported and reports a rough similarity hint with missing characters; it is not available in every browser and may use a remote speech service.
 6. **Portable backup, offline PWA & cloud sync — implemented (setup optional).** Prompt-to-update Service Worker PWA (`vite-plugin-pwa`), `navigator.storage.persist()`, PBKDF2-SHA256 + AES-256-GCM encrypted backups, schema v1/v2 migration, secret stripping, and Supabase multi-device per-record sync (LWW + UUID append-only merge with RLS) are implemented. Requires adding Supabase env vars on Vercel to activate cloud login (setup guide in `docs/VERCEL_SUPABASE_SETUP.md`).
 
+### Phase 3B implemented upgrades
+
+Research motivations, comparative analysis vs `Mandarin-WEB-V2`, and baseline gaps are documented in [`docs/STUDY_EFFICIENCY_RESEARCH.md`](./STUDY_EFFICIENCY_RESEARCH.md). Shipped Phase 3B upgrades:
+
+7. **Dual-Coding FSRS visuals — implemented.** 174 curated entries in `src/data/wordVisuals.ts` pair concrete/action items with decontextualized Unicode glyph + scene cards (`WordVisualCard.tsx`) while keeping abstract/function words (`因为`, `所以`, `虽然`, `各种各样`, `极了`) as minimal grammar frames with no forced imagery. Recognition fronts hide the visual cue until the answer back; Production, Listening, Cloze, and Stroke Recall fronts show the cue with Hanzi stripped (`hideWordText`). Toggleable in Settings (`reviewShowVisuals`).
+8. **Hybrid stroke recall — implemented.** `StrokeQuizCanvas.tsx` + `strokeGrading.ts` lift the `isSingleChar` limit to sequential multi-character offline `HanziWriter` practice with Hint/Outline/Strict controls. FSRS Review keeps fast recognition as the default while adding (a) a collapsed 1-tap guided **Practice Strokes** scratchpad on Standard answer backs, and (b) an opt-in **Stroke Recall 书写** session mode with mistake-calibrated FSRS rating suggestions (1–4) that the learner confirms. Configurable in Settings (`reviewStrokeDefault`).
+9. **8-kind multi-modal Quiz Engine — implemented.** Expanded `QuizQuestionKind` in `src/lib/quizEngine.ts` with `matching`, strict Hanzi-only `pinyin-to-hanzi` (type or stroke canvas), multi-char `stroke`, and linter-evaluated `zaoju` alongside `mcq`, `true-false`, `scramble`, and `fill-blank`. All 12 lesson quizzes now include 22 questions across Listening, Reading & Radicals (偏旁部首 MCQs & matching), and Writing (strict dictation, stroke writing, scramble, 造句); all 5 review quizzes include interactive collocation matching, radicals, stroke writing, scrambles, and 造句; POS/look-alike smart distractors replace pure global sampling, and `zaojuLinter.ts` fixes short-noun compound false positives (`书包`).
+10. **HSK-pattern Mock Exams — implemented.** Added 5 timed mock exams (`hsk-unit-1`..`4` at 24 questions / 25 min and `hsk-book5-full` at 36 questions / 45 min) with 3 variants each, HSK 300-point section scaling (Listening /100, Reading /100, Writing /100; ≥180 pass), `2×` audio replay cap in Exam Mode, deferred feedback until Submit, and automatic FSRS bridge pause in Exam Mode so mock attempts do not alter spaced-repetition intervals. These remain formative Book 5 practice mocks, not normed CTI/Hanban exams.
+
+Still deferred beyond Phase 3B: committed neural MP3/word-boundary manifests, F0 pitch-contour feedback, Hanzi compound network graph, printable TianZiGe worksheet export, and fitted FSRS parameters.
+
 ---
 
 ## 5. Verification
 
-- `npm test` — karaoke token-mapping and timing-manifest tests, strict Pinyin grading/calibration tests, quiz-bank integrity tests across all 17 quizzes and their variants, pronunciation hint tests, backup encryption, secret stripping, and schema-migration tests, mocked WebDAV upload/download tests, and FSRS bridge mapping tests.
+- `npm test` — karaoke token-mapping and timing-manifest tests, strict Pinyin grading/calibration tests, matching/strict dictation/stroke/造句/HSK scoring tests, stroke grading & dual-coding visual tests, `zaojuLinter` tests, quiz-bank integrity tests across all 22 quizzes (including 5 HSK mocks) and their 3 variants, pronunciation hint tests, backup encryption, secret stripping, and schema-migration tests, mocked WebDAV upload/download tests, and FSRS bridge mapping tests.
 - `npm run verify` — corpus integrity, Pinyin/tone mappings, review banks, and local stroke data.
 - `npm run build` — TypeScript project build and production Vite bundle.

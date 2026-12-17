@@ -48,6 +48,10 @@ export interface AppSettings {
   theme: 'light' | 'dark' | 'system';
   pinyinMode: PinyinMode;
   toneColors: boolean;
+  /** Show dual-coding word visual cues on review card fronts/backs. */
+  reviewShowVisuals: boolean;
+  /** Default stroke practice on review: off, collapsed scratchpad, or full recall mode. */
+  reviewStrokeDefault: 'off' | 'scratchpad' | 'recall';
   newPerDay: number;
   maxReviewsPerDay: number;
   desiredRetention: number;
@@ -98,6 +102,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   pinyinMode: 'adaptive',
   toneColors: true,
+  reviewShowVisuals: true,
+  reviewStrokeDefault: 'scratchpad',
   newPerDay: 12,
   maxReviewsPerDay: 60,
   desiredRetention: 0.88,
