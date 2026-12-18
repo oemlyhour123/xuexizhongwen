@@ -88,7 +88,7 @@ export function WordVisualCard({
             aria-hidden="true"
           />
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <div className="text-[10px] font-semibold text-[var(--ink-muted)]">
               {sceneLabel}
             </div>
             <div
@@ -96,7 +96,7 @@ export function WordVisualCard({
                 compact ? 'text-[11px]' : 'text-xs'
               }`}
             >
-              {frame || 'Grammar / function cue — no picture needed.'}
+              {frame || 'Grammar or function cue. No picture needed.'}
             </div>
           </div>
         </div>

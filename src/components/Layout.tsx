@@ -19,7 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { decryptBackupText, encryptBackupText, isEncryptedBackup } from '../lib/backupCrypto.ts';
 import { downloadBackupFromWebdav, uploadBackupToWebdav } from '../lib/cloudSync.ts';
 import {
@@ -28,7 +28,7 @@ import {
   importBackupJson,
   type AppSettings,
 } from '../lib/db.ts';
-import type { AppTab } from '../lib/router.ts';
+import { buildAppPath, type AppTab } from '../lib/router.ts';
 import {
   isSupabaseConfigured,
   signInWithGoogle,
@@ -51,6 +51,8 @@ interface LayoutProps {
   cloudError?: string | null;
   onCloudSyncNow?: () => void;
   onCloudSignOut?: () => void;
+  /** Hide the mobile bottom navigation (e.g. immersive study screens). */
+  hideMobileNav?: boolean;
   children: ReactNode;
 }
 
@@ -86,6 +88,7 @@ export function Layout({
   cloudError = null,
   onCloudSyncNow,
   onCloudSignOut,
+  hideMobileNav = false,
   children,
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -102,6 +105,38 @@ export function Layout({
 
   const supabaseEnabled = isSupabaseConfigured();
   const isSecondaryActive = SECONDARY_MOBILE_TABS.includes(activeTab);
+
+  // Escape closes the drawer/modal; either one locks background scrolling.
+  useEffect(() => {
+    if (!moreOpen && !settingsOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreOpen(false);
+        setSettingsOpen(false);
+      }
+    };
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [moreOpen, settingsOpen]);
+
+  const navHref = (tab: NavTab) => buildAppPath({ tab, bookId: 'b5' });
+
+  // Left-click navigates in-app; Cmd/Ctrl/Shift/Alt/middle-click keeps the
+  // browser's open-in-new-tab behaviour intact.
+  const handleNavClick = (tab: NavTab) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      e.preventDefault();
+      onSelectTab(tab);
+    }
+  };
 
   const handleMagicLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,12 +257,12 @@ export function Layout({
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:sticky md:top-0 md:h-screen border-r border-[var(--border)] bg-[var(--surface)] shrink-0">
         <div className="px-5 py-5 border-b border-[var(--border)] flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[var(--seal)] text-white flex items-center justify-center font-kaiti text-xl font-bold shadow-xs">
+          <div className="w-9 h-9 rounded-lg bg-[var(--seal)] text-white border border-white/30 flex items-center justify-center font-kaiti text-xl font-bold leading-none shadow-xs">
             文
           </div>
           <div>
             <div className="font-semibold text-sm tracking-tight">中文·第五册 Studio</div>
-            <div className="text-xs text-[var(--ink-muted)]">Book 5 · 12 Lessons · FSRS</div>
+            <div className="text-xs text-[var(--ink-muted)]">Book 5 (12 Lessons, FSRS)</div>
           </div>
         </div>
 
@@ -236,10 +271,10 @@ export function Layout({
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
-              <button
+              <a
                 key={item.id}
-                type="button"
-                onClick={() => onSelectTab(item.id)}
+                href={navHref(item.id)}
+                onClick={handleNavClick(item.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
                   active
@@ -257,7 +292,7 @@ export function Layout({
                     {dueCount}
                   </span>
                 )}
-              </button>
+              </a>
             );
           })}
         </nav>
@@ -286,7 +321,7 @@ export function Layout({
       {/* Mobile Top Bar */}
       <header className="md:hidden sticky top-0 z-30 pt-safe bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] px-4 py-2.5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-md bg-[var(--seal)] text-white flex items-center justify-center font-kaiti text-base font-bold">
+          <div className="w-7 h-7 rounded-md bg-[var(--seal)] text-white border border-white/30 flex items-center justify-center font-kaiti text-base font-bold leading-none">
             文
           </div>
           <span className="font-semibold text-sm">中文·第五册 Studio</span>
@@ -312,70 +347,84 @@ export function Layout({
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 pb-24 md:pb-10">
+      <main
+        className={`flex-1 min-w-0 md:pb-10 ${
+          hideMobileNav
+            ? 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'
+            : 'pb-24'
+        }`}
+      >
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">{children}</div>
       </main>
 
       {/* Mobile Bottom Nav (5 clean slots + More sheet) */}
-      <nav
-        aria-label="Primary mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/95 backdrop-blur border-t border-[var(--border)] grid grid-cols-5"
-      >
-        {NAV_ITEMS.filter((item) => PRIMARY_MOBILE_TABS.has(item.id)).map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setMoreOpen(false);
-                onSelectTab(item.id);
-              }}
-              aria-label={`${item.zh} · ${item.en}`}
-              aria-current={active ? 'page' : undefined}
-              className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
-                active ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
-              }`}
-            >
-              <Icon className="w-4 h-4 mb-0.5" />
-              <span>{item.zh}</span>
-              {item.id === 'review' && dueCount > 0 && (
-                <span className="absolute top-1 right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal)] text-white text-[10px] font-mono">
-                  {dueCount > 99 ? '99+' : dueCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setMoreOpen((v) => !v)}
-          aria-label="More study tools"
-          aria-expanded={moreOpen}
-          className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
-            isSecondaryActive || moreOpen ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
-          }`}
+      {!hideMobileNav && (
+        <nav
+          aria-label="Primary mobile navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/95 backdrop-blur border-t border-[var(--border)] grid grid-cols-5"
         >
-          <MoreHorizontal className="w-4 h-4 mb-0.5" />
-          <span>更多</span>
-        </button>
-      </nav>
+          {NAV_ITEMS.filter((item) => PRIMARY_MOBILE_TABS.has(item.id)).map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <a
+                key={item.id}
+                href={navHref(item.id)}
+                onClick={(e) => {
+                  setMoreOpen(false);
+                  handleNavClick(item.id)(e);
+                }}
+                aria-label={`${item.zh} · ${item.en}`}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
+                  active ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
+                }`}
+              >
+                <Icon className="w-4 h-4 mb-0.5" />
+                <span>{item.zh}</span>
+                {item.id === 'review' && dueCount > 0 && (
+                  <span className="absolute top-1 right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal)] text-white text-[10px] font-mono">
+                    {dueCount > 99 ? '99+' : dueCount}
+                  </span>
+                )}
+              </a>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-label="More study tools"
+            aria-expanded={moreOpen}
+            className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
+              isSecondaryActive || moreOpen ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4 mb-0.5" />
+            <span>更多</span>
+          </button>
+        </nav>
+      )}
 
       {/* Mobile More Destinations Drawer */}
-      {moreOpen && (
-        <div
-          className="md:hidden fixed inset-0 z-40 bg-black/40 flex items-end"
-          onClick={() => setMoreOpen(false)}
-        >
+      {moreOpen && !hideMobileNav && (
+        <div className="md:hidden fixed inset-0 z-40 flex items-end">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Close menu"
+            onClick={() => setMoreOpen(false)}
+            className="absolute inset-0 bg-black/45"
+          />
           <div
-            className="w-full bg-[var(--surface)] border-t border-[var(--border)] rounded-t-2xl p-4 pb-20 space-y-2 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="more-drawer-title"
+            className="relative w-full bg-[var(--surface)] border-t border-[var(--border)] rounded-t-2xl p-4 pb-20 space-y-2 shadow-xl"
           >
             <div className="flex items-center justify-between px-1 pb-2 border-b border-[var(--border)]">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              <h2 id="more-drawer-title" className="text-xs font-semibold text-[var(--ink-muted)]">
                 More Study Studios
-              </span>
+              </h2>
               <button
                 type="button"
                 onClick={() => setMoreOpen(false)}
@@ -392,12 +441,12 @@ export function Layout({
                   const active = activeTab === item.id;
                   const spanFull = arr.length % 2 === 1 && idx === arr.length - 1;
                   return (
-                    <button
+                    <a
                       key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectTab(item.id);
+                      href={navHref(item.id)}
+                      onClick={(e) => {
                         setMoreOpen(false);
+                        handleNavClick(item.id)(e);
                       }}
                       aria-current={active ? 'page' : undefined}
                       className={`flex items-center gap-2.5 px-3.5 py-3 min-h-[48px] rounded-xl border text-left text-xs ${
@@ -413,7 +462,7 @@ export function Layout({
                         <div className="font-semibold">{item.zh}</div>
                         <div className="text-[11px] opacity-80">{item.en}</div>
                       </div>
-                    </button>
+                    </a>
                   );
                 }
               )}
@@ -424,13 +473,30 @@ export function Layout({
 
       {/* Settings & Backup Modal */}
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full sm:max-w-lg bg-[var(--surface)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[90dvh] overflow-y-auto p-5 space-y-5">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Close settings"
+            onClick={() => {
+              setSettingsOpen(false);
+              setBackupMessage(null);
+            }}
+            className="absolute inset-0 bg-black/50"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-title"
+            className="relative w-full sm:max-w-lg bg-[var(--surface)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[90dvh] overflow-y-auto p-5 space-y-5"
+          >
             <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
               <div>
-                <h2 className="text-base font-semibold">Studio Settings &amp; Backup</h2>
+                <h2 id="settings-title" className="text-base font-semibold">
+                  Studio Settings &amp; Backup
+                </h2>
                 <p className="text-xs text-[var(--ink-muted)]">
-                  Local-first IndexedDB storage — tune FSRS limits, audio &amp; optional AI Coach
+                  Local-first IndexedDB storage for FSRS limits, audio, and optional AI Coach
                 </p>
               </div>
               <button
@@ -515,8 +581,9 @@ export function Layout({
                 </div>
                 <button
                   type="button"
+                  aria-pressed={settings.toneColors}
                   onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
                     settings.toneColors
                       ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
                       : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
@@ -535,6 +602,7 @@ export function Layout({
                 </div>
                 <button
                   type="button"
+                  aria-pressed={settings.reviewShowVisuals}
                   onClick={() =>
                     onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
                   }
@@ -577,28 +645,55 @@ export function Layout({
                 <p className="text-xs text-[var(--ink-muted)]">
                   Leave blank to use only the free offline L2 Rule Linter. Stored locally in your browser.
                 </p>
-                <input
-                  type="url"
-                  placeholder="Endpoint (e.g. https://api.openai.com/v1)"
-                  value={settings.aiEndpoint ?? ''}
-                  onChange={(e) => onUpdateSettings({ aiEndpoint: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                />
+                <div className="space-y-1">
+                  <label
+                    htmlFor="settings-ai-endpoint"
+                    className="block text-xs font-medium text-[var(--ink-muted)]"
+                  >
+                    AI Endpoint
+                  </label>
+                  <input
+                    id="settings-ai-endpoint"
+                    type="url"
+                    placeholder="https://api.openai.com/v1"
+                    value={settings.aiEndpoint ?? ''}
+                    onChange={(e) => onUpdateSettings({ aiEndpoint: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="password"
-                    placeholder="API Key"
-                    value={settings.aiApiKey ?? ''}
-                    onChange={(e) => onUpdateSettings({ aiApiKey: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Model (e.g. gpt-4o-mini)"
-                    value={settings.aiModel ?? 'gpt-4o-mini'}
-                    onChange={(e) => onUpdateSettings({ aiModel: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="settings-ai-api-key"
+                      className="block text-xs font-medium text-[var(--ink-muted)]"
+                    >
+                      AI API Key
+                    </label>
+                    <input
+                      id="settings-ai-api-key"
+                      type="password"
+                      placeholder="sk-…"
+                      value={settings.aiApiKey ?? ''}
+                      onChange={(e) => onUpdateSettings({ aiApiKey: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="settings-ai-model"
+                      className="block text-xs font-medium text-[var(--ink-muted)]"
+                    >
+                      AI Model
+                    </label>
+                    <input
+                      id="settings-ai-model"
+                      type="text"
+                      placeholder="gpt-4o-mini"
+                      value={settings.aiModel ?? 'gpt-4o-mini'}
+                      onChange={(e) => onUpdateSettings({ aiModel: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -611,8 +706,9 @@ export function Layout({
                 </div>
                 <button
                   type="button"
+                  aria-pressed={settings.fsrsQuizBridge}
                   onClick={() => onUpdateSettings({ fsrsQuizBridge: !settings.fsrsQuizBridge })}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
                     settings.fsrsQuizBridge
                       ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
                       : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
@@ -631,10 +727,11 @@ export function Layout({
                 </div>
                 <button
                   type="button"
+                  aria-pressed={settings.saveShadowingClips}
                   onClick={() =>
                     onUpdateSettings({ saveShadowingClips: !settings.saveShadowingClips })
                   }
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
                     settings.saveShadowingClips
                       ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
                       : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
@@ -723,10 +820,15 @@ export function Layout({
                       phone and computer (per-record LWW + append-only logs).
                     </p>
                     <form onSubmit={handleMagicLink} className="flex gap-2">
+                      <label htmlFor="settings-magic-link-email" className="sr-only">
+                        Magic Link Email
+                      </label>
                       <input
+                        id="settings-magic-link-email"
                         type="email"
                         required
                         placeholder="you@example.com"
+                        autoComplete="email"
                         value={authEmail}
                         onChange={(e) => setAuthEmail(e.target.value)}
                         className="flex-1 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
@@ -762,13 +864,23 @@ export function Layout({
                   />
                   <span>Encrypt backups with the passphrase below (AES-256-GCM)</span>
                 </label>
-                <input
-                  type="password"
-                  placeholder="Backup passphrase (needed for encrypted export/import)"
-                  value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                />
+                <div className="space-y-1">
+                  <label
+                    htmlFor="settings-backup-passphrase"
+                    className="block text-xs font-medium text-[var(--ink-muted)]"
+                  >
+                    Backup Passphrase
+                  </label>
+                  <input
+                    id="settings-backup-passphrase"
+                    type="password"
+                    placeholder="Needed for encrypted export and import"
+                    autoComplete="new-password"
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                  />
+                </div>
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -816,30 +928,57 @@ export function Layout({
                   excluded from backups, and are not encrypted at rest. Uploads use the encryption
                   settings above; the passphrase is kept only in memory.
                 </p>
-                <input
-                  type="url"
-                  placeholder="https://cloud.example.com/.../zhongwen5-backup.json"
-                  value={settings.syncEndpoint ?? ''}
-                  onChange={(e) => onUpdateSettings({ syncEndpoint: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                />
+                <div className="space-y-1">
+                  <label
+                    htmlFor="settings-webdav-url"
+                    className="block text-xs font-medium text-[var(--ink-muted)]"
+                  >
+                    WebDAV URL
+                  </label>
+                  <input
+                    id="settings-webdav-url"
+                    type="url"
+                    placeholder="https://cloud.example.com/.../zhongwen5-backup.json"
+                    value={settings.syncEndpoint ?? ''}
+                    onChange={(e) => onUpdateSettings({ syncEndpoint: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="WebDAV username"
-                    autoComplete="off"
-                    value={settings.syncUsername ?? ''}
-                    onChange={(e) => onUpdateSettings({ syncUsername: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
-                  <input
-                    type="password"
-                    placeholder="WebDAV password"
-                    autoComplete="off"
-                    value={settings.syncPassword ?? ''}
-                    onChange={(e) => onUpdateSettings({ syncPassword: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="settings-webdav-username"
+                      className="block text-xs font-medium text-[var(--ink-muted)]"
+                    >
+                      WebDAV Username
+                    </label>
+                    <input
+                      id="settings-webdav-username"
+                      type="text"
+                      placeholder="username"
+                      autoComplete="username"
+                      value={settings.syncUsername ?? ''}
+                      onChange={(e) => onUpdateSettings({ syncUsername: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="settings-webdav-password"
+                      className="block text-xs font-medium text-[var(--ink-muted)]"
+                    >
+                      WebDAV Password
+                    </label>
+                    <input
+                      id="settings-webdav-password"
+                      type="password"
+                      placeholder="password"
+                      autoComplete="current-password"
+                      value={settings.syncPassword ?? ''}
+                      onChange={(e) => onUpdateSettings({ syncPassword: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    />
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <button

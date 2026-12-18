@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  BookmarkCheck,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -11,11 +12,13 @@ import {
   Layers,
   Lightbulb,
   ListChecks,
+  Maximize2,
+  Minimize2,
   PenTool,
   RotateCcw,
-  Sparkles,
   Target,
   Timer,
+  TrendingUp,
   Trophy,
   Volume2,
   XCircle,
@@ -70,6 +73,7 @@ interface QuizPageProps {
   onOpenReader?: (lessonId: string) => void;
   onOpenReview?: (reviewId: UnitReviewData['id']) => void;
   onQuizChange?: (quizId?: string) => void;
+  onFocusModeChange?: (focused: boolean) => void;
 }
 
 type QuizFilter = 'all' | 'hsk' | 'lesson' | 'review';
@@ -114,7 +118,7 @@ function formatAttemptDate(iso: string): string {
 
 function scoreTone(pct: number): { color: string; label: string } {
   if (pct >= 85) return { color: 'var(--jade)', label: 'Strong mastery' };
-  if (pct >= 65) return { color: 'var(--amber)', label: 'Solid — review misses' };
+  if (pct >= 65) return { color: 'var(--amber)', label: 'Solid, review misses' };
   return { color: 'var(--seal)', label: 'Needs more practice' };
 }
 
@@ -145,11 +149,11 @@ function answerDisplay(question: QuizQuestion, raw: string | undefined): string 
     const pairs = question.pairs ?? [];
     if (pairs.length > 0) {
       const any = pairs.some((p) => typeof map[p.id] === 'string' && map[p.id].trim() !== '');
-      if (!any) return '— skipped / not answered';
-      return pairs.map((p) => `${p.left} → ${map[p.id] ?? '—'}`).join(' · ');
+      if (!any) return 'Skipped / not answered';
+      return pairs.map((p) => `${p.left} → ${map[p.id] ?? '-'}`).join(' · ');
     }
   }
-  if (raw === undefined || raw.trim() === '') return '— skipped / not answered';
+  if (raw === undefined || raw.trim() === '') return 'Skipped / not answered';
   if (question.kind === 'true-false') return raw === 'true' ? 'True 正确' : 'False 错误';
   if (question.kind === 'stroke' && raw === '__stroke_failed__') {
     return 'Stroke attempt exceeded the mistake budget';
@@ -177,11 +181,11 @@ function correctAnswerDisplay(question: QuizQuestion): string {
 
 function strokeSummaryLabel(sum: StrokeQuizSummary): string {
   if (sum.totalMistakes === 0 && sum.hintsUsed === 0) {
-    return 'Clean recall — no mistakes or hints.';
+    return 'Clean recall: no mistakes or hints.';
   }
   const parts = [`${sum.totalMistakes} stroke mistake${sum.totalMistakes === 1 ? '' : 's'}`];
   if (sum.hintsUsed > 0) parts.push(`${sum.hintsUsed} hint${sum.hintsUsed === 1 ? '' : 's'}`);
-  return `Strokes completed (${parts.join(', ')}) — ${
+  return `Strokes completed (${parts.join(', ')}): ${
     sum.clean ? 'within the mistake budget.' : 'over the mistake budget.'
   }`;
 }
@@ -212,6 +216,7 @@ export function QuizPage({
   onOpenReader,
   onOpenReview,
   onQuizChange,
+  onFocusModeChange,
 }: QuizPageProps) {
   const initialValidQuizId =
     initialQuizId && QUIZ_BY_ID.has(initialQuizId) ? initialQuizId : null;
@@ -221,6 +226,7 @@ export function QuizPage({
   const [activeQuizId, setActiveQuizId] = useState<string | null>(initialValidQuizId);
   const [activeVariant, setActiveVariant] = useState(0);
   const [sessionMode, setSessionMode] = useState<SessionMode>('study');
+  const [manualFocus, setManualFocus] = useState(false);
   const [filter, setFilter] = useState<QuizFilter>('all');
   const [attempts, setAttempts] = useState<QuizAttemptRecord[]>([]);
   const [flags, setFlags] = useState<ItemFlagRecord[]>([]);
@@ -298,6 +304,7 @@ export function QuizPage({
     setAudioPlays({});
     setTimeLeftSec(null);
     setSessionMode('study');
+    setManualFocus(false);
     setSpeaking(false);
     setResult(null);
     setResultMeta(null);
@@ -361,6 +368,12 @@ export function QuizPage({
   const currentAnswer = question ? answers[question.id] ?? '' : '';
   const picks = question ? scramblePicks[question.id] ?? [] : [];
   const isLastQuestion = totalQuestions > 0 && questionIndex >= totalQuestions - 1;
+  const focusedStudy = screen === 'quiz' && Boolean(question) && (examMode || manualFocus);
+
+  useEffect(() => {
+    onFocusModeChange?.(focusedStudy);
+    return () => onFocusModeChange?.(false);
+  }, [focusedStudy, onFocusModeChange]);
 
   // Exam mode countdown timer (stops on results/list screens).
   const timerActive = screen === 'quiz' && examMode && timeLeftSec !== null;
@@ -717,7 +730,7 @@ export function QuizPage({
       quizId: activeQuiz.id,
       questionId: q.id,
       quizTitle: activeQuiz.title,
-      prompt: q.promptZh ? `${q.promptZh} — ${q.prompt}` : q.prompt,
+      prompt: q.promptZh ? `${q.promptZh}: ${q.prompt}` : q.prompt,
       createdAt: new Date().toISOString(),
     });
     setFlags(await listItemFlags());
@@ -966,7 +979,7 @@ export function QuizPage({
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--seal)]">
+            <div className="text-xs font-semibold text-[var(--seal)]">
               Quiz Studio · 测验中心
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mt-0.5">
@@ -984,7 +997,7 @@ export function QuizPage({
         {/* Stats strip */}
         <div className="grid grid-cols-3 gap-3">
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wide">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
               <Target className="w-3.5 h-3.5 text-[var(--seal)]" />
               Practiced
             </div>
@@ -997,19 +1010,19 @@ export function QuizPage({
             </div>
           </div>
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wide">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
               <ListChecks className="w-3.5 h-3.5 text-[var(--jade)]" />
               Attempts
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold">{stats.totalAttempts}</div>
           </div>
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wide">
-              <Sparkles className="w-3.5 h-3.5 text-[var(--amber)]" />
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
+              <TrendingUp className="w-3.5 h-3.5 text-[var(--amber)]" />
               Avg Score
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold">
-              {stats.totalAttempts > 0 ? `${stats.avg}%` : '—'}
+              {stats.totalAttempts > 0 ? `${stats.avg}%` : '-'}
             </div>
           </div>
         </div>
@@ -1041,7 +1054,7 @@ export function QuizPage({
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
                 Four 24-question unit exams (8 listening + 8 reading + 8 writing, 25 min) and a
                 36-question Book 5 capstone (12 + 12 + 12, 45 min). Each exam is scored on the HSK
-                300-point scale — Listening /100, Reading /100, Writing /100, pass ≥180 — with
+                300-point scale (Listening /100, Reading /100, Writing /100, pass ≥180) with
                 twice-only audio replays and no instant feedback in Exam Mode.
               </p>
             </div>
@@ -1072,7 +1085,7 @@ export function QuizPage({
                     <h3 className="text-sm font-semibold">
                       <span className="text-[var(--seal)]">{unit.titleZh}</span>
                       <span className="text-[var(--ink-muted)] font-normal ml-2">
-                        {unit.title} — {unit.subtitle}
+                        {unit.title}: {unit.subtitle}
                       </span>
                     </h3>
                   </div>
@@ -1091,7 +1104,7 @@ export function QuizPage({
             <div>
               <h2 className="text-base font-semibold">Unit &amp; Final Review Quizzes · 综合练习测验</h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                Scored quiz versions of 综合练习（一–四） and 总练习 — strict Pinyin dictation,
+                Scored quiz versions of 综合练习（一–四） and 总练习: strict Pinyin dictation,
                 polyphone pronunciation, radical drills &amp; pairing, collocation matching, cloze,
                 word order, sentence scrambles, True/False comprehension, stroke writing, and 造句.
               </p>
@@ -1137,7 +1150,7 @@ export function QuizPage({
                       <div className="flex items-center gap-3 font-mono text-[11px]">
                         <span>p={s.pValue.toFixed(2)}</span>
                         <span>
-                          r={s.discrimination === null ? '—' : s.discrimination.toFixed(2)}
+                          r={s.discrimination === null ? '-' : s.discrimination.toFixed(2)}
                         </span>
                       </div>
                     </li>
@@ -1160,7 +1173,7 @@ export function QuizPage({
           </div>
           {recentAttempts.length === 0 ? (
             <p className="text-sm text-[var(--ink-muted)]">
-              No attempts yet. Pick an HSK mock exam, lesson quiz, or review quiz above — results
+              No attempts yet. Pick an HSK mock exam, lesson quiz, or review quiz above; results
               are stored in your browser&apos;s IndexedDB and included in JSON backups.
             </p>
           ) : (
@@ -1391,7 +1404,7 @@ export function QuizPage({
               )
             ) : (
               <span>
-                FSRS bridge is off in Settings — quiz outcomes do not change card scheduling.
+                FSRS bridge is off in Settings. Quiz outcomes do not change card scheduling.
               </span>
             )}
           </div>
@@ -1439,9 +1452,9 @@ export function QuizPage({
                     </div>
                     <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
                       <div
-                        className="h-full rounded-full transition-[width]"
+                        className="h-full w-full rounded-full origin-left transition-transform duration-300"
                         style={{
-                          width: `${sec.scaled100}%`,
+                          transform: `scaleX(${Math.max(0, Math.min(1, sec.scaled100 / 100))})`,
                           backgroundColor: sec.scaled100 >= 60 ? 'var(--jade)' : 'var(--seal)',
                         }}
                       />
@@ -1452,7 +1465,7 @@ export function QuizPage({
             </div>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] px-4 py-3">
               <div>
-                <div className="text-[11px] uppercase tracking-wide text-[var(--ink-muted)]">
+                <div className="text-[11px] font-medium text-[var(--ink-muted)]">
                   Total · 总分
                 </div>
                 <div
@@ -1466,9 +1479,9 @@ export function QuizPage({
               <div className="text-xs text-[var(--ink-muted)] sm:text-right sm:max-w-md">
                 {hskBreakdown.passed
                   ? 'At or above the 180/300 HSK pass threshold. '
-                  : 'Below the 180/300 HSK pass threshold — review the missed items below. '}
-                Formative practice estimate tied to this app&apos;s Book 5 content — not an
-                official CTI/HSK exam score.
+                  : 'Below the 180/300 HSK pass threshold: review the missed items below. '}
+                Formative practice estimate tied to this app&apos;s Book 5 content, not an official
+                CTI/HSK exam score.
               </div>
             </div>
           </section>
@@ -1492,8 +1505,11 @@ export function QuizPage({
                   </div>
                   <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
                     <div
-                      className="h-full rounded-full transition-[width]"
-                      style={{ width: `${pct}%`, backgroundColor: color }}
+                      className="h-full w-full rounded-full origin-left transition-transform duration-300"
+                      style={{
+                        transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})`,
+                        backgroundColor: color,
+                      }}
                     />
                   </div>
                 </div>
@@ -1541,7 +1557,7 @@ export function QuizPage({
             <div className="rounded-2xl border border-[var(--jade)] bg-[var(--jade-soft)] p-5 flex items-center gap-3">
               <CheckCircle2 className="w-6 h-6 text-[var(--jade)] shrink-0" />
               <div>
-                <div className="font-semibold text-sm">Perfect score — 全部答对！</div>
+                <div className="font-semibold text-sm">Perfect score: 全部答对！</div>
                 <p className="text-xs text-[var(--ink-muted)] mt-0.5">
                   Every answer was correct. Switch to All questions to review each item, or retake
                   the quiz later to confirm retention.
@@ -1635,7 +1651,7 @@ export function QuizPage({
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                       <div className="rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] px-3 py-2">
-                        <div className="text-[10px] uppercase tracking-wide text-[var(--ink-muted)]">
+                        <div className="text-[11px] font-medium text-[var(--ink-muted)]">
                           Your answer
                         </div>
                         <div
@@ -1649,7 +1665,7 @@ export function QuizPage({
                         </div>
                       </div>
                       <div className="rounded-xl border border-[var(--jade)] bg-[var(--jade-soft)] px-3 py-2">
-                        <div className="text-[10px] uppercase tracking-wide text-[var(--ink-muted)]">
+                        <div className="text-[11px] font-medium text-[var(--ink-muted)]">
                           Correct answer
                         </div>
                         <div
@@ -1763,6 +1779,29 @@ export function QuizPage({
               {(activeQuiz.variant ?? 0) + 1}/{QUIZ_VARIANT_COUNT}
             </div>
           </div>
+          {!examMode ? (
+            <button
+              type="button"
+              onClick={() => setManualFocus((v) => !v)}
+              aria-pressed={manualFocus}
+              className={`md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-xl border text-xs font-semibold transition-colors ${
+                manualFocus
+                  ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--bg)]'
+                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              {manualFocus ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+              <span>Focus</span>
+            </button>
+          ) : (
+            <span className="md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[11px] font-medium text-[var(--ink-muted)]">
+              Focus active
+            </span>
+          )}
           {activeQuiz.kind === 'hsk-mock' &&
             (examMode ? (
               <span
@@ -1792,8 +1831,8 @@ export function QuizPage({
       <div>
         <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
           <div
-            className="h-full rounded-full bg-[var(--seal)] transition-[width] duration-300"
-            style={{ width: `${progressPct}%` }}
+            className="h-full w-full rounded-full bg-[var(--seal)] origin-left transition-transform duration-300"
+            style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
             role="progressbar"
             aria-label="Quiz progress"
             aria-valuemin={0}
@@ -1803,94 +1842,94 @@ export function QuizPage({
         </div>
       </div>
 
-      {/* Exam Mode question navigator pills */}
-      {examMode && (
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label="Exam question navigator"
-        >
-          {activeQuiz.questions.map((q, idx) => {
-            const answered = (answers[q.id] ?? '').trim().length > 0;
-            const current = idx === questionIndex;
-            return (
-              <button
-                key={q.id}
-                type="button"
-                onClick={() => goToQuestion(idx)}
-                data-quiz-nav={idx}
-                data-quiz-answered={answered ? 'true' : 'false'}
-                aria-label={`Question ${idx + 1} — ${answered ? 'answered' : 'unanswered'}${
-                  current ? ' (current)' : ''
-                }`}
-                aria-current={current ? 'step' : undefined}
-                className={`min-w-11 min-h-11 px-2 rounded-xl border text-xs font-mono font-semibold transition-colors ${
-                  current
-                    ? 'border-[var(--seal)] ring-2 ring-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
-                    : answered
-                      ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
-                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--seal)]'
-                }`}
-              >
-                {idx + 1}
-              </button>
-            );
-          })}
-        </div>
-      )}
+          {/* Exam Mode question navigator pills */}
+          {examMode && (
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="Exam question navigator"
+            >
+              {activeQuiz.questions.map((q, idx) => {
+                const answered = (answers[q.id] ?? '').trim().length > 0;
+                const current = idx === questionIndex;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => goToQuestion(idx)}
+                    data-quiz-nav={idx}
+                    data-quiz-answered={answered ? 'true' : 'false'}
+                    aria-label={`Question ${idx + 1}: ${answered ? 'answered' : 'unanswered'}${
+                      current ? ' (current)' : ''
+                    }`}
+                    aria-current={current ? 'step' : undefined}
+                    className={`min-w-11 min-h-11 px-2 rounded-xl border text-xs font-mono font-semibold transition-colors ${
+                      current
+                        ? 'border-[var(--seal)] ring-2 ring-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
+                        : answered
+                          ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
+                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--seal)]'
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-      <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-5">
-        {/* HSK section banner + part badge */}
-        {(sectionMeta || question.hskPart) && (
-          <div className="flex flex-wrap items-center gap-2">
-            {sectionMeta && (
-              <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold uppercase tracking-wide ${sectionMeta.badgeClass}`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                {sectionMeta.label} · {sectionMeta.zh}
-              </span>
+          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-5">
+            {/* HSK section banner + part badge */}
+            {(sectionMeta || question.hskPart) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {sectionMeta && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold ${sectionMeta.badgeClass}`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    {sectionMeta.label} · {sectionMeta.zh}
+                  </span>
+                )}
+                {question.hskPart && (
+                  <span className="px-2.5 py-1 rounded-lg bg-[var(--surface-muted)] text-[11px] font-semibold text-[var(--ink-muted)]">
+                    {question.hskPart}
+                  </span>
+                )}
+              </div>
             )}
-            {question.hskPart && (
-              <span className="px-2.5 py-1 rounded-lg bg-[var(--surface-muted)] text-[11px] font-semibold text-[var(--ink-muted)]">
-                {question.hskPart}
-              </span>
-            )}
-          </div>
-        )}
 
-        {/* Question header */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[11px] font-semibold text-[var(--ink-muted)]">
-              {question.skill}
-            </span>
-            <h1 className="text-lg sm:text-xl font-bold mt-2.5 leading-snug">{question.prompt}</h1>
-          </div>
-          {question.audioText && (
-            <div className="shrink-0 flex flex-col items-end gap-1">
-              <button
-                type="button"
-                onClick={() => void handlePlayAudio()}
-                disabled={audioExhausted}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                  speaking
-                    ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
-                    : 'border-[var(--border)] hover:bg-[var(--surface-muted)]'
-                }`}
-                aria-label={
-                  audioExhausted
-                    ? 'No audio plays left'
-                    : speaking
-                      ? 'Audio playing — replay'
-                      : 'Play audio'
-                }
-              >
-                <Volume2 className={`w-4 h-4 ${speaking ? 'animate-pulse' : ''}`} />
-                <span className="hidden sm:inline">
-                  {speaking ? 'Playing…' : audioExhausted ? 'No plays left' : 'Listen'}
+            {/* Question header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[11px] font-semibold text-[var(--ink-muted)]">
+                  {question.skill}
                 </span>
-              </button>
+                <h1 className="text-lg sm:text-xl font-bold mt-2.5 leading-snug">{question.prompt}</h1>
+              </div>
+              {question.audioText && (
+                <div className="shrink-0 flex flex-col items-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handlePlayAudio()}
+                    disabled={audioExhausted}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                      speaking
+                        ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
+                        : 'border-[var(--border)] hover:bg-[var(--surface-muted)]'
+                    }`}
+                    aria-label={
+                      audioExhausted
+                        ? 'No audio plays left'
+                        : speaking
+                          ? 'Audio playing, replay'
+                          : 'Play audio'
+                    }
+                  >
+                    <Volume2 className="w-4 h-4" />
+                    <span className="hidden sm:inline">
+                      {speaking ? 'Playing…' : audioExhausted ? 'No plays left' : 'Listen'}
+                    </span>
+                  </button>
               {audioLimit !== undefined && (
                 <span
                   className={`text-[11px] font-mono ${
@@ -2353,7 +2392,7 @@ export function QuizPage({
                 {LATIN_RE.test(currentAnswer) && (
                   <p role="alert" className="flex items-start gap-1.5 text-xs font-semibold text-[var(--seal)]">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    Hanzi characters required — Pinyin is not accepted here.
+                    Hanzi characters required: Pinyin is not accepted here.
                   </p>
                 )}
                 <p className="text-[11px] text-[var(--ink-muted)]">
@@ -2460,7 +2499,7 @@ export function QuizPage({
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--amber)] bg-[var(--amber-soft)] text-xs font-semibold text-[var(--amber)]">
-                <Sparkles className="w-3.5 h-3.5" />
+                <BookmarkCheck className="w-3.5 h-3.5" />
                 Must include:{' '}
                 <span className="font-kaiti text-base">{question.zaojuTargetWord}</span>
               </span>
@@ -2558,7 +2597,7 @@ export function QuizPage({
               )}
               {isCorrect
                 ? 'Correct! 答对了'
-                : 'Not quite — review the answer below. 再想想'}
+                : 'Not quite: review the answer below. 再想想'}
             </div>
             {!isCorrect && (
               <div className="text-xs">
@@ -2588,7 +2627,13 @@ export function QuizPage({
 
       {/* Bottom action bar */}
       {examMode ? (
-        <div className="sticky bottom-3 z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-lg">
+        <div
+          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-lg md:bottom-3 ${
+            focusedStudy
+              ? 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
+              : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
           <button
             type="button"
             onClick={() => goToQuestion(questionIndex - 1)}
@@ -2624,7 +2669,13 @@ export function QuizPage({
           </div>
         </div>
       ) : (
-        <div className="sticky bottom-3 z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-lg">
+        <div
+          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-lg md:bottom-3 ${
+            focusedStudy
+              ? 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
+              : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
           <div className="text-[11px] text-[var(--ink-muted)] font-mono">
             {isLastQuestion
               ? 'Last question · checking shows explanations'

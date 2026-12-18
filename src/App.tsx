@@ -73,6 +73,7 @@ export function App() {
   const [reviewId, setReviewId] = useState<UnitReviewData['id']>(
     initialRoute.reviewId ?? 'review-1'
   );
+  const [studyFocusMode, setStudyFocusMode] = useState(false);
 
   const [records, setRecords] = useState<StudyRecord[]>([]);
   const [prereqs, setPrereqs] = useState<PrereqStatusRecord[]>([]);
@@ -199,6 +200,7 @@ export function App() {
       if (parsed.hanziContrastSubTab) setHanziContrastSubTab(parsed.hanziContrastSubTab);
       if (parsed.workshopTab) setWorkshopTab(parsed.workshopTab);
       if (parsed.reviewId) setReviewId(parsed.reviewId);
+      setStudyFocusMode(false);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -218,15 +220,26 @@ export function App() {
     }
   }, [initialRoute]);
 
-  // Apply light/dark theme class to <html>
+  // Apply light/dark theme class to <html> and sync browser theme-color meta
   useEffect(() => {
     const root = document.documentElement;
-    const prefersDark =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    const isDark =
-      settings.theme === 'dark' || (settings.theme === 'system' && prefersDark);
-    root.classList.toggle('dark', isDark);
+    const mql =
+      typeof window !== 'undefined'
+        ? window.matchMedia?.('(prefers-color-scheme: dark)')
+        : undefined;
+    const apply = () => {
+      const isDark =
+        settings.theme === 'dark' || (settings.theme === 'system' && Boolean(mql?.matches));
+      root.classList.toggle('dark', isDark);
+      const themeMeta = document.getElementById('app-theme-color');
+      if (themeMeta) {
+        themeMeta.setAttribute('content', isDark ? '#121110' : '#FAF8F4');
+      }
+    };
+    apply();
+    if (settings.theme !== 'system' || !mql) return;
+    mql.addEventListener('change', apply);
+    return () => mql.removeEventListener('change', apply);
   }, [settings.theme]);
 
   const queueInfo = useMemo(
@@ -284,6 +297,7 @@ export function App() {
     setReviewId(nextReviewId);
     setQuizId(tab === 'quiz' ? nextQuizId : undefined);
     setActiveTab(tab);
+    setStudyFocusMode(false);
 
     pushRouteUrl({
       tab,
@@ -331,6 +345,7 @@ export function App() {
       onCloudSignOut={() => {
         void signOutSupabase();
       }}
+      hideMobileNav={studyFocusMode}
     >
       <Suspense fallback={<PageLoadingFallback />}>
         {activeTab === 'dashboard' && (
@@ -408,6 +423,7 @@ export function App() {
             onOpenReview={(revId) =>
               handleNavigate('workshop', { workshopTab: 'reviews', reviewId: revId })
             }
+            onFocusModeChange={setStudyFocusMode}
           />
         )}
 
@@ -420,6 +436,7 @@ export function App() {
             onEnrollLesson={handleEnrollLesson}
             onEnrollUnit={handleEnrollUnit}
             onUpdateSettings={handleUpdateSettings}
+            onFocusModeChange={setStudyFocusMode}
           />
         )}
 

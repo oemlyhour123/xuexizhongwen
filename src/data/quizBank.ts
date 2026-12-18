@@ -2142,7 +2142,7 @@ const HSK_MOCK_SPECS: HskMockSpec[] = [
     lessons: ALL_LESSONS,
     full: true,
     title: 'HSK Mock Exam · Book 5 Capstone (Lessons 1–12)',
-    subtitle: '第五册综合模拟考试 · 36 questions · 45 min',
+    subtitle: '第五册综合模拟考试 (36 questions, 45 min)',
   },
 ];
 

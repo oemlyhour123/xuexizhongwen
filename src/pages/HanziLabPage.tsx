@@ -2,6 +2,7 @@ import HanziWriter from 'hanzi-writer';
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Eye,
   GitCompare,
@@ -340,7 +341,7 @@ export function HanziLabPage({
                   setContrastSubTab('lookalikes');
                   onStateChange?.({ mode: 'contrast', contrastSubTab: 'lookalikes' });
                 }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`px-3.5 py-1.5 min-h-11 rounded-lg text-xs font-semibold transition-colors ${
                   contrastSubTab === 'lookalikes'
                     ? 'bg-[var(--amber)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -354,7 +355,7 @@ export function HanziLabPage({
                   setContrastSubTab('polyphones');
                   onStateChange?.({ mode: 'contrast', contrastSubTab: 'polyphones' });
                 }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`px-3.5 py-1.5 min-h-11 rounded-lg text-xs font-semibold transition-colors ${
                   contrastSubTab === 'polyphones'
                     ? 'bg-[var(--seal)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -427,7 +428,7 @@ export function HanziLabPage({
 
                   <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
-                      <div className="text-xs text-[var(--ink-muted)] uppercase tracking-wider">
+                      <div className="text-xs text-[var(--ink-muted)]">
                         Target Word / Meaning ({currentContrastQ.pair.unitId})
                       </div>
                       <div className="text-lg font-bold mt-1">
@@ -457,7 +458,7 @@ export function HanziLabPage({
                                 voice: settings.voiceGender,
                               });
                             }}
-                            className={`w-16 h-16 rounded-2xl border font-kaiti text-3xl font-bold flex items-center justify-center transition-colors ${
+                            className={`w-16 h-16 min-h-11 rounded-2xl border font-kaiti text-3xl font-bold flex items-center justify-center transition-colors ${
                               contrastChoice
                                 ? isCorrect
                                   ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
@@ -483,9 +484,9 @@ export function HanziLabPage({
                           setContrastChoice(null);
                           setContrastQuizIdx((i) => i + 1);
                         }}
-                        className="shrink-0 px-3 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold"
+                        className="shrink-0 inline-flex items-center min-h-11 px-3.5 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold"
                       >
-                        Next Pair →
+                        Next Pair
                       </button>
                     </div>
                   )}
@@ -669,9 +670,9 @@ export function HanziLabPage({
                           setPolyChoicePinyin(null);
                           setPolyQuizIdx((i) => i + 1);
                         }}
-                        className="shrink-0 px-3 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold self-start sm:self-center"
+                        className="shrink-0 inline-flex items-center min-h-11 px-3.5 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold self-start sm:self-center"
                       >
-                        Next Sentence →
+                        Next Sentence
                       </button>
                     </div>
                   )}
@@ -810,7 +811,10 @@ export function HanziLabPage({
                       {h.pinyin}
                     </div>
                     {mastered && (
-                      <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--jade)]" />
+                      <Check
+                        className="absolute top-1 right-1 w-2.5 h-2.5 text-[var(--jade)]"
+                        aria-label="Mastered"
+                      />
                     )}
                   </button>
                 );
@@ -890,7 +894,7 @@ export function HanziLabPage({
                 <button
                   type="button"
                   onClick={handleAnimate}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
                 >
                   <Play className="w-3.5 h-3.5" />
                   Animate
@@ -898,7 +902,7 @@ export function HanziLabPage({
                 <button
                   type="button"
                   onClick={handleStartQuiz}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold ${
+                  className={`inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl text-xs font-semibold ${
                     quizActive
                       ? 'bg-[var(--seal)] text-white'
                       : 'bg-[var(--jade)] text-white'
@@ -910,7 +914,7 @@ export function HanziLabPage({
                 <button
                   type="button"
                   onClick={() => setShowOutline((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium"
+                  className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium"
                 >
                   {showOutline ? <Eye className="w-3.5 h-3.5" /> : <RotateCcw className="w-3.5 h-3.5" />}
                   {showOutline ? 'Outline On' : 'No Outline'}
@@ -968,7 +972,7 @@ export function HanziLabPage({
 
                 {/* Functional Component Breakdown */}
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  <div className="text-xs font-semibold text-[var(--ink-muted)]">
                     Functional Components
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1004,13 +1008,16 @@ export function HanziLabPage({
                   className="pt-3 border-t border-[var(--border)] space-y-2"
                 >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold">Tone-Number Pinyin Check</span>
+                    <label htmlFor="hanzi-pinyin-input" className="font-semibold">
+                      Tone-Number Pinyin Check
+                    </label>
                     <span className="text-[var(--ink-muted)] font-mono">
                       Live: {numberedToMarkedPinyin(pinyinInput) || 'e.g. chao1'}
                     </span>
                   </div>
                   <div className="flex gap-2">
                     <input
+                      id="hanzi-pinyin-input"
                       type="text"
                       value={pinyinInput}
                       onChange={(e) => {

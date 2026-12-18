@@ -32,7 +32,7 @@ export function LessonPicker({
                     onSelectLesson(unit.lessons[0].id);
                   }
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                className={`min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
                   active
                     ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
                     : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
@@ -48,7 +48,7 @@ export function LessonPicker({
 
       {showUnitSubtitle && (
         <div className="text-xs text-[var(--ink-muted)]">
-          {activeUnit.title} — {activeUnit.subtitle}
+          {activeUnit.title}: {activeUnit.subtitle}
         </div>
       )}
 
@@ -61,7 +61,7 @@ export function LessonPicker({
               key={l.id}
               type="button"
               onClick={() => onSelectLesson(l.id)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+              className={`min-h-[44px] inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
                 active
                   ? 'bg-[var(--seal)] text-white border-[var(--seal)]'
                   : 'bg-[var(--surface)] text-[var(--ink)] border-[var(--border)] hover:bg-[var(--surface-muted)]'

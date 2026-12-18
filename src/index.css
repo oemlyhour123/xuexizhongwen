@@ -15,6 +15,10 @@
   --amber: #B45309;
   --amber-soft: rgba(180, 83, 9, 0.12);
 
+  /* Motion & easing tokens */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
   /* Mandarin Tone 1–5 semantic palette (WCAG legible on rice paper) */
   --tone-1: #C83E2B;
   --tone-2: #B45309;
@@ -47,9 +51,13 @@
 
 html {
   -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   overscroll-behavior: none;
   background-color: var(--bg);
   color: var(--ink);
+  caret-color: var(--seal);
+  accent-color: var(--seal);
 }
 
 body {
@@ -59,6 +67,23 @@ body {
   color: var(--ink);
   font-family: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background-color: var(--seal-soft);
+  color: var(--ink);
+}
+
+/* Typography polish */
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+.tabular-nums,
+.font-mono {
+  font-variant-numeric: tabular-nums;
 }
 
 .app-shell {
@@ -81,22 +106,49 @@ select {
   font-size: 16px;
 }
 
-/* Mobile-native interactive touch ergonomics */
+/* Touch ergonomics: remove 300ms delay / double-tap zoom on interactive controls */
+a,
 button,
-[role="button"] {
+input,
+select,
+textarea {
   touch-action: manipulation;
-  user-select: none;
 }
 
-button:active:not(:disabled),
-[role="button"]:active:not(:disabled) {
-  transform: scale(0.98);
+/* Mobile-native press feedback (layered so Tailwind utilities can still win) */
+@layer base {
+  button,
+  [role="button"] {
+    -webkit-user-select: none;
+    user-select: none;
+    transition: transform 120ms var(--ease-out);
+  }
+
+  button:active:not(:disabled),
+  [role="button"]:active:not(:disabled) {
+    transform: scale(0.97);
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
   .hover-lift:hover {
     border-color: var(--seal);
   }
+}
+
+/*
+ * Restrained seigaiha (青海波) wave lattice.
+ * Strokes sit at ~5% opacity in light mode (~3.5% in dark) so body copy
+ * stays crisp even when the pattern is painted behind text.
+ */
+.seigaiha-subtle {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24' viewBox='0 0 48 24'%3E%3Cg fill='none' stroke='%231C1917' stroke-opacity='0.05' stroke-width='1'%3E%3Ccircle cx='0' cy='24' r='24'/%3E%3Ccircle cx='0' cy='24' r='18'/%3E%3Ccircle cx='0' cy='24' r='12'/%3E%3Ccircle cx='0' cy='24' r='6'/%3E%3Ccircle cx='24' cy='24' r='24'/%3E%3Ccircle cx='24' cy='24' r='18'/%3E%3Ccircle cx='24' cy='24' r='12'/%3E%3Ccircle cx='24' cy='24' r='6'/%3E%3Ccircle cx='48' cy='24' r='24'/%3E%3Ccircle cx='48' cy='24' r='18'/%3E%3Ccircle cx='48' cy='24' r='12'/%3E%3Ccircle cx='48' cy='24' r='6'/%3E%3Ccircle cx='12' cy='12' r='24'/%3E%3Ccircle cx='12' cy='12' r='18'/%3E%3Ccircle cx='12' cy='12' r='12'/%3E%3Ccircle cx='12' cy='12' r='6'/%3E%3Ccircle cx='36' cy='12' r='24'/%3E%3Ccircle cx='36' cy='12' r='18'/%3E%3Ccircle cx='36' cy='12' r='12'/%3E%3Ccircle cx='36' cy='12' r='6'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 48px 24px;
+  background-repeat: repeat;
+}
+
+.dark .seigaiha-subtle {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='24' viewBox='0 0 48 24'%3E%3Cg fill='none' stroke='%23F2EFE9' stroke-opacity='0.035' stroke-width='1'%3E%3Ccircle cx='0' cy='24' r='24'/%3E%3Ccircle cx='0' cy='24' r='18'/%3E%3Ccircle cx='0' cy='24' r='12'/%3E%3Ccircle cx='0' cy='24' r='6'/%3E%3Ccircle cx='24' cy='24' r='24'/%3E%3Ccircle cx='24' cy='24' r='18'/%3E%3Ccircle cx='24' cy='24' r='12'/%3E%3Ccircle cx='24' cy='24' r='6'/%3E%3Ccircle cx='48' cy='24' r='24'/%3E%3Ccircle cx='48' cy='24' r='18'/%3E%3Ccircle cx='48' cy='24' r='12'/%3E%3Ccircle cx='48' cy='24' r='6'/%3E%3Ccircle cx='12' cy='12' r='24'/%3E%3Ccircle cx='12' cy='12' r='18'/%3E%3Ccircle cx='12' cy='12' r='12'/%3E%3Ccircle cx='12' cy='12' r='6'/%3E%3Ccircle cx='36' cy='12' r='24'/%3E%3Ccircle cx='36' cy='12' r='18'/%3E%3Ccircle cx='36' cy='12' r='12'/%3E%3Ccircle cx='36' cy='12' r='6'/%3E%3C/g%3E%3C/svg%3E");
 }
 
 /* Hanzi writing canvas: stop scroll hijacking and text selection while drawing */
@@ -146,33 +198,34 @@ button:active:not(:disabled),
   will-change: transform, width, height;
 }
 
+/* Simple entrance for quiz feedback panels */
+@keyframes quiz-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.quiz-fade-in {
+  animation: quiz-fade-in 180ms var(--ease-out) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .reader-running-box {
+    transition: none;
+  }
+  button,
+  [role="button"] {
     transition: none;
   }
   button:active:not(:disabled),
   [role="button"]:active:not(:disabled) {
     transform: none;
   }
-}
-
-/* Simple entrance for quiz feedback panels */
-@keyframes quiz-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.quiz-fade-in {
-  animation: quiz-fade-in 180ms ease-out both;
-}
-
-@media (prefers-reduced-motion: reduce) {
   .quiz-fade-in {
     animation: none;
   }

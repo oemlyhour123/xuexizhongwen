@@ -2,11 +2,13 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   ListChecks,
+  MessageSquare,
   RotateCcw,
   Send,
-  Sparkles,
   Volume2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -24,9 +26,10 @@ import {
   type ZaojuEntry,
 } from '../lib/db.ts';
 import { createInitialRecord } from '../lib/fsrs.ts';
+import { alignExampleRuby, buildPatternRuby } from '../lib/grammarHighlight.ts';
 import { isAnswerCorrect, responseSimilarity } from '../lib/quizEngine.ts';
 import { lintZaojuSentence, type LintIssue } from '../lib/zaojuLinter.ts';
-import type { UnitReviewData } from '../types/curriculum.ts';
+import type { GrammarPoint, UnitReviewData } from '../types/curriculum.ts';
 
 export type WorkshopTab = 'grammar' | 'zaoju' | 'reviews';
 
@@ -65,7 +68,10 @@ export function WorkshopPage({
   const [lessonId, setLessonId] = useState(initialLessonId);
   const [activeReviewId, setActiveReviewId] = useState<UnitReviewData['id']>(initialReviewId);
 
-  // Grammar snowball & substitution states
+  // Grammar view, focus step, Pinyin toggle, snowball & substitution states
+  const [grammarView, setGrammarView] = useState<'focus' | 'all'>('focus');
+  const [grammarIndex, setGrammarIndex] = useState(0);
+  const [showGrammarPinyin, setShowGrammarPinyin] = useState(true);
   const [snowballStep, setSnowballStep] = useState<Record<string, number>>({});
   const [subSelections, setSubSelections] = useState<Record<string, number[]>>({});
 
@@ -106,6 +112,7 @@ export function WorkshopPage({
   useEffect(() => {
     setLessonId(initialLessonId);
     setSelectedPromptIdx(0);
+    setGrammarIndex(0);
   }, [initialLessonId]);
 
   useEffect(() => {
@@ -191,6 +198,223 @@ export function WorkshopPage({
     onStateChange?.({ lessonId: targetLesson.id, subTab: 'zaoju' });
   };
 
+  const safeGrammarIndex =
+    lesson.grammar.length > 0 ? Math.min(grammarIndex, lesson.grammar.length - 1) : 0;
+  const activeGrammar = lesson.grammar[safeGrammarIndex];
+
+  const renderGrammarCard = (g: GrammarPoint) => {
+    const step = snowballStep[g.id] ?? 1;
+    const slotIdx =
+      subSelections[g.id] ?? (g.substitution ? g.substitution.slots.map(() => 0) : []);
+    const builtSentence = g.substitution
+      ? g.substitution.template.replace(
+          /\{(\d+)\}/g,
+          (_m, i) => g.substitution!.slots[Number(i)]?.[slotIdx[Number(i)] ?? 0] ?? ''
+        )
+      : '';
+    const patternParts = buildPatternRuby(g.pattern, g.id);
+
+    return (
+      <section key={g.id} className="space-y-4">
+        {/* Pattern Card (warm-amber border + ruby formula + concise explanation) */}
+        <div className="rounded-2xl border-2 border-[var(--amber)]/55 bg-[var(--surface)] p-5 sm:p-6 space-y-3 shadow-2xs">
+          <div className="flex flex-wrap items-end gap-x-1 gap-y-2 leading-tight">
+            {patternParts.map((part, idx) =>
+              part.isKeyword ? (
+                <span key={idx} className="inline-flex flex-col items-center px-0.5">
+                  {showGrammarPinyin && part.pinyin && (
+                    <span className="text-xs font-mono leading-none mb-1 text-[var(--amber)] font-semibold">
+                      {part.pinyin}
+                    </span>
+                  )}
+                  <span className="font-kaiti text-2xl sm:text-3xl font-bold leading-snug text-[var(--amber)]">
+                    {part.text}
+                  </span>
+                </span>
+              ) : (
+                <span
+                  key={idx}
+                  className="text-base sm:text-lg font-medium text-[var(--ink-muted)] pb-0.5"
+                >
+                  {part.text}
+                </span>
+              )
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-bold text-[var(--ink)]">{g.title}</h2>
+            <p className="text-sm text-[var(--ink)] leading-relaxed">{g.explanation}</p>
+          </div>
+
+          <div className="border-l-2 border-[var(--amber)] pl-3 py-0.5 text-xs text-[var(--ink-muted)] leading-relaxed">
+            <strong className="text-[var(--amber)]">Common pitfall:</strong> {g.l1Pitfall}
+          </div>
+        </div>
+
+        {/* Centered Example(s) hairline divider */}
+        <div className="flex items-center gap-3 py-0.5" aria-hidden="true">
+          <div className="h-px flex-1 bg-[var(--border)]" />
+          <span className="px-3 py-1 rounded-full bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)]">
+            Example(s) · 例句
+          </span>
+          <div className="h-px flex-1 bg-[var(--border)]" />
+        </div>
+
+        {/* Clean elevated Example Card (amber highlight in BOTH Hanzi and aligned Pinyin) */}
+        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)]/70 shadow-2xs">
+          {g.examples.map((ex, i) => {
+            const rubyTokens = alignExampleRuby(ex.zh, ex.pinyin, g.id, g.pattern);
+            return (
+              <div
+                key={i}
+                className="p-4 sm:p-5 flex items-center justify-between gap-4"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-end gap-x-0.5 gap-y-2">
+                    {rubyTokens.map((tok, tIdx) =>
+                      tok.isPunct ? (
+                        <span
+                          key={tIdx}
+                          className="font-kaiti text-xl sm:text-2xl leading-snug text-[var(--ink-muted)] pb-0.5"
+                        >
+                          {tok.text}
+                        </span>
+                      ) : (
+                        <span key={tIdx} className="inline-flex flex-col items-center px-0.5">
+                          {showGrammarPinyin && (
+                            <span
+                              className={`text-xs font-mono leading-none mb-1 ${
+                                tok.highlight
+                                  ? 'text-[var(--amber)] font-semibold'
+                                  : 'text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              {tok.pinyin || '\u00a0'}
+                            </span>
+                          )}
+                          <span
+                            className={`font-kaiti text-xl sm:text-2xl leading-snug ${
+                              tok.highlight
+                                ? 'text-[var(--amber)] font-semibold'
+                                : 'text-[var(--ink)]'
+                            }`}
+                          >
+                            {tok.text}
+                          </span>
+                        </span>
+                      )
+                    )}
+                  </div>
+                  <div className="text-sm text-[var(--ink-muted)] mt-2">{ex.en}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => playMandarinAudio({ text: ex.zh, voice: settings.voiceGender })}
+                  aria-label={`Play ${ex.zh}`}
+                  className="w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] flex items-center justify-center shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                >
+                  <Volume2 className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Snowball & Substitution practice tools */}
+        {(g.snowball || g.substitution) && (
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+            {g.snowball && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                    扩展 Snowball Builder
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSnowballStep((prev) => ({
+                        ...prev,
+                        [g.id]: step >= g.snowball!.length ? 1 : step + 1,
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-2 min-h-[44px] rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+                  >
+                    <span>{step >= g.snowball.length ? 'Reset' : 'Expand Next'}</span>
+                    {step < g.snowball.length && <ChevronRight className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {g.snowball.slice(0, step).map((line, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => playMandarinAudio({ text: line, voice: settings.voiceGender })}
+                      className="text-left px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)] text-sm font-medium flex items-center justify-between gap-2"
+                    >
+                      <span className="font-kaiti text-base">{line}</span>
+                      <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {g.substitution && (
+              <div
+                className={`space-y-3 ${g.snowball ? 'pt-4 border-t border-[var(--border)]' : ''}`}
+              >
+                <div className="text-xs font-semibold text-[var(--ink-muted)]">
+                  替换 Interactive Substitution Drill
+                </div>
+                <div className="flex items-center justify-between gap-2 p-3.5 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/30">
+                  <span className="font-kaiti text-lg font-bold">{builtSentence}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playMandarinAudio({ text: builtSentence, voice: settings.voiceGender })
+                    }
+                    className="w-11 h-11 rounded-xl bg-[var(--jade)] text-white flex items-center justify-center shrink-0"
+                    aria-label="Speak built sentence"
+                  >
+                    <Volume2 className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {g.substitution.slots.map((choices, sIdx) => (
+                    <div key={sIdx} className="flex flex-wrap gap-1.5">
+                      {choices.map((c, cIdx) => {
+                        const active = (slotIdx[sIdx] ?? 0) === cIdx;
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => {
+                              const next = [...slotIdx];
+                              next[sIdx] = cIdx;
+                              setSubSelections((prev) => ({ ...prev, [g.id]: next }));
+                            }}
+                            className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs border ${
+                              active
+                                ? 'bg-[var(--seal)] text-white border-[var(--seal)] font-semibold'
+                                : 'bg-[var(--bg)] border-[var(--border)] hover:border-[var(--seal)]'
+                            }`}
+                          >
+                            {c}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Sub-navigation + Lesson Selector */}
@@ -199,9 +423,9 @@ export function WorkshopPage({
           <div className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1">
             {(
               [
-                { id: 'grammar', label: '语法 · Grammar & 扩展' },
-                { id: 'zaoju', label: '造句 · Writing Coach' },
-                { id: 'reviews', label: '综合练习 & 总练习 · Reviews' },
+                { id: 'grammar', label: '语法 Grammar & 扩展' },
+                { id: 'zaoju', label: '造句 Writing Coach' },
+                { id: 'reviews', label: '综合练习 & 总练习 Reviews' },
               ] as const
             ).map((tab) => (
               <button
@@ -215,7 +439,7 @@ export function WorkshopPage({
                     reviewId: activeReviewId,
                   });
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`px-3 py-2 min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
                   subTab === tab.id
                     ? 'bg-[var(--seal)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -233,6 +457,7 @@ export function WorkshopPage({
             onSelectLesson={(id) => {
               setLessonId(id);
               setSelectedPromptIdx(0);
+              setGrammarIndex(0);
               setSavedMsg(null);
               setAiResult(null);
               setShowModels(false);
@@ -245,136 +470,121 @@ export function WorkshopPage({
       {/* TAB 1: GRAMMAR & 扩展与替换 */}
       {subTab === 'grammar' && (
         <div className="space-y-5">
-          {lesson.grammar.map((g) => {
-            const step = snowballStep[g.id] ?? 1;
-            const slotIdx =
-              subSelections[g.id] ?? (g.substitution ? g.substitution.slots.map(() => 0) : []);
-            const builtSentence = g.substitution
-              ? g.substitution.template.replace(
-                  /\{(\d+)\}/g,
-                  (_m, i) => g.substitution!.slots[Number(i)]?.[slotIdx[Number(i)] ?? 0] ?? ''
-                )
-              : '';
-
-            return (
-              <section
-                key={g.id}
-                className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4"
+          {/* Focus / All Toggle + Step Indicator + Circular ā Pinyin Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1"
+                role="group"
+                aria-label="Grammar study layout"
               >
-                <div>
-                  <div className="text-xs font-mono font-semibold text-[var(--seal)]">{g.pattern}</div>
-                  <h2 className="text-lg font-bold mt-1">{g.title}</h2>
-                  <p className="text-sm text-[var(--ink-muted)] mt-1">{g.explanation}</p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setGrammarView('focus')}
+                  aria-pressed={grammarView === 'focus'}
+                  className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                    grammarView === 'focus'
+                      ? 'bg-[var(--ink)] text-[var(--bg)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  Focus Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGrammarView('all')}
+                  aria-pressed={grammarView === 'all'}
+                  className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                    grammarView === 'all'
+                      ? 'bg-[var(--ink)] text-[var(--bg)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  All Cards ({lesson.grammar.length})
+                </button>
+              </div>
 
-                <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--border)] px-3.5 py-2.5 text-xs">
-                  <strong className="text-[var(--amber)]">Common L1 / Slide Pitfall:</strong>{' '}
-                  {g.l1Pitfall}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {g.examples.map((ex, i) => (
+              {grammarView === 'focus' && lesson.grammar.length > 0 && (
+                <div className="flex items-center gap-1" aria-label="Grammar pattern steps">
+                  {lesson.grammar.map((item, idx) => (
                     <button
-                      key={i}
+                      key={item.id}
                       type="button"
-                      onClick={() => playMandarinAudio({ text: ex.zh, voice: settings.voiceGender })}
-                      className="text-left p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)] flex items-start justify-between gap-2"
+                      onClick={() => setGrammarIndex(idx)}
+                      aria-label={`Pattern ${idx + 1}: ${item.title}`}
+                      aria-current={idx === safeGrammarIndex ? 'step' : undefined}
+                      className="min-w-7 min-h-9 inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)]"
                     >
-                      <div>
-                        <div className="text-sm font-semibold">{ex.zh}</div>
-                        <div className="text-xs font-mono text-[var(--seal)] mt-0.5">{ex.pinyin}</div>
-                        <div className="text-xs text-[var(--ink-muted)] mt-0.5">{ex.en}</div>
-                      </div>
-                      <Volume2 className="w-4 h-4 text-[var(--ink-muted)] shrink-0 mt-0.5" />
+                      <span
+                        className={`block h-2.5 w-2.5 rounded-full transition-colors ${
+                          idx === safeGrammarIndex
+                            ? 'bg-[var(--amber)] ring-2 ring-[var(--amber)]/35'
+                            : 'bg-[var(--border)]'
+                        }`}
+                      />
                     </button>
                   ))}
+                  <span className="ml-1 text-xs font-mono text-[var(--ink-muted)] tabular-nums">
+                    {safeGrammarIndex + 1} / {lesson.grammar.length}
+                  </span>
                 </div>
+              )}
+            </div>
 
-                {g.snowball && (
-                  <div className="pt-3 border-t border-[var(--border)] space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                        扩展 Snowball Builder
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSnowballStep((prev) => ({
-                            ...prev,
-                            [g.id]: step >= g.snowball!.length ? 1 : step + 1,
-                          }))
-                        }
-                        className="px-2.5 py-1 rounded-lg bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
-                      >
-                        {step >= g.snowball.length ? 'Reset' : 'Expand Next →'}
-                      </button>
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      {g.snowball.slice(0, step).map((line, i) => (
-                        <button
-                          key={i}
-                          type="button"
-                          onClick={() => playMandarinAudio({ text: line, voice: settings.voiceGender })}
-                          className="text-left px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-medium flex items-center justify-between"
-                        >
-                          <span>{line}</span>
-                          <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+            <button
+              type="button"
+              onClick={() => setShowGrammarPinyin((v) => !v)}
+              aria-pressed={showGrammarPinyin}
+              aria-label="Toggle Pinyin on grammar examples"
+              title="Toggle Pinyin above Hanzi"
+              className={`w-11 h-11 rounded-full inline-flex items-center justify-center font-mono text-base font-bold transition-colors ${
+                showGrammarPinyin
+                  ? 'bg-[var(--amber)] text-white shadow-xs'
+                  : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              ā
+            </button>
+          </div>
 
-                {g.substitution && (
-                  <div className="pt-3 border-t border-[var(--border)] space-y-3">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                      替换 Interactive Substitution Drill
-                    </div>
-                    <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/30">
-                      <span className="text-base font-bold">{builtSentence}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          playMandarinAudio({ text: builtSentence, voice: settings.voiceGender })
-                        }
-                        className="p-2 rounded-lg bg-[var(--jade)] text-white shrink-0"
-                        aria-label="Speak built sentence"
-                      >
-                        <Volume2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {g.substitution.slots.map((choices, sIdx) => (
-                        <div key={sIdx} className="flex flex-wrap gap-1.5">
-                          {choices.map((c, cIdx) => {
-                            const active = (slotIdx[sIdx] ?? 0) === cIdx;
-                            return (
-                              <button
-                                key={c}
-                                type="button"
-                                onClick={() => {
-                                  const next = [...slotIdx];
-                                  next[sIdx] = cIdx;
-                                  setSubSelections((prev) => ({ ...prev, [g.id]: next }));
-                                }}
-                                className={`px-2.5 py-1 rounded-lg text-xs border ${
-                                  active
-                                    ? 'bg-[var(--seal)] text-white border-[var(--seal)] font-semibold'
-                                    : 'bg-[var(--bg)] border-[var(--border)]'
-                                }`}
-                              >
-                                {c}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </section>
-            );
-          })}
+          {grammarView === 'focus' && activeGrammar ? (
+            <div className="space-y-4">
+              {renderGrammarCard(activeGrammar)}
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={safeGrammarIndex === 0}
+                  onClick={() => setGrammarIndex((i) => Math.max(0, i - 1))}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)] disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (safeGrammarIndex < lesson.grammar.length - 1) {
+                      setGrammarIndex(safeGrammarIndex + 1);
+                    } else {
+                      setSubTab('zaoju');
+                      onStateChange?.({ subTab: 'zaoju', lessonId, reviewId: activeReviewId });
+                    }
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 min-h-[44px] rounded-xl bg-[var(--amber)] text-white text-sm font-semibold hover:opacity-95 shadow-xs"
+                >
+                  <span>
+                    {safeGrammarIndex < lesson.grammar.length - 1
+                      ? 'Next Pattern'
+                      : 'Practice in 造句 Coach'}
+                  </span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-6">{lesson.grammar.map(renderGrammarCard)}</div>
+          )}
 
           {/* Book 5 Measure Word Reference Card */}
           <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
@@ -418,7 +628,7 @@ export function WorkshopPage({
           <div className="lg:col-span-7 space-y-4">
             <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
               <div>
-                <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                <div className="text-xs font-semibold text-[var(--ink-muted)]">
                   Target Word (L{lesson.number} · {lesson.title})
                 </div>
                 <div className="flex flex-wrap gap-2 mt-2">
@@ -448,7 +658,7 @@ export function WorkshopPage({
                 <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-xs space-y-1">
                   <div className="font-semibold text-sm">
                     {activePrompt.word}{' '}
-                    <span className="font-mono text-[var(--seal)]">{activePrompt.pinyin}</span> —{' '}
+                    <span className="font-mono text-[var(--seal)]">{activePrompt.pinyin}</span>:{' '}
                     {activePrompt.gloss}
                   </div>
                   <div className="text-[var(--ink-muted)]">Tip: {activePrompt.hint}</div>
@@ -456,7 +666,14 @@ export function WorkshopPage({
               )}
 
               <div className="space-y-2">
+                <label
+                  htmlFor="workshop-zaoju-input"
+                  className="block text-xs font-semibold text-[var(--ink-muted)]"
+                >
+                  Write your sentence
+                </label>
                 <textarea
+                  id="workshop-zaoju-input"
                   rows={3}
                   value={sentenceInput}
                   onChange={(e) => {
@@ -481,7 +698,7 @@ export function WorkshopPage({
                     <button
                       type="button"
                       onClick={() => setShowModels((v) => !v)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[var(--border)] text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl border border-[var(--border)] text-xs font-medium"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       {showModels ? 'Hide Models' : 'Model Sentences'}
@@ -492,9 +709,9 @@ export function WorkshopPage({
                         type="button"
                         disabled={aiLoading || !sentenceInput.trim()}
                         onClick={handleAskAiCoach}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[var(--amber-soft)] text-[var(--amber)] text-xs font-semibold disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl bg-[var(--amber-soft)] text-[var(--amber)] text-xs font-semibold disabled:opacity-50"
                       >
-                        <Sparkles className="w-3.5 h-3.5" />
+                        <MessageSquare className="w-3.5 h-3.5" />
                         {aiLoading ? 'Checking...' : 'AI Coach'}
                       </button>
                     )}
@@ -503,7 +720,7 @@ export function WorkshopPage({
                       type="button"
                       disabled={!sentenceInput.trim()}
                       onClick={handleSaveZaoju}
-                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[44px] rounded-xl bg-[var(--seal)] text-white text-xs font-semibold disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
                       Save 造句
@@ -515,7 +732,7 @@ export function WorkshopPage({
               {/* Instant Tier-1 L2 Rule Linter Diagnostics */}
               {sentenceInput.trim() && (
                 <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  <div className="text-xs font-semibold text-[var(--ink-muted)]">
                     Tier-1 Offline L2 Linter
                   </div>
                   {liveIssues.length === 0 ? (
@@ -924,7 +1141,7 @@ export function WorkshopPage({
                           </select>
                           {chosen && (
                             <div className={ok ? 'text-[var(--jade)] font-medium' : 'text-[var(--seal)]'}>
-                              {ok ? `${item.result} (${item.gloss})` : 'Mismatch — try another'}
+                              {ok ? `${item.result} (${item.gloss})` : 'Mismatch, try another'}
                             </div>
                           )}
                         </div>
@@ -996,8 +1213,9 @@ export function WorkshopPage({
                         <div className="text-xs text-[var(--ink-muted)] bg-[var(--surface)] px-3 py-2 rounded-lg border border-[var(--border)]">
                           <strong className="text-[var(--jade)]">
                             Answer: {item.rightChars.join(' / ')}
-                          </strong>{' '}
-                          — {item.hint}
+                          </strong>
+                          {': '}
+                          {item.hint}
                         </div>
                       )}
                     </div>
@@ -1063,7 +1281,7 @@ export function WorkshopPage({
                             <span>
                               {ok
                                 ? `✓ ${item.explanation}`
-                                : `Expected “${item.answer}” — ${item.explanation}`}
+                                : `Expected “${item.answer}”: ${item.explanation}`}
                             </span>
                             {!ok && resolvable && (
                               <button
@@ -1237,7 +1455,7 @@ export function WorkshopPage({
                           <span>
                             {isSolved
                               ? `✓ ${item.correctSentence}`
-                              : `Not quite yet — expected: ${item.correctSentence}`}
+                              : `Not quite yet, expected: ${item.correctSentence}`}
                           </span>
                           <button
                             type="button"

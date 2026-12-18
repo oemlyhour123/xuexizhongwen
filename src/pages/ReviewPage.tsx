@@ -1,11 +1,14 @@
 import {
   CheckCircle2,
   Eye,
+  Image,
   Keyboard,
+  Maximize2,
+  Minimize2,
   Pencil,
   Plus,
   RotateCcw,
-  Sparkles,
+  ShieldCheck,
   Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -36,6 +39,7 @@ interface ReviewPageProps {
   onEnrollLesson: (lessonId: string) => void;
   onEnrollUnit?: (unitNumber: number) => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
+  onFocusModeChange?: (focused: boolean) => void;
 }
 
 const RATING_BUTTONS: Array<{
@@ -58,6 +62,7 @@ export function ReviewPage({
   onEnrollLesson,
   onEnrollUnit,
   onUpdateSettings,
+  onFocusModeChange,
 }: ReviewPageProps) {
   const [revealed, setRevealed] = useState(false);
   const [selectedToneChoice, setSelectedToneChoice] = useState<string | null>(null);
@@ -67,6 +72,7 @@ export function ReviewPage({
   const [sessionMode, setSessionMode] = useState<'standard' | 'stroke-recall'>(() =>
     settings.reviewStrokeDefault === 'recall' ? 'stroke-recall' : 'standard'
   );
+  const [focusMode, setFocusMode] = useState(false);
   const [strokeSummary, setStrokeSummary] = useState<StrokeQuizSummary | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [scratchpadDone, setScratchpadDone] = useState<string | null>(null);
@@ -75,6 +81,11 @@ export function ReviewPage({
   const currentRecord = queueInfo.queue[0];
   const lexeme = currentRecord ? LEXEME_MAP.get(currentRecord.lexemeId) : undefined;
   const now = useMemo(() => new Date(), [currentRecord?.lexemeId, revealed]);
+
+  useEffect(() => {
+    onFocusModeChange?.(focusMode && Boolean(currentRecord && lexeme));
+    return () => onFocusModeChange?.(false);
+  }, [focusMode, currentRecord, lexeme, onFocusModeChange]);
 
   const schedulePreview = useMemo(() => {
     if (!currentRecord) return null;
@@ -192,7 +203,7 @@ export function ReviewPage({
       ok: res.matches,
       msg: res.matches
         ? `Exact match: ${res.markedInput}`
-        : `Entered “${res.markedInput || produceInput}” — expected ${lexeme.pinyin}`,
+        : `Entered “${res.markedInput || produceInput}”, expected ${lexeme.pinyin}`,
     });
     setRevealed(true);
     playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
@@ -287,15 +298,36 @@ export function ReviewPage({
     return `____ (${lexeme.exampleSentence})`;
   })();
 
+  const sessionTotal = queueInfo.reviewedTodayCount + queueInfo.queue.length;
+  const sessionProgressRatio =
+    sessionTotal > 0 ? Math.min(1, Math.max(0, queueInfo.reviewedTodayCount / sessionTotal)) : 0;
+
   return (
     <div className="max-w-2xl mx-auto space-y-4">
+      {/* Slim GPU-composited session progress bar */}
+      <div
+        role="progressbar"
+        aria-label="Daily review progress"
+        aria-valuemin={0}
+        aria-valuemax={sessionTotal}
+        aria-valuenow={queueInfo.reviewedTodayCount}
+        className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden"
+      >
+        <div
+          className="h-full w-full rounded-full bg-[var(--seal)] origin-left transition-transform duration-300"
+          style={{ transform: `scaleX(${sessionProgressRatio})` }}
+        />
+      </div>
+
       {/* Calm Session Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] font-mono font-semibold text-[var(--ink)]">
+          <span className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] font-mono font-semibold text-[var(--ink)] tabular-nums">
             {queueInfo.queue.length} remaining
           </span>
-          <span>Stage: <strong className="text-[var(--seal)] uppercase">{currentRecord.skillStage}</strong></span>
+          <span>
+            Stage: <strong className="text-[var(--seal)] font-semibold">{currentRecord.skillStage}</strong>
+          </span>
           <div
             className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden"
             role="group"
@@ -326,6 +358,36 @@ export function ReviewPage({
               Stroke Recall 书写
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
+            }
+            aria-pressed={settings.reviewShowVisuals}
+            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
+              settings.reviewShowVisuals
+                ? 'bg-[var(--amber-soft)] border-[var(--amber)]/50 text-[var(--amber)]'
+                : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+            }`}
+          >
+            <Image className="w-3.5 h-3.5" />
+            <span>Visuals</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFocusMode((v) => !v)}
+            aria-pressed={focusMode}
+            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[11px] font-semibold transition-colors md:hidden ${
+              focusMode
+                ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--bg)]'
+                : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+            }`}
+          >
+            {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span>Focus</span>
+          </button>
         </div>
         <div className="hidden sm:flex items-center gap-2 font-mono text-[11px]">
           <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·<span>[P] Pinyin</span>
@@ -337,8 +399,8 @@ export function ReviewPage({
         {/* PROMPT SECTION BY SKILL STAGE */}
         {sessionMode === 'standard' && currentRecord.skillStage === 'recognize' && (
           <div className="text-center space-y-3">
-            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-              Recognition — Recall Pronunciation &amp; Meaning
+            <div className="text-xs font-semibold text-[var(--ink-muted)]">
+              Recognition: Recall Pronunciation &amp; Meaning
             </div>
             <div className="font-kaiti text-6xl sm:text-7xl font-bold tracking-wide">
               {lexeme.word}
@@ -351,13 +413,13 @@ export function ReviewPage({
 
         {sessionMode === 'standard' && currentRecord.skillStage === 'listen-tone' && (
           <div className="text-center space-y-4">
-            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-              Tone-Pair Discrimination — Listen &amp; Identify Tones
+            <div className="text-xs font-semibold text-[var(--ink-muted)]">
+              Tone-Pair Discrimination: Listen &amp; Identify Tones
             </div>
             <button
               type="button"
               onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
-              className="mx-auto inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-[var(--seal)] text-white text-sm font-semibold shadow-xs"
+              className="mx-auto inline-flex items-center gap-2.5 px-5 py-3 min-h-[44px] rounded-2xl bg-[var(--seal)] text-white text-sm font-semibold shadow-xs"
             >
               <Volume2 className="w-5 h-5" />
               Play Audio ({lexeme.tones.length} syllable{lexeme.tones.length > 1 ? 's' : ''})
@@ -381,7 +443,7 @@ export function ReviewPage({
                       setSelectedToneChoice(tc);
                       setRevealed(true);
                     }}
-                    className={`px-4 py-2 rounded-xl border font-mono text-sm font-semibold ${
+                    className={`px-4 py-2 min-h-[44px] rounded-xl border font-mono text-sm font-semibold ${
                       selectedToneChoice
                         ? correct
                           ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
@@ -401,8 +463,8 @@ export function ReviewPage({
 
         {sessionMode === 'standard' && currentRecord.skillStage === 'cloze' && (
           <div className="text-center space-y-3">
-            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-              Contextual Cloze — Recall Missing Word
+            <div className="text-xs font-semibold text-[var(--ink-muted)]">
+              Contextual Cloze: Recall Missing Word
             </div>
             <div className="text-xl sm:text-2xl font-medium leading-relaxed py-2">
               {clozeSentence ?? lexeme.gloss}
@@ -421,8 +483,8 @@ export function ReviewPage({
         {sessionMode === 'standard' && currentRecord.skillStage === 'produce' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                Active Production — {lexeme.gloss}
+              <div className="text-xs font-semibold text-[var(--ink-muted)]">
+                Active Production: {lexeme.gloss}
               </div>
               {hasHanzi && (
                 <div className="inline-flex rounded-lg border border-[var(--border)] overflow-hidden text-xs">
@@ -469,11 +531,12 @@ export function ReviewPage({
             {produceMode === 'pinyin' ? (
               <form onSubmit={handleVerifyProducePinyin} className="space-y-2 max-w-md mx-auto">
                 <div className="flex justify-between text-xs text-[var(--ink-muted)]">
-                  <span>Type Pinyin + tone digits (1–4)</span>
-                  <span className="font-mono">{numberedToMarkedPinyin(produceInput) || '—'}</span>
+                  <label htmlFor="review-produce-pinyin">Type Pinyin + tone digits (1–4)</label>
+                  <span className="font-mono">{numberedToMarkedPinyin(produceInput) || '-'}</span>
                 </div>
                 <div className="flex gap-2">
                   <input
+                    id="review-produce-pinyin"
                     type="text"
                     value={produceInput}
                     onChange={(e) => setProduceInput(e.target.value)}
@@ -484,7 +547,7 @@ export function ReviewPage({
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+                    className="px-4 py-2 min-h-[44px] rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
                   >
                     Check
                   </button>
@@ -509,7 +572,7 @@ export function ReviewPage({
                 {strokeSummary && (
                   <p className="text-xs text-[var(--jade)] font-medium">
                     {strokeSummary.totalMistakes === 0
-                      ? 'Clean stroke recall — no mistakes.'
+                      ? 'Clean stroke recall with no mistakes.'
                       : `Completed with ${strokeSummary.totalMistakes} stroke mistake(s).`}
                   </p>
                 )}
@@ -521,8 +584,8 @@ export function ReviewPage({
         {sessionMode === 'stroke-recall' && (
           <div className="space-y-4">
             <div className="text-center space-y-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                Stroke Recall 书写 — Write from Meaning
+              <div className="text-xs font-semibold text-[var(--ink-muted)]">
+                Stroke Recall 书写: Write from Meaning
               </div>
               <div className="text-xl font-bold">{lexeme.gloss}</div>
               <button
@@ -560,7 +623,7 @@ export function ReviewPage({
                 setRevealed(true);
                 playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
               }}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-sm font-semibold shadow-xs"
+              className="inline-flex items-center gap-2 px-6 py-3 min-h-[44px] rounded-xl bg-[var(--ink)] text-[var(--bg)] text-sm font-semibold shadow-xs"
             >
               <Eye className="w-4 h-4" />
               Show Answer
@@ -583,7 +646,7 @@ export function ReviewPage({
                 <button
                   type="button"
                   onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
-                  className="p-2 rounded-xl bg-[var(--surface-muted)]"
+                  className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-[var(--surface-muted)]"
                   aria-label="Replay audio"
                 >
                   <Volume2 className="w-4 h-4" />
@@ -612,7 +675,7 @@ export function ReviewPage({
             {strokeSummary && (
               <p className="text-center text-xs font-medium text-[var(--jade)]">
                 {strokeSummary.clean
-                  ? 'Clean stroke recall — no hints, within the mistake budget.'
+                  ? 'Clean stroke recall: no hints, within the mistake budget.'
                   : `Stroke recall recorded ${strokeSummary.totalMistakes} mistake(s) and ${strokeSummary.hintsUsed} hint(s).`}
               </p>
             )}
@@ -624,13 +687,13 @@ export function ReviewPage({
                   const previewItem = schedulePreview[btn.grade as (typeof Grades)[number]];
                   const interval = previewItem
                     ? formatIntervalShort(previewItem.card.due, now)
-                    : '—';
+                    : '-';
                   return (
                     <button
                       key={btn.grade}
                       type="button"
                       onClick={() => handleGrade(btn.grade)}
-                      className={`relative px-3 py-2.5 rounded-xl border text-center transition-colors ${btn.cls}`}
+                      className={`relative px-3 py-2.5 min-h-[44px] rounded-xl border text-center transition-colors ${btn.cls}`}
                     >
                       {suggestedRating === btn.grade && (
                         <span className="block mx-auto mb-0.5 w-fit px-1.5 py-0.5 rounded-full bg-[var(--surface)]/80 text-current text-[10px] font-semibold leading-none">
@@ -662,7 +725,7 @@ export function ReviewPage({
                 {scratchpadOpen && (
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
                     <p className="text-[11px] text-[var(--ink-muted)] text-center">
-                      Guided scratchpad — trace each stroke with the outline on.
+                      Guided scratchpad: trace each stroke with the outline on.
                     </p>
                     <StrokeQuizCanvas
                       key={currentRecord.lexemeId}
@@ -695,12 +758,12 @@ export function ReviewPage({
 
       {/* Bottom stats strip */}
       <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] px-1">
-        <span className="inline-flex items-center gap-1">
+        <span className="inline-flex items-center gap-1 tabular-nums">
           <RotateCcw className="w-3.5 h-3.5" />
           Stability: {currentRecord.fsrsCard.stability.toFixed(2)}d · Lapses: {currentRecord.lapses}
         </span>
         <span className="inline-flex items-center gap-1">
-          <Sparkles className="w-3.5 h-3.5" />
+          <ShieldCheck className="w-3.5 h-3.5" />
           Sibling burying &amp; daily cap active
         </span>
       </div>

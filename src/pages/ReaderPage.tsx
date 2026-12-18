@@ -192,6 +192,16 @@ export function ReaderPage({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  // Dismiss the word inspector with Escape
+  useEffect(() => {
+    if (!selectedToken) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedToken(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedToken]);
+
   const lesson = getLessonById(lessonId);
 
   const sentences: Sentence[] = useMemo(() => {
@@ -647,7 +657,7 @@ export function ReaderPage({
       {/* Sticky Reading & HVPT Audio Toolbar */}
       <div className="sticky top-12 md:top-0 z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur border border-[var(--border)] p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)] mr-1">
+          <span className="text-[11px] font-semibold text-[var(--ink-muted)] mr-1">
             Pinyin:
           </span>
           {PINYIN_MODES.map((m) => (
@@ -747,13 +757,6 @@ export function ReaderPage({
           {micError}
         </div>
       )}
-      <p className="text-[11px] text-[var(--ink-muted)]">
-        Shadowing clips stay on this device in IndexedDB when “Save clips” is on (Settings) and
-        are not included in JSON backups or WebDAV sync. Pronunciation checks use the browser’s
-        speech service (it may send audio to that service), are not available in every browser,
-        and are rough hints — not graded scores.
-      </p>
-
       {/* Title Banner */}
       <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] px-5 py-4 flex flex-wrap items-baseline justify-between gap-2">
         <div>
@@ -927,7 +930,7 @@ export function ReaderPage({
                     onClick={() => handleToggleRecord(s.id)}
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-xs font-medium border ${
                       isRecording
-                        ? 'bg-[var(--seal)] border-[var(--seal)] text-white animate-pulse'
+                        ? 'bg-[var(--seal)] border-[var(--seal)] text-white'
                         : 'border-[var(--border)] text-[var(--ink-muted)]'
                     }`}
                   >
@@ -993,7 +996,7 @@ export function ReaderPage({
                       {pronResults[s.id].usedPinyin ? ' (pinyin recognized)' : ''}
                     </span>
                     <span className="text-[10px] text-[var(--ink-muted)]">
-                      Rough ASR hint — not a graded score
+                      Rough ASR hint, not a graded score
                     </span>
                   </div>
                   <div className="text-[var(--ink-muted)]">
@@ -1044,9 +1047,25 @@ export function ReaderPage({
         })}
       </div>
 
+      <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-[11px] text-[var(--ink-muted)]">
+        <summary className="cursor-pointer text-xs font-medium text-[var(--ink)]">
+          Shadowing &amp; pronunciation privacy
+        </summary>
+        <p className="mt-2 leading-relaxed">
+          Shadowing clips stay on this device in IndexedDB when “Save clips” is on (Settings) and
+          are not included in JSON backups or WebDAV sync. Pronunciation checks use the browser’s
+          speech service (it may send audio to that service), are not available in every browser,
+          and are rough hints, not graded scores.
+        </p>
+      </details>
+
       {/* Tap-to-Inspect Word Popover */}
       {selectedToken && (
-        <div className="fixed bottom-16 md:bottom-5 right-4 left-4 md:left-auto md:w-96 z-40 rounded-2xl bg-[var(--surface)] border border-[var(--seal)]/50 shadow-2xl p-4 space-y-3">
+        <div
+          role="dialog"
+          aria-label="Word details"
+          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 right-4 left-4 md:left-auto md:w-96 z-40 rounded-2xl bg-[var(--surface)] border border-[var(--seal)]/50 shadow-2xl p-4 space-y-3"
+        >
           <div className="flex items-start justify-between gap-2">
             <div>
               <div className="flex items-baseline gap-2.5">
@@ -1068,7 +1087,7 @@ export function ReaderPage({
               </div>
               <div className="text-sm font-medium mt-1">{selectedToken.token.gloss}</div>
               <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[10px] font-semibold text-[var(--ink-muted)]">
                   {selectedToken.token.source}
                 </span>
                 {selectedToken.tapNotice && (

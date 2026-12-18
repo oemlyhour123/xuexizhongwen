@@ -1,10 +1,10 @@
 import {
   AlertTriangle,
   Check,
+  CheckCheck,
   CheckCircle2,
   Eye,
   Grid,
-  Sparkles,
   Volume2,
   Zap,
 } from 'lucide-react';
@@ -261,7 +261,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
                   setPeekPinyin(true);
                   playMandarinAudio({ text: activeFlashCard.char, voice: settings.voiceGender });
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
+                className="inline-flex items-center gap-1.5 min-h-11 px-3.5 py-1.5 rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
               >
                 <Eye className="w-3.5 h-3.5" />
                 Peek Pinyin &amp; Audio [Space]
@@ -272,7 +272,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               <button
                 type="button"
                 onClick={() => handleMark(activeFlashCard.char, 'needs-review')}
-                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber)] text-xs font-bold"
+                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber)] text-xs font-bold"
               >
                 <AlertTriangle className="w-4 h-4" />
                 Need Pinyin + FSRS [R]
@@ -280,7 +280,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               <button
                 type="button"
                 onClick={() => handleMark(activeFlashCard.char, 'known')}
-                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade)] text-xs font-bold"
+                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade)] text-xs font-bold"
               >
                 <Check className="w-4 h-4" />
                 I Know This [K]
@@ -297,7 +297,11 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
         /* CATALOG GRID VIEW */
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="diagnostic-search" className="sr-only">
+              Search Hanzi, Pinyin, or English gloss
+            </label>
             <input
+              id="diagnostic-search"
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -309,7 +313,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               onClick={handleBulkKnown}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--jade-soft)] text-[var(--jade)] text-xs font-semibold"
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <CheckCheck className="w-3.5 h-3.5" />
               Mark Filtered ({filteredChars.length}) as Known
             </button>
           </div>

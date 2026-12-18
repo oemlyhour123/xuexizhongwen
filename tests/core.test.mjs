@@ -81,6 +81,11 @@ import {
 import { lintZaojuSentence } from '../src/lib/zaojuLinter.ts';
 import { extractHanziChars, gradeStrokePerformance } from '../src/lib/strokeGrading.ts';
 import { getWordVisualCue, VISUAL_CUE_COUNT } from '../src/data/wordVisuals.ts';
+import {
+  alignExampleRuby,
+  buildPatternRuby,
+  splitPinyinSyllables,
+} from '../src/lib/grammarHighlight.ts';
 import { scorePronunciation, extractHanzi } from '../src/lib/pronunciation.ts';
 import {
   decryptBackupText,
@@ -1431,4 +1436,58 @@ test('cloud sync merge resolves conflicts per-record and keeps local secrets', (
   assert.equal(mergedCfg.newPerDay, 20);
   assert.equal(mergedCfg.aiApiKey, 'local-openai-key');
   assert.equal(mergedCfg.syncPassword, 'local-dav-password');
+});
+
+test('grammarHighlight splits pinyin, aligns all 24 grammar examples, and marks pattern ruby', () => {
+  assert.deepEqual(splitPinyinSyllables('Yàoshi nǐ xǐhuan, jiù gěi nǐ mǎi yígè ba!'), [
+    'Yàoshi'.slice(0, 3),
+    'shi',
+    'nǐ',
+    'xǐ',
+    'huan',
+    'jiù',
+    'gěi',
+    'nǐ',
+    'mǎi',
+    'yí',
+    'gè',
+    'ba',
+  ]);
+  assert.deepEqual(splitPinyinSyllables('gāngānjìngjìng'), ['gān', 'gān', 'jìng', 'jìng']);
+  assert.deepEqual(splitPinyinSyllables('nǚér'), ['nǚ', 'ér']);
+  assert.deepEqual(splitPinyinSyllables("xī'ān"), ['xī', 'ān']);
+  assert.deepEqual(splitPinyinSyllables('zhèr'), ['zhè', 'r']);
+  assert.deepEqual(splitPinyinSyllables('lǜ'), ['lǜ']);
+
+  let grammarCount = 0;
+  let exampleCount = 0;
+  for (const lesson of ALL_LESSONS) {
+    for (const g of lesson.grammar) {
+      grammarCount += 1;
+      const patternParts = buildPatternRuby(g.pattern, g.id);
+      assert.ok(patternParts.length > 0, `Pattern ruby empty for ${g.id}`);
+      assert.ok(
+        patternParts.some((p) => p.isKeyword && Boolean(p.pinyin)),
+        `Expected keyword with pinyin in pattern ${g.id}`
+      );
+
+      for (const ex of g.examples) {
+        exampleCount += 1;
+        const tokens = alignExampleRuby(ex.zh, ex.pinyin, g.id, g.pattern);
+        assert.ok(tokens.length > 0, `Ruby tokens empty for ${g.id}: ${ex.zh}`);
+        assert.equal(tokens.map((t) => t.text).join(''), ex.zh);
+        const contentTokens = tokens.filter((t) => !t.isPunct);
+        assert.ok(
+          contentTokens.every((t) => t.pinyin.length > 0),
+          `Missing pinyin in aligned example for ${g.id}: ${ex.zh}`
+        );
+        assert.ok(
+          contentTokens.some((t) => t.highlight),
+          `Expected at least one highlighted grammar token in ${g.id}: ${ex.zh}`
+        );
+      }
+    }
+  }
+  assert.equal(grammarCount, 24);
+  assert.ok(exampleCount >= 40);
 });

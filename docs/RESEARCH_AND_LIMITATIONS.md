@@ -114,3 +114,17 @@ Still deferred beyond Phase 3B: committed neural MP3/word-boundary manifests, F0
 - `npm test` — karaoke token-mapping and timing-manifest tests, strict Pinyin grading/calibration tests, matching/strict dictation/stroke/造句/HSK scoring tests, stroke grading & dual-coding visual tests, `zaojuLinter` tests, quiz-bank integrity tests across all 22 quizzes (including 5 HSK mocks) and their 3 variants, pronunciation hint tests, backup encryption, secret stripping, and schema-migration tests, mocked WebDAV upload/download tests, and FSRS bridge mapping tests.
 - `npm run verify` — corpus integrity, Pinyin/tone mappings, review banks, and local stroke data.
 - `npm run build` — TypeScript project build and production Vite bundle.
+
+---
+
+## Companion UX/UI Learning Audit
+
+The latest baseline UX/UI review is recorded in [`docs/UX_UI_AUDIT.md`](./UX_UI_AUDIT.md). It was performed read-only against commit `b551b59552024c3772a206eea26ad032a914bfa2` (`b551b59`) against the installed `unslop-anything`, `emil-design-eng`, `mobile-native`, `impeccable`, and `ui-ux-pro-max` criteria and the three reference UX directions (Warm Editorial Learning Hub, Calm Cultural Restraint, Focused Grammar & Active Study Chrome).
+
+- **Deterministic scan:** 78 raw findings across `src/` = 14 noticeable + 64 minor; triage yields 76 actionable (14 noticeable + 62 minor) and 2 benign false positives (`src/data/lesson11.ts:204` textbook dialogue greeting; `src/pages/QuizPage.tsx:1` icon-library import header).
+- **Highest-leverage gaps:** 12 placeholder-only inputs; two clickable `<div>` overlay/panel elements; mobile More drawer and Settings modal lack dialog semantics, Escape close, focus trap, and focus restore; navigation uses route-changing `<button>`s instead of links.
+- **Mobile-native and motion:** `index.html` lacks `interactive-widget=resizes-content` and a `color-scheme` meta; `theme-color` is static media-query meta rather than synced to the in-app theme; progress bars animate `width` instead of `transform: scaleX`; reduced-motion does not cover looping `animate-pulse`; no shared `--ease-out` press token exists.
+- **Reference-direction gaps:** the rice-paper/seal/jade/Kaiti identity should be preserved, but baseline has no seigaiha framing, collapsible Unit 1–4 learning path, “Words for Today” list, Focus Mode hiding mobile nav, or ruby-aligned amber grammar highlights with example audio buttons and a bottom Next CTA.
+- **Verification boundary:** static scan, typecheck/build, unit tests, and corpus verification cannot replace real iOS/Android hardware checks for sticky hover, notched safe-area insets, virtual keyboard resizing, stroke-canvas touch responsiveness, and screen-reader focus traversal.
+
+This append-only companion does not change any existing research, limitation, or verification statement above; the full findings table, code review summary, roadmap, and real-device checklist are in [`docs/UX_UI_AUDIT.md`](./UX_UI_AUDIT.md).
