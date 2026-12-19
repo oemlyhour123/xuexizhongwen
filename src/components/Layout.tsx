@@ -1,5 +1,7 @@
 import {
+  BookMarked,
   BookOpen,
+  ChevronRight,
   Cloud,
   CloudOff,
   Compass,
@@ -17,6 +19,7 @@ import {
   ShieldCheck,
   Sun,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -40,6 +43,16 @@ export type NavTab = AppTab;
 interface LayoutProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  onNavigate?: (
+    tab: NavTab,
+    opts?: {
+      lessonId?: string;
+      workshopTab?: 'grammar' | 'zaoju' | 'reviews';
+      reviewId?: 'review-1' | 'review-2' | 'review-3' | 'review-4' | 'final-review';
+      quizId?: string;
+      scrollToId?: string;
+    }
+  ) => void;
   dueCount: number;
   settings: AppSettings;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
@@ -56,8 +69,25 @@ interface LayoutProps {
   children: ReactNode;
 }
 
-const PRIMARY_MOBILE_TABS = new Set<NavTab>(['dashboard', 'reader', 'review', 'quiz']);
-const SECONDARY_MOBILE_TABS: NavTab[] = ['hanzi', 'workshop', 'diagnostic'];
+const PRIMARY_MOBILE_TABS: Array<{
+  tab: NavTab;
+  label: string;
+  zh: string;
+  icon: typeof Home;
+}> = [
+  { tab: 'dashboard', label: 'Learn', zh: '首页', icon: Home },
+  { tab: 'reader', label: 'Read', zh: '课文', icon: BookOpen },
+  { tab: 'hanzi', label: 'Write', zh: '生字', icon: Layers },
+  { tab: 'quiz', label: 'Quiz', zh: '测验', icon: ListChecks },
+];
+
+const MORE_MOBILE_TABS: NavTab[] = ['review', 'workshop', 'diagnostic'];
+
+type MoreNavOpts = {
+  workshopTab?: 'grammar' | 'zaoju' | 'reviews';
+  reviewId?: 'review-1' | 'review-2' | 'review-3' | 'review-4' | 'final-review';
+  scrollToId?: string;
+};
 
 const NAV_ITEMS: Array<{
   id: NavTab;
@@ -77,6 +107,7 @@ const NAV_ITEMS: Array<{
 export function Layout({
   activeTab,
   onSelectTab,
+  onNavigate,
   dueCount,
   settings,
   onUpdateSettings,
@@ -93,6 +124,7 @@ export function Layout({
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [settingsFocusSection, setSettingsFocusSection] = useState<string | null>(null);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [passphrase, setPassphrase] = useState('');
   const [encryptBackups, setEncryptBackups] = useState(false);
@@ -110,7 +142,7 @@ export function Layout({
   );
 
   const supabaseEnabled = isSupabaseConfigured();
-  const isSecondaryActive = SECONDARY_MOBILE_TABS.includes(activeTab);
+  const isMoreActive = MORE_MOBILE_TABS.includes(activeTab) || moreOpen;
 
   // Escape closes the drawer/modal; either one locks background scrolling.
   useEffect(() => {
@@ -143,6 +175,36 @@ export function Layout({
     return () => mql.removeEventListener('change', onChange);
   }, []);
 
+  // Scroll to a requested settings section once the modal has rendered.
+  useEffect(() => {
+    if (!settingsOpen) {
+      if (settingsFocusSection) setSettingsFocusSection(null);
+      return;
+    }
+    if (!settingsFocusSection || typeof window === 'undefined') return;
+    const targetId = settingsFocusSection;
+    let rafId: number | null = null;
+    const timerId = window.setTimeout(() => {
+      rafId = window.requestAnimationFrame(() => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          const prefersReduced = Boolean(
+            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+          );
+          el.scrollIntoView({
+            behavior: prefersReduced ? 'auto' : 'smooth',
+            block: 'start',
+          });
+        }
+        setSettingsFocusSection(null);
+      });
+    }, 60);
+    return () => {
+      window.clearTimeout(timerId);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [settingsOpen, settingsFocusSection]);
+
   const navHref = (tab: NavTab) => buildAppPath({ tab, bookId: 'b5' });
 
   // Left-click navigates in-app; Cmd/Ctrl/Shift/Alt/middle-click keeps the
@@ -152,6 +214,26 @@ export function Layout({
       e.preventDefault();
       onSelectTab(tab);
     }
+  };
+
+  const navigateMore = (tab: NavTab, opts?: MoreNavOpts) => {
+    setMoreOpen(false);
+    if (onNavigate) onNavigate(tab, opts);
+    else onSelectTab(tab);
+  };
+
+  // Left-click navigates in-app; modifier/middle-click keeps new-tab behaviour.
+  const handleMoreLinkClick =
+    (tab: NavTab, opts?: MoreNavOpts) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      navigateMore(tab, opts);
+    };
+
+  const openSettingsAt = (sectionId: string) => {
+    setMoreOpen(false);
+    setSettingsFocusSection(sectionId);
+    setSettingsOpen(true);
   };
 
   const handleMagicLink = async (e: React.FormEvent) => {
@@ -294,7 +376,7 @@ export function Layout({
                 aria-current={active ? 'page' : undefined}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
                   active
-                    ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
                     : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -312,6 +394,31 @@ export function Layout({
             );
           })}
         </nav>
+
+        <div
+          className="px-4 py-2 border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)]"
+          title={
+            cloudEmail
+              ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
+              : storagePersisted
+                ? 'Storage persisted on this device'
+                : 'Stored locally in IndexedDB'
+          }
+        >
+          <span
+            className={`w-[7px] h-[7px] rounded-full shrink-0 ${
+              cloudSyncing
+                ? 'bg-[var(--amber)]'
+                : cloudEmail || storagePersisted
+                  ? 'bg-[var(--jade)]'
+                  : 'bg-[var(--ink-muted)]/60'
+            }`}
+            aria-hidden="true"
+          />
+          <span className="truncate">
+            {cloudSyncing ? 'Syncing...' : cloudEmail ? 'Supabase Synced' : 'Local IndexedDB'}
+          </span>
+        </div>
 
         <div className="p-3 border-t border-[var(--border)] flex items-center gap-2">
           <button
@@ -367,61 +474,62 @@ export function Layout({
         className={`flex-1 min-w-0 md:pb-10 ${
           hideMobileNav
             ? 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'
-            : 'pb-24'
+            : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))]'
         }`}
       >
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">{children}</div>
+        <div className="max-w-[960px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">{children}</div>
       </main>
 
-      {/* Mobile Bottom Nav (5 clean slots + More sheet) */}
+      {/* Mobile Bottom Nav (4 primary tabs + More sheet) */}
       {!hideMobileNav && (
         <nav
           aria-label="Primary mobile navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/95 backdrop-blur border-t border-[var(--border)] grid grid-cols-5"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/85 backdrop-blur-xl border-t border-[var(--border)] grid grid-cols-5"
         >
-          {NAV_ITEMS.filter((item) => PRIMARY_MOBILE_TABS.has(item.id)).map((item) => {
+          {PRIMARY_MOBILE_TABS.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active = activeTab === item.tab;
             return (
               <a
-                key={item.id}
-                href={navHref(item.id)}
+                key={item.tab}
+                href={navHref(item.tab)}
                 onClick={(e) => {
                   setMoreOpen(false);
-                  handleNavClick(item.id)(e);
+                  handleNavClick(item.tab)(e);
                 }}
-                aria-label={`${item.zh} · ${item.en}`}
+                aria-label={`${item.label} · ${item.zh}`}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[0.6875rem] leading-tight ${
-                  active ? 'text-[var(--seal-text)] font-semibold' : 'text-[var(--ink-muted)]'
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[49px] text-[0.6875rem] leading-tight ${
+                  active ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--ink-muted)]'
                 }`}
               >
-                <Icon className="w-4 h-4 mb-0.5" />
-                <span>{item.zh}</span>
-                {item.id === 'review' && dueCount > 0 && (
-                  <span className="absolute top-1 right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] font-mono">
-                    {dueCount > 99 ? '99+' : dueCount}
-                  </span>
-                )}
+                <Icon className="w-5 h-5" />
+                <span>{item.label}</span>
               </a>
             );
           })}
           <button
             type="button"
             onClick={() => setMoreOpen((v) => !v)}
-            aria-label="More study tools"
+            aria-label="More · 更多"
             aria-expanded={moreOpen}
-            className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[0.6875rem] leading-tight ${
-              isSecondaryActive || moreOpen ? 'text-[var(--seal-text)] font-semibold' : 'text-[var(--ink-muted)]'
+            className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[49px] text-[0.6875rem] leading-tight ${
+              isMoreActive ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--ink-muted)]'
             }`}
           >
-            <MoreHorizontal className="w-4 h-4 mb-0.5" />
-            <span>更多</span>
+            <MoreHorizontal className="w-5 h-5" />
+            <span>More</span>
+            {dueCount > 0 && (
+              <span
+                className="absolute top-1.5 right-4 w-2 h-2 rounded-full bg-[var(--seal-fill)]"
+                aria-hidden="true"
+              />
+            )}
           </button>
         </nav>
       )}
 
-      {/* Mobile More Destinations Drawer */}
+      {/* Native iOS More Bottom Sheet */}
       {moreOpen && !hideMobileNav && (
         <div className="md:hidden fixed inset-0 z-40 flex items-end">
           <button
@@ -429,59 +537,278 @@ export function Layout({
             tabIndex={-1}
             aria-label="Close menu"
             onClick={() => setMoreOpen(false)}
-            className="absolute inset-0 bg-black/45"
+            className="absolute inset-0 bg-black/40"
           />
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="more-drawer-title"
-            className="relative w-full bg-[var(--surface)] border-t border-[var(--border)] rounded-t-2xl p-4 pb-20 space-y-2 shadow-[var(--shadow-popover)]"
+            className="relative w-full bg-[var(--surface-muted)] border-t border-[var(--border)] rounded-t-3xl max-h-[85dvh] overflow-y-auto pb-[calc(1.5rem+env(safe-area-inset-bottom))] shadow-[var(--shadow-popover)]"
           >
-            <div className="flex items-center justify-between px-1 pb-2 border-b border-[var(--border)]">
-              <h2 id="more-drawer-title" className="text-xs font-semibold text-[var(--ink-muted)]">
-                More Study Studios
+            <div className="flex justify-center pt-2.5 pb-1" aria-hidden="true">
+              <span className="w-9 h-1 rounded-full bg-[var(--ink-muted)]/35" />
+            </div>
+            <div className="px-4 pb-3 flex items-center justify-between">
+              <h2 id="more-drawer-title" className="text-sm font-semibold text-[var(--ink)]">
+                More · 更多
               </h2>
               <button
                 type="button"
                 onClick={() => setMoreOpen(false)}
-                className="p-2 rounded-lg hover:bg-[var(--surface-muted)]"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg hover:bg-[var(--surface)]/70"
                 aria-label="Close menu"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              {NAV_ITEMS.filter((item) => SECONDARY_MOBILE_TABS.includes(item.id)).map(
-                (item, idx, arr) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  const spanFull = arr.length % 2 === 1 && idx === arr.length - 1;
-                  return (
-                    <a
-                      key={item.id}
-                      href={navHref(item.id)}
-                      onClick={(e) => {
-                        setMoreOpen(false);
-                        handleNavClick(item.id)(e);
-                      }}
-                      aria-current={active ? 'page' : undefined}
-                      className={`flex items-center gap-2.5 px-3.5 py-3 min-h-[48px] rounded-xl border text-left text-xs ${
-                        spanFull ? 'col-span-2' : ''
-                      } ${
-                        active
-                          ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)] font-semibold'
-                          : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)]'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <div>
-                        <div className="font-semibold">{item.zh}</div>
-                        <div className="text-[0.6875rem] opacity-80">{item.en}</div>
+            <div className="px-4 pb-2 space-y-5">
+              {/* Section 1: Study Tools */}
+              <div>
+                <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
+                  Study Tools
+                </div>
+                <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                  <a
+                    href={buildAppPath({ tab: 'review', bookId: 'b5' })}
+                    onClick={handleMoreLinkClick('review')}
+                    aria-current={activeTab === 'review' ? 'page' : undefined}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <RotateCcw
+                        className={`w-5 h-5 shrink-0 ${
+                          activeTab === 'review' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div
+                          className={`text-sm font-medium ${
+                            activeTab === 'review' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
+                          }`}
+                        >
+                          FSRS Daily Review
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          复习 · Spaced repetition queue
+                        </div>
                       </div>
-                    </a>
-                  );
-                }
-              )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {dueCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] font-mono tabular-nums">
+                          {dueCount > 99 ? '99+' : dueCount}
+                        </span>
+                      )}
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </a>
+                  <a
+                    href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'zaoju' })}
+                    onClick={handleMoreLinkClick('workshop', { workshopTab: 'zaoju' })}
+                    aria-current={activeTab === 'workshop' ? 'page' : undefined}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <PenTool
+                        className={`w-5 h-5 shrink-0 ${
+                          activeTab === 'workshop' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div
+                          className={`text-sm font-medium ${
+                            activeTab === 'workshop' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
+                          }`}
+                        >
+                          Grammar &amp; 造句 Coach
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          语法扩展与造句练习
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </a>
+                </div>
+              </div>
+
+              {/* Section 2: Reference */}
+              <div>
+                <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
+                  Reference
+                </div>
+                <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                  <a
+                    href={buildAppPath({ tab: 'diagnostic', bookId: 'b5' })}
+                    onClick={handleMoreLinkClick('diagnostic')}
+                    aria-current={activeTab === 'diagnostic' ? 'page' : undefined}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Compass
+                        className={`w-5 h-5 shrink-0 ${
+                          activeTab === 'diagnostic' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div
+                          className={`text-sm font-medium ${
+                            activeTab === 'diagnostic' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
+                          }`}
+                        >
+                          Books 1–4 Readiness Bridge
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          一至四册汉字诊断
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </a>
+                  <a
+                    href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'grammar' })}
+                    onClick={handleMoreLinkClick('workshop', {
+                      workshopTab: 'grammar',
+                      scrollToId: 'measure-words-reference',
+                    })}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <BookMarked className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[var(--ink)]">
+                          26 Measure Words
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          量词表 · Units 1–4 quick reference
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </a>
+                  <a
+                    href={buildAppPath({
+                      tab: 'workshop',
+                      bookId: 'b5',
+                      workshopTab: 'reviews',
+                      reviewId: 'review-1',
+                    })}
+                    onClick={handleMoreLinkClick('workshop', {
+                      workshopTab: 'reviews',
+                      reviewId: 'review-1',
+                    })}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ListChecks className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[var(--ink)]">
+                          Reviews 1–4 &amp; 总练习
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          综合练习 · Dictation, cloze &amp; review
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </a>
+                </div>
+              </div>
+
+              {/* Section 3: Workspace */}
+              <div>
+                <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
+                  Workspace
+                </div>
+                <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => openSettingsAt('settings-section-sync')}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {cloudEmail ? (
+                        <Cloud className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                      ) : (
+                        <CloudOff className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[var(--ink)]">
+                          Cloud Sync &amp; Encrypted Backup
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          {cloudSyncing
+                            ? 'Syncing...'
+                            : cloudEmail
+                              ? 'Supabase synced'
+                              : 'Local IndexedDB · JSON/AES backup'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSettingsAt('settings-section-audio')}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Volume2 className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[var(--ink)]">
+                          Audio &amp; Offline Cache
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          {`${settings.voiceGender === 'female' ? 'Voice A' : 'Voice B'} · ${
+                            storagePersisted ? 'Storage persisted' : 'Browser-managed'
+                          }`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSettingsAt('settings-section-appearance')}
+                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {isDark ? (
+                        <Moon className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                      ) : (
+                        <Sun className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[var(--ink)]">
+                          Appearance
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] truncate">
+                          {settings.theme === 'system'
+                            ? 'System'
+                            : settings.theme === 'dark'
+                              ? 'Dark (Ink)'
+                              : 'Light (Paper)'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                    </div>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -529,7 +856,7 @@ export function Layout({
             </div>
 
             <div className="space-y-4 text-sm">
-              <div className="space-y-2">
+              <div id="settings-section-appearance" className="space-y-2 scroll-mt-4">
                 <div>
                   <div className="font-medium">Appearance</div>
                   <div className="text-xs text-[var(--ink-muted)]">
@@ -592,7 +919,7 @@ export function Layout({
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div id="settings-section-audio" className="grid grid-cols-2 gap-3 scroll-mt-4">
                 <label className="space-y-1">
                   <span className="text-xs font-medium text-[var(--ink-muted)]">
                     Target Retention ({Math.round(settings.desiredRetention * 100)}%)
@@ -800,7 +1127,7 @@ export function Layout({
                 Delete all saved shadowing recordings
               </button>
 
-              <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
+              <div id="settings-section-sync" className="pt-2 border-t border-[var(--border)] space-y-2.5 scroll-mt-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-medium flex items-center gap-1.5">
                     {cloudEmail ? (

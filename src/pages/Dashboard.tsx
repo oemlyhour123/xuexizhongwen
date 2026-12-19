@@ -1,22 +1,11 @@
-import {
-  ArrowRight,
-  BarChart3,
-  BookOpen,
-  Check,
-  ChevronDown,
-  Compass,
-  Layers,
-  ListChecks,
-  PenTool,
-  Plus,
-  Volume2,
-} from 'lucide-react';
+import { ArrowRight, Check, ChevronRight, ListChecks, Volume2 } from 'lucide-react';
 import { useState } from 'react';
 import type { NavTab } from '../components/Layout.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
   BOOK5_UNITS,
   getHanziLexemeId,
+  HANZI_BY_CHAR,
   LEXEME_MAP,
   UNIQUE_PREREQ_CATALOG,
 } from '../data/curriculum.ts';
@@ -29,7 +18,7 @@ import {
   type ReviewLogEntry,
   type StudyRecord,
 } from '../lib/fsrs.ts';
-import type { LessonData, UnitReviewData } from '../types/curriculum.ts';
+import type { LessonData, TextToken, UnitReviewData } from '../types/curriculum.ts';
 
 interface DashboardProps {
   records: StudyRecord[];
@@ -37,6 +26,10 @@ interface DashboardProps {
   logs: ReviewLogEntry[];
   queueInfo: DailyQueueResult;
   settings: AppSettings;
+  storagePersisted?: boolean;
+  cloudEmail?: string | null;
+  cloudLastSynced?: string | null;
+  cloudSyncing?: boolean;
   onNavigate: (
     tab: NavTab,
     opts?: {
@@ -44,6 +37,7 @@ interface DashboardProps {
       char?: string;
       workshopTab?: 'grammar' | 'zaoju' | 'reviews';
       reviewId?: UnitReviewData['id'];
+      quizId?: string;
       hanziMode?: 'lesson' | 'contrast';
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
     }
@@ -57,14 +51,14 @@ const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 const STRAND_META: Array<{
   key: LearningStrand;
   label: string;
-  sub: string;
+  short: string;
   targetTab: NavTab;
   color: string;
 }> = [
-  { key: 'input', label: 'Meaning-Focused Input', sub: 'Smart Reader & Listening', targetTab: 'reader', color: 'var(--jade)' },
-  { key: 'language', label: 'Language-Focused Study', sub: 'FSRS, Hanzi Lab & Grammar', targetTab: 'review', color: 'var(--tone-4)' },
-  { key: 'output', label: 'Meaning-Focused Output', sub: '造句 Coach & Role-Play', targetTab: 'workshop', color: 'var(--seal)' },
-  { key: 'fluency', label: 'Fluency Development', sub: 'Shadowing & Rapid Recall', targetTab: 'reader', color: 'var(--amber)' },
+  { key: 'input', label: 'Meaning-Focused Input', short: 'Input', targetTab: 'reader', color: 'var(--jade)' },
+  { key: 'language', label: 'Language-Focused Study', short: 'Study', targetTab: 'review', color: 'var(--tone-4)' },
+  { key: 'output', label: 'Meaning-Focused Output', short: 'Output', targetTab: 'workshop', color: 'var(--seal)' },
+  { key: 'fluency', label: 'Fluency Development', short: 'Fluency', targetTab: 'reader', color: 'var(--amber)' },
 ];
 
 function lessonLexemeIds(lesson: LessonData): string[] {
@@ -86,6 +80,10 @@ export function Dashboard({
   logs,
   queueInfo,
   settings,
+  storagePersisted,
+  cloudEmail,
+  cloudLastSynced,
+  cloudSyncing,
   onNavigate,
   onEnrollLesson,
   onEnrollUnit,
@@ -110,7 +108,7 @@ export function Dashboard({
     (a, b) => strands[a.key].pct - strands[b.key].pct
   )[0];
 
-  // Latest enrolled lesson decides which unit starts expanded (Unit 1 when empty).
+  // Latest enrolled lesson anchors the focus card and the default unit selection.
   const latestEnrolled = BOOK5_UNITS.flatMap((unit) =>
     unit.lessons.map((lesson) => ({ unitNumber: unit.number, lesson }))
   )
@@ -120,25 +118,56 @@ export function Dashboard({
   const focusLesson = latestEnrolled?.lesson ?? BOOK5_UNITS[0].lessons[0];
   const activeUnitNumber = latestEnrolled?.unitNumber ?? 1;
 
-  const [expandedUnits, setExpandedUnits] = useState<Set<number>>(
-    () => new Set([activeUnitNumber])
-  );
+  const [selectedUnitNumber, setSelectedUnitNumber] = useState(activeUnitNumber);
 
-  const toggleUnit = (unitNumber: number) => {
-    setExpandedUnits((prev) => {
-      const next = new Set(prev);
-      if (next.has(unitNumber)) next.delete(unitNumber);
-      else next.add(unitNumber);
-      return next;
-    });
+  // Real lexical familiarity: share of focus-passage tokens already mastered.
+  const focusVocabMap = new Map(focusLesson.vocab.map((v) => [v.word, v.id]));
+  const focusHanziMap = new Map(
+    focusLesson.hanzi.map((h) => [h.char, getHanziLexemeId(h)])
+  );
+  const prereqKnown = (ch: string) => prereqMap.get(ch) === 'known';
+  const charMastered = (ch: string) => {
+    if (prereqKnown(ch)) return true;
+    const id =
+      focusHanziMap.get(ch) ??
+      (HANZI_BY_CHAR.get(ch) ? getHanziLexemeId(HANZI_BY_CHAR.get(ch)!) : undefined);
+    return id ? (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2 : false;
   };
+  const tokenKnown = (token: TextToken) => {
+    const matchedId = focusVocabMap.get(token.text) ?? focusHanziMap.get(token.text);
+    if (matchedId) {
+      return (recordMap.get(matchedId)?.fsrsCard.stability ?? 0) >= 2;
+    }
+    if (token.source === 'book1-4') {
+      return Array.from(token.text).every(prereqKnown);
+    }
+    return Array.from(token.text).every(charMastered);
+  };
+
+  const focusTokens = [...focusLesson.mainText, ...focusLesson.dialogue]
+    .flatMap((s) => s.tokens)
+    .filter((t) => t.source !== 'punct');
+  const knownTokens = focusTokens.filter(tokenKnown).length;
+  const knownPct =
+    focusTokens.length > 0 ? Math.round((knownTokens / focusTokens.length) * 100) : 0;
+
+  const focusIds = lessonLexemeIds(focusLesson);
+  const focusMastered = focusIds.filter(
+    (id) => (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2
+  ).length;
+
+  const selectedUnit =
+    BOOK5_UNITS.find((unit) => unit.number === selectedUnitNumber) ?? BOOK5_UNITS[0];
+  const unitIds = Array.from(new Set(selectedUnit.lessons.flatMap(lessonLexemeIds)));
+  const unitEnrolled = unitIds.filter((id) => recordMap.has(id)).length;
+  const unitFullyEnrolled = unitEnrolled === unitIds.length;
 
   // Words for Today: due queue first, then top up from the focus lesson's core vocab.
   const todayWords = (() => {
     const picked: string[] = [];
     const seen = new Set<string>();
     for (const record of queueInfo.queue) {
-      if (picked.length >= 6) break;
+      if (picked.length >= 5) break;
       if (seen.has(record.lexemeId) || !LEXEME_MAP.has(record.lexemeId)) continue;
       seen.add(record.lexemeId);
       picked.push(record.lexemeId);
@@ -149,7 +178,7 @@ export function Dashboard({
         ...focusLesson.hanzi.map((h) => getHanziLexemeId(h)),
       ];
       for (const id of backfillIds) {
-        if (picked.length >= 6) break;
+        if (picked.length >= 5) break;
         if (seen.has(id) || !LEXEME_MAP.has(id)) continue;
         seen.add(id);
         picked.push(id);
@@ -165,535 +194,488 @@ export function Dashboard({
     onNavigate('review');
   };
 
+  const syncLabel = cloudSyncing
+    ? 'Syncing...'
+    : cloudEmail
+      ? 'Supabase Synced'
+      : 'Local IndexedDB';
+  const syncDotClass = cloudSyncing
+    ? 'bg-[var(--amber)]'
+    : cloudEmail || storagePersisted
+      ? 'bg-[var(--jade)]'
+      : 'bg-[var(--ink-muted)]/60';
+  const syncTitle = cloudEmail
+    ? `${cloudEmail}${
+        cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''
+      }`
+    : storagePersisted
+      ? 'Storage persisted on this device'
+      : 'Stored locally in IndexedDB';
+
+  const steps = [
+    {
+      key: 'readiness',
+      label: '1. Readiness',
+      sub: `${formatCount(book5Cleared)}/${formatCount(book5Total)} Bk 1–4`,
+      completed: book5Cleared > 0 && book5FlaggedCount === 0,
+      onClick: () => onNavigate('diagnostic'),
+    },
+    {
+      key: 'read',
+      label: '2. Read & Listen',
+      sub: '4 registers · audio',
+      completed: false,
+      onClick: () => onNavigate('reader', { lessonId: focusLesson.id }),
+    },
+    {
+      key: 'write',
+      label: '3. Practice & Write',
+      sub: `${formatCount(focusLesson.hanzi.length)} 生字 · stroke lab`,
+      completed: false,
+      onClick: () => onNavigate('hanzi', { lessonId: focusLesson.id }),
+    },
+    {
+      key: 'quiz',
+      label: '4. Quiz',
+      sub: 'Lesson & HSK',
+      completed: false,
+      onClick: () =>
+        onNavigate('quiz', { quizId: focusLesson.id, lessonId: focusLesson.id }),
+    },
+  ];
+
   return (
     <div className="space-y-6">
-      {/* Editorial Hero */}
-      <header className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="shrink-0 w-12 h-12 rounded-md bg-[var(--seal-fill)] text-white flex items-center justify-center ring-1 ring-inset ring-white/25 shadow-xs">
-              <span className="font-songti text-2xl leading-none">五</span>
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">中文第五册学习工作台</h1>
-              <p className="text-sm text-[var(--ink-muted)] mt-1">
-                Zhongwen Book 5 Studio, 12 lessons across 4 units
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={startDaily}
-            className="shrink-0 inline-flex items-center justify-center gap-2 min-h-11 px-4 py-2.5 rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold shadow-xs hover:opacity-95 transition-opacity"
-          >
-            <span>{records.length === 0 ? 'Enroll Lesson 1 & Start' : 'Start Daily Review'}</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium">
-          <button
-            type="button"
-            onClick={() => onNavigate('reader', { lessonId: focusLesson.id })}
-            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            Adaptive Reader
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('quiz')}
-            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
-          >
-            <ListChecks className="w-3.5 h-3.5" />
-            Quiz &amp; HSK Mock
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('diagnostic')}
-            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
-          >
-            <Compass className="w-3.5 h-3.5" />
-            Books 1-4 Bridge
-          </button>
-        </div>
-
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden flex flex-col sm:flex-row divide-y divide-[var(--border)] sm:divide-y-0 sm:divide-x">
-          <div className="flex-1 px-4 py-2.5">
-            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Due Today</div>
-            <div className="font-mono text-lg font-bold tabular-nums leading-tight">
-              {formatCount(queueInfo.queue.length)}
-            </div>
-          </div>
-          <div className="flex-1 px-4 py-2.5">
-            <div className="text-[0.6875rem] text-[var(--ink-muted)]">New Today</div>
-            <div className="font-mono text-lg font-bold tabular-nums leading-tight">
-              {formatCount(queueInfo.newTodayCount)}
-            </div>
-          </div>
-          <div className="flex-1 px-4 py-2.5">
-            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Mastered</div>
-            <div className="font-mono text-lg font-bold tabular-nums leading-tight text-[var(--jade-text)]">
-              {formatCount(masteredCount)}
-              <span className="text-xs font-medium text-[var(--ink-muted)]">
-                {' '}
-                / {formatCount(totalLexemes)}
-              </span>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('diagnostic')}
-            className="flex-1 px-4 py-2.5 text-left hover:bg-[var(--surface-muted)] transition-colors"
-          >
-            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Books 1-4 Ready</div>
-            <div className="font-mono text-lg font-bold tabular-nums leading-tight text-[var(--seal-text)]">
-              {formatCount(book5Cleared)}
-              <span className="text-xs font-medium text-[var(--ink-muted)]">
-                {' '}
-                / {formatCount(book5Total)}
-              </span>
-            </div>
-          </button>
-        </div>
-
-        {queueInfo.backlogOverflow > 0 && (
-          <p className="text-[0.6875rem] text-[var(--amber-text)]">
-            Backlog smoother active: {formatCount(queueInfo.backlogOverflow)} extra overdue cards are
-            spread across coming days, and new cards are paused so today stays capped at{' '}
-            {formatCount(settings.maxReviewsPerDay)}.
-          </p>
-        )}
-      </header>
-
-      {/* Core Learning Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Progressive Unit 1-4 Learning Path */}
-        <section className="lg:col-span-7 rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
-          <div className="px-4 sm:px-5 pt-4 pb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-base font-semibold">Progressive Learning Path</h2>
-            <span className="text-[0.6875rem] text-[var(--ink-muted)]">
-              {records.length === 0
-                ? 'Start with Unit 1, Lesson 1'
-                : `${formatCount(masteredCount)} of ${formatCount(totalLexemes)} words mastered`}
+      {/* macOS-style header on canvas */}
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-tight">
+            中文第五册
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] mt-1">
+            <span>Zhongwen Book 5 Studio</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1.5" title={syncTitle}>
+              <span className={`w-2 h-2 rounded-full ${syncDotClass}`} aria-hidden="true" />
+              <span>{syncLabel}</span>
             </span>
           </div>
+        </div>
 
-          {BOOK5_UNITS.map((unit, unitIdx) => {
-            const unitIds = Array.from(
-              new Set(unit.lessons.flatMap(lessonLexemeIds))
-            );
-            const enrolledCount = unitIds.filter((id) => recordMap.has(id)).length;
-            const fullyEnrolled = enrolledCount === unitIds.length;
-            const expanded = expandedUnits.has(unit.number);
-
+        <div
+          role="tablist"
+          aria-label="Book 5 units"
+          className="inline-grid grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] shrink-0"
+        >
+          {BOOK5_UNITS.map((unit) => {
+            const active = selectedUnitNumber === unit.number;
             return (
-              <section
+              <button
                 key={unit.id}
-                className={`border-t border-[var(--border)] ${unitIdx === 0 ? 'border-t-0' : ''}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSelectedUnitNumber(unit.number)}
+                className={`min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs tabular-nums transition-colors ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
               >
-                <div className="flex items-center gap-3 px-4 sm:px-5 py-3.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleUnit(unit.number)}
-                    aria-expanded={expanded}
-                    className="flex-1 min-w-0 flex items-center gap-3 text-left"
-                  >
-                    <ChevronDown
-                      className={`w-4 h-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-200 ${
-                        expanded ? '' : '-rotate-90'
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-baseline gap-2 flex-wrap">
-                        <span className="font-hanzi text-base font-bold">{unit.titleZh}</span>
-                        <span className="text-[0.6875rem] text-[var(--ink-muted)]">
-                          {unit.title}
-                        </span>
-                      </div>
-                      <div className="text-[0.6875rem] text-[var(--ink-muted)] truncate">
-                        {unit.subtitle}
-                      </div>
-                    </div>
-                  </button>
-
-                  <div className="shrink-0 flex items-center gap-2">
-                    <span className="hidden sm:inline font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
-                      {formatCount(enrolledCount)}/{formatCount(unitIds.length)}
-                    </span>
-                    {!fullyEnrolled && (
-                      <button
-                        type="button"
-                        onClick={() => onEnrollUnit(unit.number)}
-                        className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg bg-[var(--seal-soft)] text-[var(--seal-text)] text-[0.6875rem] font-semibold hover:bg-[var(--seal-fill)] hover:text-white transition-colors"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Enroll Unit
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {expanded && (
-                  <div className="px-4 sm:px-5 pb-5">
-                    <div className="relative">
-                      <div
-                        aria-hidden="true"
-                        className="absolute left-[9px] top-3 bottom-3 border-l-2 border-[var(--border)]"
-                      />
-                      <div className="space-y-3">
-                        {unit.lessons.map((lesson) => {
-                          const ids = lessonLexemeIds(lesson);
-                          const lessonEnrolled = ids.filter((id) => recordMap.has(id)).length;
-                          const lessonMastered = ids.filter(
-                            (id) => (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2
-                          ).length;
-                          const ratio = ids.length ? lessonMastered / ids.length : 0;
-                          const fullyEnrolledLesson = lessonEnrolled === ids.length;
-                          const nodeState =
-                            ratio >= 0.8 ? 'mastered' : lessonEnrolled > 0 ? 'active' : 'new';
-
-                          return (
-                            <div key={lesson.id} className="relative pl-8">
-                              <div className="absolute left-0 top-2.5">
-                                {nodeState === 'mastered' ? (
-                                  <span
-                                    className="w-5 h-5 rounded-full bg-[var(--jade-fill)] text-white flex items-center justify-center"
-                                    aria-label="Lesson mastered"
-                                  >
-                                    <Check className="w-3 h-3" />
-                                  </span>
-                                ) : nodeState === 'active' ? (
-                                  <span
-                                    className="w-5 h-5 rounded-full border border-[var(--seal)] bg-[var(--seal-soft)] flex items-center justify-center"
-                                    aria-label="Lesson in progress"
-                                  >
-                                    <PenTool className="w-2.5 h-2.5 text-[var(--seal-text)]" />
-                                  </span>
-                                ) : (
-                                  <span className="block w-5 h-5 rounded-full border border-[var(--border)] bg-[var(--surface)]" />
-                                )}
-                              </div>
-
-                              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5">
-                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <div className="flex items-baseline gap-2 flex-wrap">
-                                      <span className="font-mono text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
-                                        L{lesson.number}
-                                      </span>
-                                      <span className="font-hanzi text-lg font-bold">
-                                        {lesson.title}
-                                      </span>
-                                      <span className="text-[0.6875rem] text-[var(--ink-muted)]">
-                                        {lesson.titleEn}
-                                      </span>
-                                    </div>
-                                    <div className="text-[0.6875rem] text-[var(--ink-muted)] mt-0.5">
-                                      {lessonMastered > 0
-                                        ? `${formatCount(lessonMastered)} of ${formatCount(ids.length)} words mastered`
-                                        : `${formatCount(ids.length)} words to learn`}
-                                    </div>
-                                  </div>
-                                  {fullyEnrolledLesson && (
-                                    <span className="text-[0.6875rem] font-semibold text-[var(--jade-text)]">
-                                      In FSRS
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="mt-2.5 h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
-                                  <div
-                                    className="h-full w-full origin-left rounded-full bg-[var(--jade)] transition-transform duration-300"
-                                    style={{ transform: `scaleX(${ratio})` }}
-                                  />
-                                </div>
-
-                                <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigate('reader', { lessonId: lesson.id })}
-                                    className="inline-flex items-center justify-center gap-1 min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-medium transition-colors"
-                                  >
-                                    <BookOpen className="w-3.5 h-3.5" />
-                                    Read
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigate('hanzi', { lessonId: lesson.id })}
-                                    className="inline-flex items-center justify-center gap-1 min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-medium transition-colors"
-                                  >
-                                    <Layers className="w-3.5 h-3.5" />
-                                    Hanzi
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onNavigate('workshop', {
-                                        lessonId: lesson.id,
-                                        workshopTab: 'zaoju',
-                                      })
-                                    }
-                                    className="inline-flex items-center justify-center gap-1 min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-medium transition-colors"
-                                  >
-                                    <PenTool className="w-3.5 h-3.5" />
-                                    Write
-                                  </button>
-                                  {fullyEnrolledLesson ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => onNavigate('quiz', { lessonId: lesson.id })}
-                                      className="inline-flex items-center justify-center gap-1 min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-medium transition-colors"
-                                    >
-                                      <ListChecks className="w-3.5 h-3.5" />
-                                      Quiz
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => onEnrollLesson(lesson.id)}
-                                      className="inline-flex items-center justify-center gap-1 min-h-11 rounded-lg bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--seal-fill)] hover:text-white text-xs font-semibold transition-colors"
-                                    >
-                                      <Plus className="w-3.5 h-3.5" />
-                                      Enroll
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Unit Review milestone */}
-                      <div className="relative pl-8 pt-3">
-                        <div className="absolute left-0 top-4 w-5 h-5 rounded-full border border-[var(--seal)]/50 bg-[var(--surface)] flex items-center justify-center">
-                          <ListChecks className="w-2.5 h-2.5 text-[var(--seal-text)]" />
-                        </div>
-                        <div className="rounded-xl border border-dashed border-[var(--border)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-semibold">
-                              Unit {unit.number} Review · 综合练习
-                            </div>
-                            <div className="text-[0.6875rem] text-[var(--ink-muted)]">
-                              Dictation, cloze, word order &amp; pronunciation check
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onNavigate('workshop', {
-                                  workshopTab: 'reviews',
-                                  reviewId: unit.reviewId,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg bg-[var(--surface-muted)] hover:bg-[var(--border)] text-[0.6875rem] font-semibold transition-colors"
-                            >
-                              Open Review
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onNavigate('quiz')}
-                              className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-[0.6875rem] font-semibold transition-colors"
-                            >
-                              Review Quiz
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
+                Unit {unit.number}
+              </button>
             );
           })}
+        </div>
+      </header>
 
-          {/* Capstone bar below Unit 4 */}
-          <div className="border-t border-[var(--border)] bg-[var(--ink)] text-[var(--bg)] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-semibold">Final Review &amp; HSK Capstone</div>
-              <div className="text-[0.6875rem] opacity-70">All 12 lessons, 4 units</div>
+      {/* Primary focus card */}
+      <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-[var(--ink-muted)]">
+              Continue Studying · Unit {activeUnitNumber}, Lesson {focusLesson.number}
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  onNavigate('workshop', { workshopTab: 'reviews', reviewId: 'final-review' })
-                }
-                className="inline-flex items-center min-h-9 px-3 rounded-lg border border-[var(--bg)]/30 hover:border-[var(--bg)]/60 text-[0.6875rem] font-semibold transition-colors"
-              >
-                Final Review
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('quiz')}
-                className="inline-flex items-center min-h-9 px-3 rounded-lg bg-[var(--bg)] text-[var(--ink)] text-[0.6875rem] font-semibold"
-              >
-                HSK Capstone Mock
-              </button>
+            <h2 className="font-hanzi text-xl sm:text-2xl font-semibold text-[var(--ink)] mt-0.5">
+              第{focusLesson.number}课 {focusLesson.title}
+            </h2>
+            <div className="text-sm text-[var(--ink-muted)]">{focusLesson.titleEn}</div>
+          </div>
+
+          <div className="sm:text-right shrink-0">
+            <div className="text-[var(--ink)]">
+              <span className="text-2xl font-semibold tabular-nums">{knownPct}%</span>
+              <span className="text-sm font-normal text-[var(--ink-muted)]"> known</span>
+            </div>
+            <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+              {formatCount(focusMastered)}/{formatCount(focusIds.length)} new words mastered
             </div>
           </div>
-        </section>
+        </div>
 
-        {/* Words for Today */}
-        <section className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col self-start">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          {steps.map((step, index) => (
+            <button
+              key={step.key}
+              type="button"
+              onClick={step.onClick}
+              className="group flex items-center justify-between sm:flex-col sm:items-start gap-2 p-3 min-h-[52px] rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)] hover:bg-[var(--surface)] text-left transition-colors"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {step.completed ? (
+                  <span className="w-5 h-5 rounded-full bg-[var(--jade-fill)] text-white flex items-center justify-center shrink-0">
+                    <Check className="w-3 h-3" />
+                  </span>
+                ) : (
+                  <span className="w-5 h-5 rounded-full border border-[var(--border)] flex items-center justify-center shrink-0 text-[0.6875rem] font-mono tabular-nums text-[var(--ink-muted)] group-hover:border-[var(--accent)] group-hover:text-[var(--ink)] transition-colors">
+                    {index + 1}
+                  </span>
+                )}
+                <span className="text-xs font-semibold text-[var(--ink)]">{step.label}</span>
+              </div>
+              <div className="flex items-center gap-2 sm:w-full sm:justify-between min-w-0">
+                <span className="text-[0.6875rem] text-[var(--ink-muted)] tabular-nums truncate">
+                  {step.sub}
+                </span>
+                <ChevronRight className="w-4 h-4 shrink-0 text-[var(--ink-muted)] group-hover:text-[var(--ink)] transition-colors" />
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Secondary row */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Today's FSRS queue */}
+        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-base font-semibold">Words for Today · 今日词汇</h2>
-            <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
-              {formatCount(todayWords.length)}
+            <h2 className="text-sm font-semibold text-[var(--ink)]">Today’s FSRS Queue</h2>
+            <span className="text-xs text-[var(--ink-muted)] tabular-nums">
+              {formatCount(masteredCount)}/{formatCount(totalLexemes)} mastered
             </span>
           </div>
-          <p className="text-xs text-[var(--ink-muted)] mt-1">
-            Due reviews first, topped up from {focusLesson.title}.
-          </p>
 
-          <div className="mt-4 divide-y divide-[var(--border)] border-y border-[var(--border)]">
-            {todayWords.map((entry) => {
-              const isSingleHanzi = Array.from(entry.word).length === 1;
-              return (
-                <div key={entry.lexemeId} className="flex items-center gap-3 py-2.5">
-                  <div className="w-14 sm:w-16 shrink-0">
+          <div>
+            <div className="flex items-baseline gap-2">
+              <span className="text-4xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
+                {formatCount(queueInfo.queue.length)}
+              </span>
+              <span className="text-sm text-[var(--ink-muted)]">cards due</span>
+            </div>
+            <div className="text-xs text-[var(--ink-muted)] mt-1">
+              {formatCount(queueInfo.newTodayCount)} new today
+            </div>
+            {queueInfo.backlogOverflow > 0 && (
+              <p className="text-[0.6875rem] text-[var(--amber-text)] mt-2">
+                Backlog smoother active: {formatCount(queueInfo.backlogOverflow)} extra overdue
+                cards spread across coming days, capped at{' '}
+                {formatCount(settings.maxReviewsPerDay)} reviews today.
+              </p>
+            )}
+          </div>
+
+          {todayWords.length > 0 && (
+            <details>
+              <summary className="cursor-pointer text-xs text-[var(--accent-text)] font-medium select-none py-1">
+                Preview {formatCount(todayWords.length)} queued words
+              </summary>
+              <div className="divide-y divide-[var(--border)] mt-2 border-t border-[var(--border)]">
+                {todayWords.slice(0, 5).map((entry) => (
+                  <div key={entry.lexemeId} className="flex items-center gap-3 py-2">
                     <ToneColoredWord
                       text={entry.word}
                       tones={entry.tones}
                       enabled={settings.toneColors}
-                      className="font-hanzi text-2xl sm:text-3xl font-bold leading-none"
+                      className="font-hanzi text-base font-semibold text-[var(--ink)] shrink-0"
                     />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className="text-sm font-semibold text-[var(--ink)] line-clamp-2 leading-snug"
-                      title={entry.gloss}
-                    >
-                      {entry.gloss}
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="text-xs text-[var(--ink)] line-clamp-2 leading-snug"
+                        title={entry.gloss}
+                      >
+                        {entry.gloss}
+                      </div>
+                      <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] truncate">
+                        {entry.pinyin}
+                      </div>
                     </div>
-                    <div className="text-xs font-mono text-[var(--seal-text)] truncate">
-                      {entry.pinyin}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
                         playMandarinAudio({ text: entry.word, voice: settings.voiceGender })
                       }
                       aria-label={`Play ${entry.word}`}
-                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--seal-text)] transition-colors"
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--seal-text)] transition-colors"
                     >
                       <Volume2 className="w-4 h-4" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        isSingleHanzi
-                          ? onNavigate('hanzi', {
-                              lessonId: entry.lessonId,
-                              char: entry.word,
-                              hanziMode: 'lesson',
-                            })
-                          : onNavigate('reader', { lessonId: entry.lessonId })
-                      }
-                      aria-label={isSingleHanzi ? `Study strokes for ${entry.word}` : `Read ${entry.word} in context`}
-                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
-                    >
-                      {isSingleHanzi ? (
-                        <PenTool className="w-4 h-4" />
-                      ) : (
-                        <BookOpen className="w-4 h-4" />
-                      )}
-                    </button>
                   </div>
-                </div>
-              );
-            })}
-
-            {todayWords.length === 0 && (
-              <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                Enroll a lesson to seed today&apos;s vocabulary.
-              </p>
-            )}
-          </div>
+                ))}
+              </div>
+            </details>
+          )}
 
           <button
             type="button"
             onClick={startDaily}
-            className="mt-4 w-full inline-flex items-center justify-center gap-2 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold hover:opacity-95 transition-opacity"
+            className="w-full inline-flex items-center justify-center gap-2 min-h-11 px-4 rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold hover:opacity-95 transition-opacity"
           >
-            <BookOpen className="w-4 h-4" />
-            <span>Learn Today&apos;s Words</span>
+            <span>
+              {records.length === 0 ? 'Enroll Lesson 1 & Start Review' : 'Start Review'}
+            </span>
+            <ArrowRight className="w-4 h-4" />
           </button>
-          <p className="text-[0.6875rem] text-[var(--ink-muted)] mt-2">
-            {book5FlaggedCount > 0
-              ? `${formatCount(book5FlaggedCount)} prereq characters flagged for Pinyin & FSRS.`
-              : 'All flagged prereqs cleared.'}
+        </section>
+
+        {/* Four Strands 7-day balance */}
+        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--ink)]">Four Strands · 7-Day Balance</h2>
+            {logs.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => onNavigate(lowestStrand.targetTab)}
+                className="min-h-[44px] inline-flex items-center text-xs font-medium text-[var(--accent-text)] hover:underline"
+              >
+                Boost {lowestStrand.short}
+              </button>
+            ) : (
+              <span className="text-xs text-[var(--ink-muted)]">Target 25% each</span>
+            )}
+          </div>
+
+          <div className="space-y-3.5">
+            {STRAND_META.map((s) => {
+              const val = strands[s.key];
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => onNavigate(s.targetTab)}
+                  className="w-full text-left group space-y-1.5"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-medium text-[var(--ink)] group-hover:text-[var(--accent-text)] transition-colors">
+                      {s.label}
+                    </span>
+                    <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                      {val.pct}% · {formatCount(val.minutes)}m
+                    </span>
+                  </div>
+                  <div className="relative h-[3px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                    <div
+                      className="h-full w-full origin-left rounded-full transition-transform duration-300"
+                      style={{
+                        transform: `scaleX(${Math.min(1, val.pct / 100)})`,
+                        backgroundColor: s.color,
+                      }}
+                    />
+                    <div
+                      className="absolute inset-y-0 w-px bg-[var(--ink-muted)]/50"
+                      style={{ left: '25%' }}
+                      aria-hidden="true"
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-[0.6875rem] text-[var(--ink-muted)]">
+            Balances FSRS review with reading, shadowing, and 造句 output.
           </p>
         </section>
       </div>
 
-      {/* Four Strands Balance Strip */}
-      <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold">Paul Nation&apos;s Four Strands (7-Day Balance)</h2>
-            <p className="text-xs text-[var(--ink-muted)]">
-              Target = 25% each. Keeps flashcards balanced with reading, shadowing, and 造句 output.
-            </p>
+      {/* Curriculum list */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="text-xs font-semibold text-[var(--ink-muted)] min-w-0">
+            Unit {selectedUnit.number} · {selectedUnit.titleZh}
+            <span className="hidden sm:inline font-normal"> — {selectedUnit.subtitle}</span>
           </div>
-          {logs.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => onNavigate(lowestStrand.targetTab)}
-              className="text-xs font-semibold text-[var(--seal-text)] hover:underline inline-flex items-center gap-1"
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              Boost {lowestStrand.label} ({strands[lowestStrand.key].pct}%)
-            </button>
-          ) : (
-            <span className="text-xs text-[var(--ink-muted)]">
-              Start reading, reviewing, or writing 造句 to track your balance
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
+              {formatCount(unitEnrolled)}/{formatCount(unitIds.length)} enrolled
             </span>
-          )}
+            {!unitFullyEnrolled && (
+              <button
+                type="button"
+                onClick={() => onEnrollUnit(selectedUnit.number)}
+                className="min-h-[44px] px-2 text-xs font-semibold text-[var(--accent-text)] hover:underline inline-flex items-center gap-1"
+              >
+                Enroll Unit
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-4 divide-y divide-[var(--border)] sm:divide-y-0 sm:divide-x">
-          {STRAND_META.map((s) => {
-            const val = strands[s.key];
+        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
+          {selectedUnit.lessons.map((lesson) => {
+            const ids = lessonLexemeIds(lesson);
+            const lessonEnrolled = ids.filter((id) => recordMap.has(id)).length;
+            const lessonMastered = ids.filter(
+              (id) => (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2
+            ).length;
+            const ratio = ids.length ? lessonMastered / ids.length : 0;
+            const fullyEnrolledLesson = lessonEnrolled === ids.length;
+
             return (
               <div
-                key={s.key}
-                className="py-3 sm:py-0 sm:px-4 sm:first:pl-0 sm:last:pr-0 space-y-2"
+                key={lesson.id}
+                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
               >
-                <div className="flex items-baseline justify-between gap-2">
-                  <div className="text-xs font-semibold">{s.label}</div>
-                  <div className="font-mono text-xs tabular-nums">
-                    <span className="font-bold">{val.pct}%</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('reader', { lessonId: lesson.id })}
+                  className="flex-1 min-w-0 flex items-center gap-3 text-left min-h-[48px]"
+                >
+                  {ratio >= 0.8 ? (
+                    <span className="w-5 h-5 rounded-full bg-[var(--jade-fill)] text-white flex items-center justify-center shrink-0">
+                      <Check className="w-3 h-3" />
+                    </span>
+                  ) : lessonEnrolled > 0 ? (
+                    <span className="w-5 h-5 rounded-full border border-[var(--accent)] flex items-center justify-center shrink-0">
+                      <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />
+                    </span>
+                  ) : (
+                    <span className="w-5 h-5 rounded-full border border-[var(--border)] shrink-0" />
+                  )}
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline flex-wrap gap-x-1.5">
+                      <span className="font-mono text-xs text-[var(--ink-muted)] mr-0.5">
+                        L{lesson.number}
+                      </span>
+                      <span className="font-hanzi text-base font-semibold text-[var(--ink)]">
+                        {lesson.title}
+                      </span>
+                      <span className="text-xs text-[var(--ink-muted)] hidden sm:inline">
+                        {lesson.titleEn}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <span className="text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
+                        {lessonMastered > 0
+                          ? `${formatCount(lessonMastered)}/${formatCount(ids.length)} mastered`
+                          : `${formatCount(ids.length)} words`}
+                      </span>
+                      {lessonMastered > 0 && (
+                        <span className="relative w-16 h-[3px] rounded-full bg-[var(--surface-muted)] overflow-hidden shrink-0">
+                          <span
+                            className="block h-full w-full origin-left rounded-full bg-[var(--jade)] transition-transform duration-300"
+                            style={{ transform: `scaleX(${ratio})` }}
+                          />
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className="text-[0.6875rem] text-[var(--ink-muted)]">{s.sub}</div>
-                <div className="relative h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
-                  <div
-                    className="h-full w-full origin-left rounded-full transition-transform duration-300"
-                    style={{
-                      transform: `scaleX(${Math.min(1, val.pct / 100)})`,
-                      backgroundColor: s.color,
-                    }}
-                  />
-                  <div
-                    className="absolute top-0 bottom-0 w-0.5 bg-[var(--ink)] opacity-60"
-                    style={{ left: '25%' }}
-                    title="25% optimal target"
-                  />
-                </div>
-                <div className="font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
-                  {formatCount(val.minutes)}m
+                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('reader', { lessonId: lesson.id })}
+                    className="min-h-[44px] px-2.5 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+                  >
+                    Read
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('hanzi', { lessonId: lesson.id })}
+                    className="min-h-[44px] px-2.5 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+                  >
+                    Write
+                  </button>
+                  {fullyEnrolledLesson ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onNavigate('quiz', { quizId: lesson.id, lessonId: lesson.id })
+                      }
+                      className="min-h-[44px] px-2.5 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+                    >
+                      Quiz
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onEnrollLesson(lesson.id)}
+                      className="min-h-[44px] px-3 rounded-lg bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold hover:bg-[var(--seal-fill)] hover:text-white transition-colors"
+                    >
+                      Enroll
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
+
+          {/* Unit review row */}
+          <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-3 min-w-0">
+              <ListChecks className="w-5 h-5 text-[var(--ink-muted)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--ink)]">
+                  Unit {selectedUnit.number} Review · 综合练习
+                </div>
+                <div className="text-xs text-[var(--ink-muted)]">
+                  Dictation, cloze, word order &amp; pronunciation
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  onNavigate('workshop', {
+                    workshopTab: 'reviews',
+                    reviewId: selectedUnit.reviewId,
+                  })
+                }
+                className="min-h-[44px] px-2.5 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+              >
+                Open Review
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('quiz', { quizId: selectedUnit.reviewId })}
+                className="min-h-[44px] px-2.5 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+              >
+                Quiz
+              </button>
+            </div>
+          </div>
         </div>
-      </section>
+      </div>
+
+      {/* Capstone row */}
+      <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-sm font-semibold text-[var(--ink)]">
+            Final Review &amp; HSK Capstone
+          </div>
+          <div className="text-xs text-[var(--ink-muted)]">总练习 · All 12 lessons, 4 units</div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate('workshop', { workshopTab: 'reviews', reviewId: 'final-review' })
+            }
+            className="min-h-[44px] px-2.5 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+          >
+            Final Review
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('quiz', { quizId: 'hsk-book5-full' })}
+            className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-[var(--accent-text)] hover:underline"
+          >
+            HSK Mock
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

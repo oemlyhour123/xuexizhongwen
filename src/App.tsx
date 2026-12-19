@@ -88,6 +88,16 @@ export function App() {
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingScrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingScrollTimerRef.current !== null) {
+        window.clearTimeout(pendingScrollTimerRef.current);
+        pendingScrollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const pushRouteUrl = useCallback((state: AppRouteState, replace = false) => {
     if (typeof window === 'undefined') return;
@@ -276,8 +286,13 @@ export function App() {
       quizId?: string;
       hanziMode?: 'lesson' | 'contrast';
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
+      scrollToId?: string;
     }
   ) => {
+    if (pendingScrollTimerRef.current !== null) {
+      window.clearTimeout(pendingScrollTimerRef.current);
+      pendingScrollTimerRef.current = null;
+    }
     const nextLessonId = opts?.lessonId ?? lessonId;
     const nextChar =
       opts?.char !== undefined ? opts.char : opts?.lessonId ? undefined : hanziChar;
@@ -309,6 +324,32 @@ export function App() {
       reviewId: nextReviewId,
       quizId: tab === 'quiz' ? nextQuizId : undefined,
     });
+
+    if (opts?.scrollToId) {
+      const scrollId = opts.scrollToId;
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+      let attempts = 0;
+      const tryScroll = () => {
+        const el = document.getElementById(scrollId);
+        if (el) {
+          pendingScrollTimerRef.current = null;
+          el.scrollIntoView({
+            behavior: prefersReduced ? 'auto' : 'smooth',
+            block: 'start',
+          });
+          return;
+        }
+        attempts += 1;
+        if (attempts < 15) {
+          pendingScrollTimerRef.current = window.setTimeout(tryScroll, 60);
+        } else {
+          pendingScrollTimerRef.current = null;
+        }
+      };
+      pendingScrollTimerRef.current = window.setTimeout(tryScroll, 60);
+    }
   };
 
   if (!ready) {
@@ -322,6 +363,7 @@ export function App() {
   return (
     <Layout
       activeTab={activeTab}
+      onNavigate={handleNavigate}
       onSelectTab={(t) => {
         if (t === 'quiz') {
           handleNavigate('quiz');
@@ -357,6 +399,10 @@ export function App() {
             onNavigate={handleNavigate}
             onEnrollLesson={handleEnrollLesson}
             onEnrollUnit={handleEnrollUnit}
+            storagePersisted={storagePersisted}
+            cloudEmail={cloudEmail}
+            cloudLastSynced={cloudLastSynced}
+            cloudSyncing={cloudSyncing}
           />
         )}
 

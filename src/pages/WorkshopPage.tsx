@@ -590,7 +590,10 @@ export function WorkshopPage({
           )}
 
           {/* Book 5 Measure Word Reference Card */}
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+          <section
+            id="measure-words-reference"
+            className="scroll-mt-20 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3"
+          >
             <div className="flex items-baseline justify-between gap-2">
               <h2 className="text-base font-semibold">
                 Book 5 Measure Word Quick Reference (量词表 · {formatCount(BOOK5_MEASURE_WORD_REFERENCE.length)} MWs)
