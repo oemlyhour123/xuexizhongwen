@@ -24,14 +24,9 @@ export interface StrokeQuizCanvasProps {
   onComplete?: (summary: StrokeQuizSummary) => void;
 }
 
-function prefersDark(theme: StrokeQuizCanvasProps['theme']): boolean {
-  if (theme === 'dark') return true;
-  if (theme === 'light') return false;
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  );
+function readCssColor(varName: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(varName).trim() || fallback;
 }
 
 /** Remounts per word so a new card can never inherit stale stroke state. */
@@ -66,6 +61,12 @@ function StrokeQuizCanvasInner({
   const [quizNonce, setQuizNonce] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState('Trace each stroke in order');
+  const [systemDark, setSystemDark] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
 
   const totalMistakesRef = useRef(0);
   const hintsRef = useRef(0);
@@ -82,6 +83,18 @@ function StrokeQuizCanvasInner({
     setOutlineOn(next);
   }, [mode]);
 
+  // Track OS color scheme while the app theme is set to "system".
+  useEffect(() => {
+    if (theme !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    setSystemDark(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [theme]);
+
   useEffect(() => {
     if (disabled || chars.length === 0) return;
     const el = containerRef.current;
@@ -94,19 +107,32 @@ function StrokeQuizCanvasInner({
     setStrokeNum(0);
     setTotalStrokes(0);
 
-    const isDark = prefersDark(theme);
+    const isDark = theme === 'dark' || (theme === 'system' && systemDark);
+    const strokeColor = readCssColor(
+      '--canvas-stroke',
+      isDark ? 'rgb(245, 245, 247)' : 'rgb(29, 29, 31)'
+    );
+    const outlineColor = readCssColor(
+      '--canvas-outline',
+      isDark ? 'rgb(58, 58, 60)' : 'rgb(209, 209, 214)'
+    );
+    const drawingColor = readCssColor(
+      '--canvas-drawing',
+      isDark ? 'rgb(77, 166, 255)' : 'rgb(0, 113, 227)'
+    );
+    const canvasSize = Math.max(160, Math.min(size, Math.floor(el.clientWidth || size)));
     let writer: HanziWriter;
     try {
       writer = HanziWriter.create(el, char, {
-        width: size,
-        height: size,
+        width: canvasSize,
+        height: canvasSize,
         padding: 12,
         showOutline: outlineRef.current,
         showCharacter: false,
-        strokeColor: isDark ? '#F2EFE9' : '#1C1917',
-        outlineColor: isDark ? '#3F3A34' : '#D6CFC4',
-        drawingColor: isDark ? '#60A5FA' : '#1D4ED8',
-        drawingWidth: Math.max(12, Math.round(size / 12)),
+        strokeColor,
+        outlineColor,
+        drawingColor,
+        drawingWidth: Math.max(12, Math.round(canvasSize / 12)),
         leniency: 1.2,
         charDataLoader: (ch, onLoad, onError) => {
           offlineCharDataLoader(
@@ -222,7 +248,7 @@ function StrokeQuizCanvasInner({
       el.innerHTML = '';
       if (writerRef.current === writer) writerRef.current = null;
     };
-  }, [chars, charIndex, theme, mode, size, disabled, quizNonce, word]);
+  }, [chars, charIndex, theme, systemDark, mode, size, disabled, quizNonce, word]);
 
   const handleHint = () => {
     if (disabled || completedRef.current) return;
@@ -307,11 +333,11 @@ function StrokeQuizCanvasInner({
             <span
               key={`${ch}-${index}`}
               aria-label={`Character ${index + 1}: ${done ? 'completed' : 'not yet written'}`}
-              className={`inline-flex items-center justify-center min-w-[40px] h-10 px-2 rounded-xl border font-kaiti text-xl font-bold ${
+              className={`inline-flex items-center justify-center min-w-[40px] h-10 px-2 rounded-xl border font-hanzi text-xl font-bold ${
                 done
-                  ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
+                  ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
                   : current
-                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
+                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
                     : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
               }`}
             >
@@ -321,26 +347,26 @@ function StrokeQuizCanvasInner({
         })}
       </div>
 
-      <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono text-[var(--ink-muted)]">
+      <div className="flex flex-wrap items-center justify-center gap-2 text-[0.6875rem] font-mono text-[var(--ink-muted)]">
         <span className="px-2 py-1 rounded-lg bg-[var(--surface-muted)]">
           Stroke {strokeNum} / {totalStrokes || '—'}
         </span>
         <span
           className={`px-2 py-1 rounded-lg ${
             totalMistakes > 0
-              ? 'bg-[var(--seal-soft)] text-[var(--seal)]'
+              ? 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
               : 'bg-[var(--surface-muted)]'
           }`}
         >
           Mistakes {totalMistakes}
         </span>
         {hintsUsed > 0 && (
-          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber)]">
+          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber-text)]">
             Hints {hintsUsed}
           </span>
         )}
         {strict && (
-          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber)]">
+          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber-text)]">
             Strict
           </span>
         )}
@@ -348,12 +374,15 @@ function StrokeQuizCanvasInner({
 
       <div className="flex justify-center">
         <div
-          className="relative rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden"
-          style={{ width: size, height: size, maxWidth: '100%' }}
+          className="relative w-full aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden"
+          style={{ maxWidth: size }}
         >
-          <div ref={containerRef} className="hanzi-canvas w-full h-full" />
+          <div
+            ref={containerRef}
+            className="hanzi-canvas w-full h-full [&>svg]:w-full [&>svg]:h-full"
+          />
           {loadError && (
-            <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg)]/95 p-4 text-center text-xs text-[var(--seal)]">
+            <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg)]/95 p-4 text-center text-xs text-[var(--seal-text)]">
               {loadError}
             </div>
           )}
@@ -365,7 +394,7 @@ function StrokeQuizCanvasInner({
         </div>
       </div>
 
-      <p className="text-center text-[11px] text-[var(--ink-muted)]" aria-live="polite">
+      <p className="text-center text-[0.6875rem] text-[var(--ink-muted)]" aria-live="polite">
         {status}
       </p>
 
@@ -417,7 +446,7 @@ function ControlButton({
       aria-pressed={pressed}
       className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-40 ${
         pressed
-          ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
+          ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
           : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
       }`}
     >

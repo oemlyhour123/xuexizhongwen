@@ -20,6 +20,8 @@ import {
   type PrereqStatusRecord,
 } from '../lib/db.ts';
 
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
 type FilterMode =
   | 'book5'
   | 'unit1'
@@ -132,7 +134,9 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
       {/* Header Summary */}
       <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold">Books 1–4 Readiness Bridge ({PREREQS_CATALOG.length} entries)</h1>
+          <h1 className="text-xl font-bold">
+            Books 1–4 Readiness Bridge ({formatCount(PREREQS_CATALOG.length)} entries)
+          </h1>
           <p className="text-xs text-[var(--ink-muted)] mt-1">
             Book 5 removes Pinyin on prior characters. Triage what you know: <strong>Known</strong>{' '}
             hides Pinyin in Adaptive Reader; <strong>Need Review</strong> keeps Pinyin visible + adds to FSRS.
@@ -140,18 +144,20 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
         </div>
         <div className="flex gap-3 text-center shrink-0">
           <div className="px-3 py-2 rounded-xl bg-[var(--jade-soft)]">
-            <div className="font-mono font-bold text-base text-[var(--jade)]">
-              {book5Cleared}/{book5Total}
+            <div className="font-mono font-bold text-base text-[var(--jade-text)]">
+              {formatCount(book5Cleared)}/{formatCount(book5Total)}
             </div>
-            <div className="text-[10px] text-[var(--ink-muted)]">Book 5 Ready</div>
+            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Book 5 Ready</div>
           </div>
           <div className="px-3 py-2 rounded-xl bg-[var(--surface-muted)]">
-            <div className="font-mono font-bold text-base">{knownCount}</div>
-            <div className="text-[10px] text-[var(--ink-muted)]">Known</div>
+            <div className="font-mono font-bold text-base">{formatCount(knownCount)}</div>
+            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Known</div>
           </div>
           <div className="px-3 py-2 rounded-xl bg-[var(--amber-soft)]">
-            <div className="font-mono font-bold text-base text-[var(--amber)]">{reviewCount}</div>
-            <div className="text-[10px] text-[var(--ink-muted)]">Flagged</div>
+            <div className="font-mono font-bold text-base text-[var(--amber-text)]">
+              {formatCount(reviewCount)}
+            </div>
+            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Flagged</div>
           </div>
         </div>
       </div>
@@ -161,17 +167,17 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              { id: 'book5', label: `Book 5 Prereqs (${book5Total})` },
-              { id: 'unit1', label: `U1 (${unitCount(1)})` },
-              { id: 'unit2', label: `U2 (${unitCount(2)})` },
-              { id: 'unit3', label: `U3 (${unitCount(3)})` },
-              { id: 'unit4', label: `U4 (${unitCount(4)})` },
+              { id: 'book5', label: `Book 5 Prereqs (${formatCount(book5Total)})` },
+              { id: 'unit1', label: `U1 (${formatCount(unitCount(1))})` },
+              { id: 'unit2', label: `U2 (${formatCount(unitCount(2))})` },
+              { id: 'unit3', label: `U3 (${formatCount(unitCount(3))})` },
+              { id: 'unit4', label: `U4 (${formatCount(unitCount(4))})` },
               { id: 'book1', label: 'Book 1' },
               { id: 'book2', label: 'Book 2' },
               { id: 'book3', label: 'Book 3' },
               { id: 'book4', label: 'Book 4' },
-              { id: 'flagged', label: `Flagged (${reviewCount})` },
-              { id: 'all', label: `All (${UNIQUE_PREREQ_CATALOG.length})` },
+              { id: 'flagged', label: `Flagged (${formatCount(reviewCount)})` },
+              { id: 'all', label: `All (${formatCount(UNIQUE_PREREQ_CATALOG.length)})` },
             ] as const
           ).map((f) => (
             <button
@@ -183,7 +189,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               }}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
                 filter === f.id
-                  ? 'bg-[var(--seal)] text-white border-[var(--seal)]'
+                  ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
                   : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
               }`}
             >
@@ -224,17 +230,18 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               <span>
                 Book {activeFlashCard.book} · L{activeFlashCard.lesson}
                 {activeFlashCard.inUnits && activeFlashCard.inUnits.length > 0 && (
-                  <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal)] font-semibold">
+                  <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold">
                     In Book 5 ({activeFlashCard.inUnits.map((u) => `U${u}`).join(', ')})
                   </span>
                 )}
               </span>
               <span className="font-mono">
-                {(flashIndex % unassessedQueue.length) + 1} / {unassessedQueue.length}
+                {formatCount((flashIndex % unassessedQueue.length) + 1)} /{' '}
+                {formatCount(unassessedQueue.length)}
               </span>
             </div>
 
-            <div className="font-kaiti text-7xl font-bold py-2">
+            <div className="font-hanzi text-7xl font-bold py-2">
               <ToneColoredWord
                 text={activeFlashCard.char}
                 tones={[activeFlashCard.tone]}
@@ -244,10 +251,10 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
 
             {peekPinyin ? (
               <div className="space-y-1">
-                <div className="font-mono text-lg font-semibold text-[var(--seal)]">
+                <div className="font-mono text-lg font-semibold text-[var(--seal-text)]">
                   {activeFlashCard.pinyin}
                   {activeFlashCard.traditional && (
-                    <span className="ml-2 text-sm text-[var(--ink-muted)] font-kaiti">
+                    <span className="ml-2 text-sm text-[var(--ink-muted)] font-hanzi">
                       (繁: {activeFlashCard.traditional})
                     </span>
                   )}
@@ -272,7 +279,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               <button
                 type="button"
                 onClick={() => handleMark(activeFlashCard.char, 'needs-review')}
-                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber)] text-xs font-bold"
+                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber-text)] text-xs font-bold"
               >
                 <AlertTriangle className="w-4 h-4" />
                 Need Pinyin + FSRS [R]
@@ -280,7 +287,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               <button
                 type="button"
                 onClick={() => handleMark(activeFlashCard.char, 'known')}
-                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade)] text-xs font-bold"
+                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade-text)] text-xs font-bold"
               >
                 <Check className="w-4 h-4" />
                 I Know This [K]
@@ -289,7 +296,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
           </div>
         ) : (
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-2">
-            <CheckCircle2 className="w-7 h-7 text-[var(--jade)] mx-auto" />
+            <CheckCircle2 className="w-7 h-7 text-[var(--jade-text)] mx-auto" />
             <p className="text-sm font-semibold">No matching characters in this filter.</p>
           </div>
         )
@@ -311,10 +318,10 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
             <button
               type="button"
               onClick={handleBulkKnown}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--jade-soft)] text-[var(--jade)] text-xs font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--jade-soft)] text-[var(--jade-text)] text-xs font-semibold"
             >
               <CheckCheck className="w-3.5 h-3.5" />
-              Mark Filtered ({filteredChars.length}) as Known
+              Mark Filtered ({formatCount(filteredChars.length)}) as Known
             </button>
           </div>
 
@@ -339,8 +346,10 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
                       className="text-left"
                       title="Hear pronunciation"
                     >
-                      <span className="font-kaiti text-2xl font-bold">{item.char}</span>
-                      <span className="block text-[11px] font-mono text-[var(--seal)]">{item.pinyin}</span>
+                      <span className="font-hanzi text-2xl font-bold">{item.char}</span>
+                      <span className="block text-[0.6875rem] font-mono text-[var(--seal-text)]">
+                        {item.pinyin}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -352,15 +361,20 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
                     </button>
                   </div>
 
-                  <div className="text-[11px] text-[var(--ink-muted)] line-clamp-1">{item.gloss}</div>
+                  <div
+                    className="text-[0.6875rem] text-[var(--ink-muted)] line-clamp-2"
+                    title={item.gloss}
+                  >
+                    {item.gloss}
+                  </div>
 
                   <div className="grid grid-cols-2 gap-1 pt-1">
                     <button
                       type="button"
                       onClick={() => handleMark(item.char, 'known')}
-                      className={`py-1 rounded text-[10px] font-semibold ${
+                      className={`py-1 rounded text-[0.6875rem] font-semibold ${
                         st === 'known'
-                          ? 'bg-[var(--jade)] text-white'
+                          ? 'bg-[var(--jade-fill)] text-white'
                           : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                       }`}
                     >
@@ -369,9 +383,9 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
                     <button
                       type="button"
                       onClick={() => handleMark(item.char, 'needs-review')}
-                      className={`py-1 rounded text-[10px] font-semibold ${
+                      className={`py-1 rounded text-[0.6875rem] font-semibold ${
                         st === 'needs-review'
-                          ? 'bg-[var(--amber)] text-white'
+                          ? 'bg-[var(--amber-fill)] text-white'
                           : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                       }`}
                     >

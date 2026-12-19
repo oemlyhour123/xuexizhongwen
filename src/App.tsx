@@ -231,10 +231,9 @@ export function App() {
       const isDark =
         settings.theme === 'dark' || (settings.theme === 'system' && Boolean(mql?.matches));
       root.classList.toggle('dark', isDark);
+      const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
       const themeMeta = document.getElementById('app-theme-color');
-      if (themeMeta) {
-        themeMeta.setAttribute('content', isDark ? '#121110' : '#FAF8F4');
-      }
+      if (themeMeta && bg) themeMeta.setAttribute('content', bg);
     };
     apply();
     if (settings.theme !== 'system' || !mql) return;

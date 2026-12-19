@@ -35,17 +35,17 @@ const CATEGORY_STYLE: Record<
   VisualCategory,
   { Icon: typeof ShoppingBag; accent: string; soft: string }
 > = {
-  commerce: { Icon: ShoppingBag, accent: 'text-[var(--seal)]', soft: 'bg-[var(--seal-soft)]' },
-  food: { Icon: Utensils, accent: 'text-[var(--amber)]', soft: 'bg-[var(--amber-soft)]' },
-  transport: { Icon: Car, accent: 'text-[var(--seal)]', soft: 'bg-[var(--seal-soft)]' },
-  nature: { Icon: Leaf, accent: 'text-[var(--jade)]', soft: 'bg-[var(--jade-soft)]' },
-  animal: { Icon: PawPrint, accent: 'text-[var(--amber)]', soft: 'bg-[var(--amber-soft)]' },
-  school: { Icon: BookOpen, accent: 'text-[var(--jade)]', soft: 'bg-[var(--jade-soft)]' },
-  clothing: { Icon: Shirt, accent: 'text-[var(--seal)]', soft: 'bg-[var(--seal-soft)]' },
-  space: { Icon: Rocket, accent: 'text-[var(--jade)]', soft: 'bg-[var(--jade-soft)]' },
-  heritage: { Icon: Landmark, accent: 'text-[var(--amber)]', soft: 'bg-[var(--amber-soft)]' },
-  body: { Icon: Stethoscope, accent: 'text-[var(--seal)]', soft: 'bg-[var(--seal-soft)]' },
-  action: { Icon: Hand, accent: 'text-[var(--jade)]', soft: 'bg-[var(--jade-soft)]' },
+  commerce: { Icon: ShoppingBag, accent: 'text-[var(--seal-text)]', soft: 'bg-[var(--seal-soft)]' },
+  food: { Icon: Utensils, accent: 'text-[var(--amber-text)]', soft: 'bg-[var(--amber-soft)]' },
+  transport: { Icon: Car, accent: 'text-[var(--seal-text)]', soft: 'bg-[var(--seal-soft)]' },
+  nature: { Icon: Leaf, accent: 'text-[var(--jade-text)]', soft: 'bg-[var(--jade-soft)]' },
+  animal: { Icon: PawPrint, accent: 'text-[var(--amber-text)]', soft: 'bg-[var(--amber-soft)]' },
+  school: { Icon: BookOpen, accent: 'text-[var(--jade-text)]', soft: 'bg-[var(--jade-soft)]' },
+  clothing: { Icon: Shirt, accent: 'text-[var(--seal-text)]', soft: 'bg-[var(--seal-soft)]' },
+  space: { Icon: Rocket, accent: 'text-[var(--jade-text)]', soft: 'bg-[var(--jade-soft)]' },
+  heritage: { Icon: Landmark, accent: 'text-[var(--amber-text)]', soft: 'bg-[var(--amber-soft)]' },
+  body: { Icon: Stethoscope, accent: 'text-[var(--seal-text)]', soft: 'bg-[var(--seal-soft)]' },
+  action: { Icon: Hand, accent: 'text-[var(--jade-text)]', soft: 'bg-[var(--jade-soft)]' },
   grammar: {
     Icon: MessageSquare,
     accent: 'text-[var(--ink-muted)]',
@@ -88,12 +88,12 @@ export function WordVisualCard({
             aria-hidden="true"
           />
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[10px] font-semibold text-[var(--ink-muted)]">
+            <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
               {sceneLabel}
             </div>
             <div
               className={`text-[var(--ink-muted)] leading-relaxed ${
-                compact ? 'text-[11px]' : 'text-xs'
+                compact ? 'text-[0.6875rem]' : 'text-xs'
               }`}
             >
               {frame || 'Grammar or function cue. No picture needed.'}
@@ -130,13 +130,13 @@ export function WordVisualCard({
         <div className="min-w-0">
           <div
             className={`font-semibold text-[var(--ink)] ${
-              compact ? 'text-[11px]' : 'text-xs'
+              compact ? 'text-[0.6875rem]' : 'text-xs'
             }`}
           >
             {sceneLabel}
           </div>
           {!hideWordText && cue.visualHook && (
-            <div className="text-[11px] text-[var(--ink-muted)] leading-snug">
+            <div className="text-[0.6875rem] text-[var(--ink-muted)] leading-snug">
               {cue.visualHook}
             </div>
           )}

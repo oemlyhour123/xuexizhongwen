@@ -94,6 +94,10 @@ function countHanzi(text: string): number {
   return text.match(/\p{Script=Han}/gu)?.length ?? 0;
 }
 
+function formatCount(n: number): string {
+  return new Intl.NumberFormat().format(n);
+}
+
 function formatDuration(sec: number): string {
   if (sec < 60) return `${sec}s`;
   const m = Math.floor(sec / 60);
@@ -117,9 +121,9 @@ function formatAttemptDate(iso: string): string {
 }
 
 function scoreTone(pct: number): { color: string; label: string } {
-  if (pct >= 85) return { color: 'var(--jade)', label: 'Strong mastery' };
-  if (pct >= 65) return { color: 'var(--amber)', label: 'Solid, review misses' };
-  return { color: 'var(--seal)', label: 'Needs more practice' };
+  if (pct >= 85) return { color: 'var(--jade-text)', label: 'Strong mastery' };
+  if (pct >= 65) return { color: 'var(--amber-text)', label: 'Solid, review misses' };
+  return { color: 'var(--seal-text)', label: 'Needs more practice' };
 }
 
 const HSK_SECTION_META: Record<
@@ -129,17 +133,17 @@ const HSK_SECTION_META: Record<
   listening: {
     label: 'Listening',
     zh: '听力',
-    badgeClass: 'bg-[var(--seal-soft)] text-[var(--seal)] border-[var(--seal)]',
+    badgeClass: 'bg-[var(--seal-soft)] text-[var(--seal-text)] border-[var(--seal)]',
   },
   reading: {
     label: 'Reading',
     zh: '阅读',
-    badgeClass: 'bg-[var(--jade-soft)] text-[var(--jade)] border-[var(--jade)]',
+    badgeClass: 'bg-[var(--jade-soft)] text-[var(--jade-text)] border-[var(--jade)]',
   },
   writing: {
     label: 'Writing',
     zh: '书写',
-    badgeClass: 'bg-[var(--amber-soft)] text-[var(--amber)] border-[var(--amber)]',
+    badgeClass: 'bg-[var(--amber-soft)] text-[var(--amber-text)] border-[var(--amber)]',
   },
 };
 
@@ -743,10 +747,10 @@ export function QuizPage({
     const reviewQuizzes = filter === 'lesson' || filter === 'hsk' ? [] : REVIEW_QUIZZES;
     const recentAttempts = attempts.slice(0, 6);
     const filters: Array<{ id: QuizFilter; label: string }> = [
-      { id: 'all', label: `All (${TOTAL_QUIZ_COUNT})` },
-      { id: 'hsk', label: `HSK Mock Exams (${HSK_MOCK_EXAMS.length})` },
-      { id: 'lesson', label: `Lessons 1–12 (${LESSON_QUIZZES.length})` },
-      { id: 'review', label: `Unit & Final Reviews (${REVIEW_QUIZZES.length})` },
+      { id: 'all', label: `All (${formatCount(TOTAL_QUIZ_COUNT)})` },
+      { id: 'hsk', label: `HSK Mock Exams (${formatCount(HSK_MOCK_EXAMS.length)})` },
+      { id: 'lesson', label: `Lessons 1–12 (${formatCount(LESSON_QUIZZES.length)})` },
+      { id: 'review', label: `Unit & Final Reviews (${formatCount(REVIEW_QUIZZES.length)})` },
     ];
 
     const renderQuizCard = (quiz: Quiz) => {
@@ -769,12 +773,12 @@ export function QuizPage({
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
-                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold ${
                   isFinal
-                    ? 'bg-[var(--seal)] text-white'
+                    ? 'bg-[var(--seal-fill)] text-white'
                     : isLesson
                       ? 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                      : 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      : 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                 }`}
               >
                 {isLesson
@@ -785,14 +789,14 @@ export function QuizPage({
               </span>
               {best !== undefined && tone ? (
                 <span
-                  className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold"
+                  className="inline-flex items-center gap-1 text-[0.6875rem] font-mono font-semibold"
                   style={{ color: tone.color }}
                 >
                   <Trophy className="w-3.5 h-3.5" />
                   Best {best}%
                 </span>
               ) : (
-                <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                   Not attempted yet
                 </span>
               )}
@@ -809,29 +813,29 @@ export function QuizPage({
               {chips.slice(0, 4).map((chip) => (
                 <span
                   key={chip}
-                  className="px-2 py-0.5 rounded-full bg-[var(--bg)] border border-[var(--border)] text-[11px] text-[var(--ink-muted)]"
+                  className="px-2 py-0.5 rounded-full bg-[var(--bg)] border border-[var(--border)] text-[0.6875rem] text-[var(--ink-muted)]"
                 >
                   {chip}
                 </span>
               ))}
               {chips.length > 4 && (
-                <span className="text-[11px] text-[var(--ink-muted)]">+{chips.length - 4} more</span>
+                <span className="text-[0.6875rem] text-[var(--ink-muted)]">+{formatCount(chips.length - 4)} more</span>
               )}
             </div>
           </div>
 
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] font-mono">
-              <span>{quiz.questions.length} questions</span>
+            <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-[var(--ink-muted)] font-mono">
+              <span>{formatCount(quiz.questions.length)} questions</span>
               <span>
-                {count > 0 ? `${count} attempt${count === 1 ? '' : 's'}` : 'Auto-graded + explained'}
+                {count > 0 ? `${formatCount(count)} attempt${count === 1 ? '' : 's'}` : 'Auto-graded + explained'}
               </span>
             </div>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => startQuiz(quiz.id)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold hover:opacity-95"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95"
               >
                 {count > 0 ? 'Retake quiz' : 'Start quiz'}
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -887,10 +891,10 @@ export function QuizPage({
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
-                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold ${
                   isCapstone
-                    ? 'bg-[var(--seal)] text-white'
-                    : 'bg-[var(--amber-soft)] text-[var(--amber)]'
+                    ? 'bg-[var(--seal-fill)] text-white'
+                    : 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
                 }`}
               >
                 {isCapstone
@@ -899,14 +903,14 @@ export function QuizPage({
               </span>
               {best !== undefined && tone ? (
                 <span
-                  className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold"
+                  className="inline-flex items-center gap-1 text-[0.6875rem] font-mono font-semibold"
                   style={{ color: tone.color }}
                 >
                   <Trophy className="w-3.5 h-3.5" />
                   Best {best}%
                 </span>
               ) : (
-                <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                   Not attempted yet
                 </span>
               )}
@@ -917,29 +921,29 @@ export function QuizPage({
               <p className="text-xs text-[var(--ink-muted)] mt-1">{quiz.subtitle}</p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
               {quiz.hskLevelLabel && (
                 <span className="px-2 py-0.5 rounded-full bg-[var(--bg)] border border-[var(--border)] text-[var(--ink-muted)]">
                   {quiz.hskLevelLabel}
                 </span>
               )}
-              <span className="px-2 py-0.5 rounded-full bg-[var(--seal-soft)] text-[var(--seal)] border border-[var(--seal)]">
-                听力 {sectionCounts.listening}
+              <span className="px-2 py-0.5 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] border border-[var(--seal)]">
+                听力 {formatCount(sectionCounts.listening)}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade)] border border-[var(--jade)]">
-                阅读 {sectionCounts.reading}
+              <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade-text)] border border-[var(--jade)]">
+                阅读 {formatCount(sectionCounts.reading)}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber)] border border-[var(--amber)]">
-                书写 {sectionCounts.writing}
+              <span className="px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber-text)] border border-[var(--amber)]">
+                书写 {formatCount(sectionCounts.writing)}
               </span>
             </div>
           </div>
 
           <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] font-mono">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-[var(--ink-muted)] font-mono">
               <span className="inline-flex items-center gap-1">
                 <Timer className="w-3.5 h-3.5" />
-                {mins} min · {quiz.questions.length} Qs
+                {formatCount(mins)} min · {formatCount(quiz.questions.length)} Qs
               </span>
               <span className="inline-flex items-center gap-1">
                 <Award className="w-3.5 h-3.5" />
@@ -950,7 +954,7 @@ export function QuizPage({
               <button
                 type="button"
                 onClick={() => startQuiz(quiz.id, undefined, true, 'exam')}
-                className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold hover:opacity-95"
+                className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95"
               >
                 <Timer className="w-3.5 h-3.5" />
                 {count > 0 ? 'Retake Exam Mode' : 'Start Exam Mode'}
@@ -964,7 +968,7 @@ export function QuizPage({
                 Practice Study Mode
               </button>
             </div>
-            <p className="text-[11px] text-[var(--ink-muted)]">
+            <p className="text-[0.6875rem] text-[var(--ink-muted)]">
               Exam Mode: {mins}-minute countdown, 2 audio plays per listening item, no instant
               feedback, and a 300-point Listening / Reading / Writing report. Study Mode: hints and
               instant explanations.
@@ -979,15 +983,15 @@ export function QuizPage({
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold text-[var(--seal)]">
+            <div className="text-xs font-semibold text-[var(--seal-text)]">
               Quiz Studio · 测验中心
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mt-0.5">
               Scored Quizzes &amp; HSK-Pattern Mock Exams
             </h1>
             <p className="text-sm text-[var(--ink-muted)] mt-1">
-              {LESSON_QUIZZES.length} lesson quizzes + {REVIEW_QUIZZES.length} unit &amp; final
-              reviews + {HSK_MOCK_EXAMS.length} HSK-pattern mock exams · listening, reading &amp;
+              {formatCount(LESSON_QUIZZES.length)} lesson quizzes + {formatCount(REVIEW_QUIZZES.length)} unit &amp; final
+              reviews + {formatCount(HSK_MOCK_EXAMS.length)} HSK-pattern mock exams · listening, reading &amp;
               writing sections, instant feedback, explanations, skill breakdown &amp; saved history.
               Retakes rotate between {QUIZ_VARIANT_COUNT} item/distractor variants.
             </p>
@@ -998,27 +1002,27 @@ export function QuizPage({
         <div className="grid grid-cols-3 gap-3">
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
-              <Target className="w-3.5 h-3.5 text-[var(--seal)]" />
+              <Target className="w-3.5 h-3.5 text-[var(--seal-text)]" />
               Practiced
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold">
-              {stats.practiced}
+              {formatCount(stats.practiced)}
               <span className="text-sm font-normal text-[var(--ink-muted)]">
                 {' '}
-                / {TOTAL_QUIZ_COUNT}
+                / {formatCount(TOTAL_QUIZ_COUNT)}
               </span>
             </div>
           </div>
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
-              <ListChecks className="w-3.5 h-3.5 text-[var(--jade)]" />
+              <ListChecks className="w-3.5 h-3.5 text-[var(--jade-text)]" />
               Attempts
             </div>
-            <div className="mt-1.5 font-mono text-2xl font-bold">{stats.totalAttempts}</div>
+            <div className="mt-1.5 font-mono text-2xl font-bold">{formatCount(stats.totalAttempts)}</div>
           </div>
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
-              <TrendingUp className="w-3.5 h-3.5 text-[var(--amber)]" />
+              <TrendingUp className="w-3.5 h-3.5 text-[var(--amber-text)]" />
               Avg Score
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold">
@@ -1083,7 +1087,7 @@ export function QuizPage({
                 <div key={unit.id} className="space-y-2.5">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <h3 className="text-sm font-semibold">
-                      <span className="text-[var(--seal)]">{unit.titleZh}</span>
+                      <span className="text-[var(--seal-text)]">{unit.titleZh}</span>
                       <span className="text-[var(--ink-muted)] font-normal ml-2">
                         {unit.title}: {unit.subtitle}
                       </span>
@@ -1121,7 +1125,7 @@ export function QuizPage({
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold">Item Calibration · 题目校准</h2>
               <span className="text-xs text-[var(--ink-muted)] font-mono">
-                {flags.length} flagged item{flags.length === 1 ? '' : 's'}
+                {formatCount(flags.length)} flagged item{flags.length === 1 ? '' : 's'}
               </span>
             </div>
             <p className="text-xs text-[var(--ink-muted)]">
@@ -1142,12 +1146,12 @@ export function QuizPage({
                         <div className="font-medium truncate">
                           {meta?.prompt ?? s.questionId}
                         </div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
-                          {meta?.skill ?? 'Item'} · {s.attempts} attempt{s.attempts === 1 ? '' : 's'}
+                        <div className="text-[0.6875rem] text-[var(--ink-muted)]">
+                          {meta?.skill ?? 'Item'} · {formatCount(s.attempts)} attempt{s.attempts === 1 ? '' : 's'}
                           {isFlagged ? ' · flagged for review' : ''}
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 font-mono text-[11px]">
+                      <div className="flex items-center gap-3 font-mono text-[0.6875rem]">
                         <span>p={s.pValue.toFixed(2)}</span>
                         <span>
                           r={s.discrimination === null ? '-' : s.discrimination.toFixed(2)}
@@ -1168,7 +1172,7 @@ export function QuizPage({
               Recent Attempts
             </h2>
             <span className="text-xs text-[var(--ink-muted)] font-mono">
-              {attempts.length} saved locally
+              {formatCount(attempts.length)} saved locally
             </span>
           </div>
           {recentAttempts.length === 0 ? (
@@ -1187,7 +1191,7 @@ export function QuizPage({
                   >
                     <div className="min-w-0">
                       <div className="font-medium truncate">{a.quizTitle}</div>
-                      <div className="text-[11px] text-[var(--ink-muted)]">
+                      <div className="text-[0.6875rem] text-[var(--ink-muted)]">
                         {formatAttemptDate(a.takenAt)} · {a.correct}/{a.total} correct ·{' '}
                         {formatDuration(a.durationSec)}
                       </div>
@@ -1276,8 +1280,8 @@ export function QuizPage({
             >
               <div className="w-[88px] h-[88px] rounded-full bg-[var(--surface)] flex flex-col items-center justify-center">
                 <span className="font-mono text-2xl font-bold leading-none">{result.scorePct}%</span>
-                <span className="text-[10px] text-[var(--ink-muted)] mt-1">
-                  {result.correct}/{result.total}
+                <span className="text-[0.6875rem] text-[var(--ink-muted)] mt-1">
+                  {formatCount(result.correct)}/{formatCount(result.total)}
                 </span>
               </div>
             </div>
@@ -1291,7 +1295,7 @@ export function QuizPage({
                   {tone.label}
                 </span>
                 {isHskMock && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[var(--seal-soft)] text-[var(--seal)]">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[var(--seal-soft)] text-[var(--seal-text)]">
                     <Award className="w-3.5 h-3.5" />
                     {sessionMode === 'exam' ? 'Exam Mode · 模考模式' : 'Study Mode · 练习模式'}
                   </span>
@@ -1300,12 +1304,12 @@ export function QuizPage({
               <h1 className="text-xl sm:text-2xl font-bold mt-2">{activeQuiz.title}</h1>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">{activeQuiz.subtitle}</p>
               {isHskMock && activeQuiz.hskLevelLabel && (
-                <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">{activeQuiz.hskLevelLabel}</p>
+                <p className="text-[0.6875rem] text-[var(--ink-muted)] mt-0.5">{activeQuiz.hskLevelLabel}</p>
               )}
               <div className="flex flex-wrap justify-center sm:justify-start gap-x-4 gap-y-1 mt-3 text-xs text-[var(--ink-muted)]">
                 <span className="inline-flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--jade)]" />
-                  {result.correct} of {result.total} correct
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--jade-text)]" />
+                  {formatCount(result.correct)} of {formatCount(result.total)} correct
                 </span>
                 {resultMeta && (
                   <>
@@ -1315,7 +1319,7 @@ export function QuizPage({
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <GraduationCap className="w-3.5 h-3.5" />
-                      Attempt {attemptNumber || 1} · Best {bestScore}%
+                      Attempt {formatCount(attemptNumber || 1)} · Best {bestScore}%
                     </span>
                   </>
                 )}
@@ -1334,7 +1338,7 @@ export function QuizPage({
                   isHskMock ? sessionMode : undefined
                 )
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold hover:opacity-95"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               {isHskMock && sessionMode === 'exam' ? 'Retake exam' : 'Retry quiz'}
@@ -1345,7 +1349,7 @@ export function QuizPage({
                 onClick={() =>
                   startQuiz(activeQuiz.id, undefined, true, sessionMode === 'exam' ? 'study' : 'exam')
                 }
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl border border-[var(--seal)] text-[var(--seal)] text-xs font-semibold hover:bg-[var(--seal-soft)]"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl border border-[var(--seal)] text-[var(--seal-text)] text-xs font-semibold hover:bg-[var(--seal-soft)]"
               >
                 {sessionMode === 'exam' ? (
                   <>
@@ -1373,12 +1377,12 @@ export function QuizPage({
                 type="button"
                 onClick={handleAddMissedToFsrs}
                 disabled={fsrsAdded !== null}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl border border-[var(--seal)] text-[var(--seal)] text-xs font-semibold hover:bg-[var(--seal-soft)] disabled:opacity-60 disabled:cursor-default"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl border border-[var(--seal)] text-[var(--seal-text)] text-xs font-semibold hover:bg-[var(--seal-soft)] disabled:opacity-60 disabled:cursor-default"
               >
                 <Target className="w-3.5 h-3.5" />
                 {fsrsAdded !== null
-                  ? `Added ${fsrsAdded} missed word${fsrsAdded === 1 ? '' : 's'} to FSRS`
-                  : `Add ${missedLexemeIds.length} missed word${missedLexemeIds.length === 1 ? '' : 's'} to FSRS`}
+                  ? `Added ${formatCount(fsrsAdded)} missed word${fsrsAdded === 1 ? '' : 's'} to FSRS`
+                  : `Add ${formatCount(missedLexemeIds.length)} missed word${missedLexemeIds.length === 1 ? '' : 's'} to FSRS`}
               </button>
             )}
           </div>
@@ -1392,7 +1396,7 @@ export function QuizPage({
             ) : settings.fsrsQuizBridge ? (
               fsrsBridgeResult !== null && fsrsBridgeResult > 0 ? (
                 <span>
-                  FSRS bridge: updated {fsrsBridgeResult} linked card
+                  FSRS bridge: updated {formatCount(fsrsBridgeResult)} linked card
                   {fsrsBridgeResult === 1 ? '' : 's'} (correct → Good, missed → Again). Turn this
                   off in Settings.
                 </span>
@@ -1415,14 +1419,14 @@ export function QuizPage({
           <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold flex items-center gap-2">
-                <Award className="w-4 h-4 text-[var(--seal)]" />
+                <Award className="w-4 h-4 text-[var(--seal-text)]" />
                 HSK 300-Point Scorecard · 模拟成绩单
               </h2>
               <span
                 className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
                   hskBreakdown.passed
-                    ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
-                    : 'bg-[var(--seal-soft)] text-[var(--seal)]'
+                    ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                    : 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
                 }`}
               >
                 {hskBreakdown.passed ? 'Pass · 通过 (≥180)' : 'Below 180 · 继续练习'}
@@ -1438,16 +1442,16 @@ export function QuizPage({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${meta.badgeClass}`}
+                        className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold border ${meta.badgeClass}`}
                       >
                         {meta.zh} {meta.label}
                       </span>
-                      <span className="font-mono text-[11px] text-[var(--ink-muted)]">
-                        {sec.correct}/{sec.total} correct
+                      <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                        {formatCount(sec.correct)}/{formatCount(sec.total)} correct
                       </span>
                     </div>
                     <div className="font-mono text-2xl font-bold">
-                      {sec.scaled100}
+                      {formatCount(sec.scaled100)}
                       <span className="text-sm font-normal text-[var(--ink-muted)]"> /100</span>
                     </div>
                     <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
@@ -1455,7 +1459,7 @@ export function QuizPage({
                         className="h-full w-full rounded-full origin-left transition-transform duration-300"
                         style={{
                           transform: `scaleX(${Math.max(0, Math.min(1, sec.scaled100 / 100))})`,
-                          backgroundColor: sec.scaled100 >= 60 ? 'var(--jade)' : 'var(--seal)',
+                          backgroundColor: sec.scaled100 >= 60 ? 'var(--jade-fill)' : 'var(--seal-fill)',
                         }}
                       />
                     </div>
@@ -1465,14 +1469,14 @@ export function QuizPage({
             </div>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] px-4 py-3">
               <div>
-                <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                <div className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                   Total · 总分
                 </div>
                 <div
                   className="font-mono text-2xl font-bold"
-                  style={{ color: hskBreakdown.passed ? 'var(--jade)' : 'var(--seal)' }}
+                  style={{ color: hskBreakdown.passed ? 'var(--jade-text)' : 'var(--seal-text)' }}
                 >
-                  {hskBreakdown.total300}
+                  {formatCount(hskBreakdown.total300)}
                   <span className="text-sm font-normal text-[var(--ink-muted)]"> /300</span>
                 </div>
               </div>
@@ -1494,13 +1498,13 @@ export function QuizPage({
             {result.bySkill.map((stat) => {
               const pct = stat.total > 0 ? Math.round((stat.correct / stat.total) * 100) : 0;
               const color =
-                pct >= 80 ? 'var(--jade)' : pct >= 50 ? 'var(--amber)' : 'var(--seal)';
+                pct >= 80 ? 'var(--jade-fill)' : pct >= 50 ? 'var(--amber-fill)' : 'var(--seal-fill)';
               return (
                 <div key={stat.skill} className="space-y-1.5">
                   <div className="flex items-baseline justify-between gap-2 text-xs">
                     <span className="font-medium">{stat.skill}</span>
                     <span className="font-mono text-[var(--ink-muted)]">
-                      {stat.correct}/{stat.total} · {pct}%
+                      {formatCount(stat.correct)}/{formatCount(stat.total)} · {pct}%
                     </span>
                   </div>
                   <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
@@ -1537,7 +1541,7 @@ export function QuizPage({
                     : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)]'
                 }`}
               >
-                Missed ({missedQuestions.length})
+                Missed ({formatCount(missedQuestions.length)})
               </button>
               <button
                 type="button"
@@ -1549,13 +1553,13 @@ export function QuizPage({
                     : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)]'
                 }`}
               >
-                All questions ({activeQuiz.questions.length})
+                All questions ({formatCount(activeQuiz.questions.length)})
               </button>
             </div>
           </div>
           {reviewQuestions.length === 0 ? (
             <div className="rounded-2xl border border-[var(--jade)] bg-[var(--jade-soft)] p-5 flex items-center gap-3">
-              <CheckCircle2 className="w-6 h-6 text-[var(--jade)] shrink-0" />
+              <CheckCircle2 className="w-6 h-6 text-[var(--jade-text)] shrink-0" />
               <div>
                 <div className="font-semibold text-sm">Perfect score: 全部答对！</div>
                 <p className="text-xs text-[var(--ink-muted)] mt-0.5">
@@ -1587,19 +1591,19 @@ export function QuizPage({
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded-full bg-[var(--seal-soft)] text-[var(--seal)] text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-[0.6875rem] font-semibold">
                         {q.skill}
                       </span>
                       <div className="flex items-center gap-2">
                         {q.hskPart && (
-                          <span className="text-[11px] text-[var(--ink-muted)]">{q.hskPart}</span>
+                          <span className="text-[0.6875rem] text-[var(--ink-muted)]">{q.hskPart}</span>
                         )}
                         {reviewScope === 'all' && (
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-semibold ${
                               ok
-                                ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
-                                : 'bg-[var(--seal-soft)] text-[var(--seal)]'
+                                ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                                : 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
                             }`}
                           >
                             {ok ? (
@@ -1611,14 +1615,14 @@ export function QuizPage({
                           </span>
                         )}
                         {reviewScope !== 'all' && q.lexemeId && (
-                          <span className="text-[11px] text-[var(--ink-muted)]">
+                          <span className="text-[0.6875rem] text-[var(--ink-muted)]">
                             Linked to FSRS item
                           </span>
                         )}
                       </div>
                     </div>
                     {q.promptZh && (
-                      <div className="font-kaiti text-2xl leading-snug">{q.promptZh}</div>
+                      <div className="font-hanzi text-2xl leading-snug">{q.promptZh}</div>
                     )}
                     <div className="text-sm font-medium leading-relaxed">{q.prompt}</div>
                     {q.passageText && (
@@ -1626,7 +1630,7 @@ export function QuizPage({
                         <summary className="cursor-pointer font-semibold text-[var(--ink)]">
                           Show passage {q.passageTitle ? `· ${q.passageTitle}` : ''}
                         </summary>
-                        <div className="font-kaiti text-base leading-relaxed whitespace-pre-line mt-2 p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[var(--ink)]">
+                        <div className="font-hanzi text-base leading-relaxed whitespace-pre-line mt-2 p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[var(--ink)]">
                           {q.passageText}
                         </div>
                       </details>
@@ -1638,12 +1642,12 @@ export function QuizPage({
                     )}
                     {q.kind === 'zaoju' && q.zaojuTargetWord && (
                       <div className="text-xs text-[var(--ink-muted)]">
-                        Target word: <span className="font-kaiti text-base text-[var(--ink)]">{q.zaojuTargetWord}</span>
+                        Target word: <span className="font-hanzi text-base text-[var(--ink)]">{q.zaojuTargetWord}</span>
                         {q.zaojuMinChars ? ` · at least ${q.zaojuMinChars} Hanzi chars` : ''}
                       </div>
                     )}
                     {zaojuMissed && zaojuMissed.reasons.length > 0 && (
-                      <ul className="text-xs text-[var(--seal)] space-y-1 list-disc pl-5">
+                      <ul className="text-xs text-[var(--seal-text)] space-y-1 list-disc pl-5">
                         {zaojuMissed.reasons.map((r, i) => (
                           <li key={i}>{r}</li>
                         ))}
@@ -1651,13 +1655,13 @@ export function QuizPage({
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                       <div className="rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] px-3 py-2">
-                        <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                        <div className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                           Your answer
                         </div>
                         <div
                           className={`mt-0.5 font-semibold break-words ${
                             q.kind !== 'matching' && q.kind !== 'true-false' && hasHanzi(userDisplay)
-                              ? 'font-kaiti text-base'
+                              ? 'font-hanzi text-base'
                               : ''
                           }`}
                         >
@@ -1665,7 +1669,7 @@ export function QuizPage({
                         </div>
                       </div>
                       <div className="rounded-xl border border-[var(--jade)] bg-[var(--jade-soft)] px-3 py-2">
-                        <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                        <div className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                           Correct answer
                         </div>
                         <div
@@ -1673,7 +1677,7 @@ export function QuizPage({
                             q.kind !== 'matching' &&
                             q.kind !== 'true-false' &&
                             hasHanzi(correctDisplay)
-                              ? 'font-kaiti text-base'
+                              ? 'font-hanzi text-base'
                               : ''
                           }`}
                         >
@@ -1688,7 +1692,7 @@ export function QuizPage({
                         </div>
                         <ul className="space-y-1">
                           {(q.zaojuModels ?? []).map((m, i) => (
-                            <li key={i} className="font-kaiti text-base leading-snug">
+                            <li key={i} className="font-hanzi text-base leading-snug">
                               {m}
                             </li>
                           ))}
@@ -1697,7 +1701,7 @@ export function QuizPage({
                     )}
                     <p className="text-sm leading-relaxed text-[var(--ink)]">{q.explanation}</p>
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
-                      <span className="text-[11px] text-[var(--ink-muted)]">
+                      <span className="text-[0.6875rem] text-[var(--ink-muted)]">
                         Found this item ambiguous or wrong?
                       </span>
                       <button
@@ -1706,7 +1710,7 @@ export function QuizPage({
                         disabled={flags.some(
                           (f) => f.quizId === activeQuiz.id && f.questionId === q.id
                         )}
-                        className="px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] text-[11px] font-semibold text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] disabled:opacity-60"
+                        className="px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] text-[0.6875rem] font-semibold text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] disabled:opacity-60"
                       >
                         {flags.some(
                           (f) => f.quizId === activeQuiz.id && f.questionId === q.id
@@ -1733,7 +1737,7 @@ export function QuizPage({
         <button
           type="button"
           onClick={handleBackToList}
-          className="px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold"
+          className="px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold"
         >
           Back to all quizzes
         </button>
@@ -1774,8 +1778,8 @@ export function QuizPage({
         <div className="flex flex-wrap items-center justify-end gap-2 min-w-0">
           <div className="text-right min-w-0">
             <div className="text-xs font-semibold truncate">{activeQuiz.title}</div>
-            <div className="text-[11px] text-[var(--ink-muted)] font-mono">
-              Question {questionIndex + 1} of {totalQuestions} · Variant{' '}
+            <div className="text-[0.6875rem] text-[var(--ink-muted)] font-mono">
+              Question {formatCount(questionIndex + 1)} of {formatCount(totalQuestions)} · Variant{' '}
               {(activeQuiz.variant ?? 0) + 1}/{QUIZ_VARIANT_COUNT}
             </div>
           </div>
@@ -1798,7 +1802,7 @@ export function QuizPage({
               <span>Focus</span>
             </button>
           ) : (
-            <span className="md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[11px] font-medium text-[var(--ink-muted)]">
+            <span className="md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink-muted)]">
               Focus active
             </span>
           )}
@@ -1809,7 +1813,7 @@ export function QuizPage({
                 aria-label={`Time remaining ${formatClock(timeLeftSec ?? 0)}`}
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono text-xs font-bold border ${
                   timeLeftSec !== null && timeLeftSec <= 120
-                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
+                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
                     : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)]'
                 }`}
               >
@@ -1831,7 +1835,7 @@ export function QuizPage({
       <div>
         <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
           <div
-            className="h-full w-full rounded-full bg-[var(--seal)] origin-left transition-transform duration-300"
+            className="h-full w-full rounded-full bg-[var(--seal-fill)] origin-left transition-transform duration-300"
             style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
             role="progressbar"
             aria-label="Quiz progress"
@@ -1865,9 +1869,9 @@ export function QuizPage({
                     aria-current={current ? 'step' : undefined}
                     className={`min-w-11 min-h-11 px-2 rounded-xl border text-xs font-mono font-semibold transition-colors ${
                       current
-                        ? 'border-[var(--seal)] ring-2 ring-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal)]'
+                        ? 'border-[var(--seal)] ring-2 ring-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
                         : answered
-                          ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
+                          ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
                           : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--seal)]'
                     }`}
                   >
@@ -1891,7 +1895,7 @@ export function QuizPage({
                   </span>
                 )}
                 {question.hskPart && (
-                  <span className="px-2.5 py-1 rounded-lg bg-[var(--surface-muted)] text-[11px] font-semibold text-[var(--ink-muted)]">
+                  <span className="px-2.5 py-1 rounded-lg bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
                     {question.hskPart}
                   </span>
                 )}
@@ -1901,7 +1905,7 @@ export function QuizPage({
             {/* Question header */}
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[11px] font-semibold text-[var(--ink-muted)]">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
                   {question.skill}
                 </span>
                 <h1 className="text-lg sm:text-xl font-bold mt-2.5 leading-snug">{question.prompt}</h1>
@@ -1914,7 +1918,7 @@ export function QuizPage({
                     disabled={audioExhausted}
                     className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                       speaking
-                        ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade)]'
+                        ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
                         : 'border-[var(--border)] hover:bg-[var(--surface-muted)]'
                     }`}
                     aria-label={
@@ -1932,8 +1936,8 @@ export function QuizPage({
                   </button>
               {audioLimit !== undefined && (
                 <span
-                  className={`text-[11px] font-mono ${
-                    audioExhausted ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
+                  className={`text-[0.6875rem] font-mono ${
+                    audioExhausted ? 'text-[var(--seal-text)] font-semibold' : 'text-[var(--ink-muted)]'
                   }`}
                 >
                   Plays left: {Math.max(0, audioLimit - audioUsed)} / {audioLimit}
@@ -1947,18 +1951,18 @@ export function QuizPage({
         {question.passageText && (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-2">
             {question.passageTitle && (
-              <div className="text-xs font-semibold text-[var(--seal)]">
+              <div className="text-xs font-semibold text-[var(--seal-text)]">
                 {question.passageTitle}
               </div>
             )}
-            <div className="font-kaiti text-lg leading-relaxed whitespace-pre-line">
+            <div className="font-hanzi text-lg leading-relaxed whitespace-pre-line">
               {question.passageText}
             </div>
           </div>
         )}
 
         {question.promptZh && (
-          <div className="font-kaiti text-3xl sm:text-4xl leading-snug tracking-wide">
+          <div className="font-hanzi text-3xl sm:text-4xl leading-snug tracking-wide">
             {question.promptZh}
           </div>
         )}
@@ -1996,7 +2000,7 @@ export function QuizPage({
                 setHintOpen((prev) => ({ ...prev, [question.id]: !prev[question.id] }))
               }
               aria-expanded={hintVisible}
-              className="inline-flex items-center gap-1.5 px-2 py-2 min-h-11 text-xs font-semibold text-[var(--amber)] hover:underline"
+              className="inline-flex items-center gap-1.5 px-2 py-2 min-h-11 text-xs font-semibold text-[var(--amber-text)] hover:underline"
             >
               <Lightbulb className="w-3.5 h-3.5" />
               {hintVisible ? 'Hide hint' : 'Show hint'}
@@ -2035,11 +2039,11 @@ export function QuizPage({
                   }`}
                 >
                   <span
-                    className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[11px] font-mono font-semibold ${
+                    className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[0.6875rem] font-mono font-semibold ${
                       isRightOption
-                        ? 'border-[var(--jade)] bg-[var(--jade)] text-white'
+                        ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
                         : isWrongPick
-                          ? 'border-[var(--seal)] bg-[var(--seal)] text-white'
+                          ? 'border-[var(--seal-fill)] bg-[var(--seal-fill)] text-white'
                           : selected
                             ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--bg)]'
                             : 'border-[var(--border)] text-[var(--ink-muted)]'
@@ -2047,14 +2051,14 @@ export function QuizPage({
                   >
                     {String.fromCharCode(65 + idx)}
                   </span>
-                  <span className={hasHanzi(opt) ? 'font-kaiti text-lg leading-snug' : 'text-sm leading-snug'}>
+                  <span className={hasHanzi(opt) ? 'font-hanzi text-lg leading-snug' : 'text-sm leading-snug'}>
                     {opt}
                   </span>
                   {isRightOption && (
-                    <CheckCircle2 className="w-4 h-4 ml-auto text-[var(--jade)] shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 ml-auto text-[var(--jade-text)] shrink-0" />
                   )}
                   {isWrongPick && (
-                    <XCircle className="w-4 h-4 ml-auto text-[var(--seal)] shrink-0" />
+                    <XCircle className="w-4 h-4 ml-auto text-[var(--seal-text)] shrink-0" />
                   )}
                 </button>
               );
@@ -2092,7 +2096,7 @@ export function QuizPage({
                           : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)] hover:bg-[var(--surface-muted)]'
                   }`}
                 >
-                  <span className="font-kaiti text-xl font-bold">{opt.zh}</span>
+                  <span className="font-hanzi text-xl font-bold">{opt.zh}</span>
                   <span className="text-xs text-[var(--ink-muted)]">{opt.en}</span>
                 </button>
               );
@@ -2119,7 +2123,7 @@ export function QuizPage({
                   disabled={isChecked}
                   onClick={() => handleUnpickChunk(chunkIdx)}
                   aria-label={`Remove tile ${question.chunks?.[chunkIdx] ?? ''}`}
-                  className="px-3 py-1.5 min-h-11 inline-flex items-center rounded-lg border border-[var(--seal)] bg-[var(--seal-soft)] font-kaiti text-lg leading-snug disabled:cursor-default"
+                  className="px-3 py-1.5 min-h-11 inline-flex items-center rounded-lg border border-[var(--seal)] bg-[var(--seal-soft)] font-hanzi text-lg leading-snug disabled:cursor-default"
                 >
                   {question.chunks?.[chunkIdx]}
                 </button>
@@ -2135,7 +2139,7 @@ export function QuizPage({
                     data-quiz-chunk={idx}
                     disabled={used || isChecked}
                     onClick={() => handlePickChunk(idx)}
-                    className={`px-3 py-2 min-h-11 rounded-xl border font-kaiti text-lg leading-snug transition-colors ${
+                    className={`px-3 py-2 min-h-11 rounded-xl border font-hanzi text-lg leading-snug transition-colors ${
                       used
                         ? 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--ink-muted)] opacity-45'
                         : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)] hover:bg-[var(--surface-muted)]'
@@ -2207,11 +2211,11 @@ export function QuizPage({
                       className={`w-full flex items-center gap-2.5 text-left px-3.5 py-2.5 min-h-11 rounded-xl border transition-colors disabled:cursor-default ${leftClass}`}
                     >
                       <span
-                        className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[11px] font-mono font-semibold ${
+                        className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[0.6875rem] font-mono font-semibold ${
                           paired
-                            ? 'border-[var(--jade)] bg-[var(--jade)] text-white'
+                            ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
                             : selected
-                              ? 'border-[var(--seal)] bg-[var(--seal)] text-white'
+                              ? 'border-[var(--seal-fill)] bg-[var(--seal-fill)] text-white'
                               : 'border-[var(--border)] text-[var(--ink-muted)]'
                         }`}
                       >
@@ -2221,28 +2225,28 @@ export function QuizPage({
                         <span
                           className={
                             hasHanzi(p.left)
-                              ? 'font-kaiti text-lg leading-snug block'
+                              ? 'font-hanzi text-lg leading-snug block'
                               : 'text-sm leading-snug block'
                           }
                         >
                           {p.left}
                         </span>
                         {p.leftSub && (
-                          <span className="block text-[11px] text-[var(--ink-muted)] font-mono">
+                          <span className="block text-[0.6875rem] text-[var(--ink-muted)] font-mono">
                             {p.leftSub}
                           </span>
                         )}
                       </span>
                       {paired && (
-                        <span className="text-[11px] text-[var(--jade)] font-semibold truncate max-w-[45%]">
+                        <span className="text-[0.6875rem] text-[var(--jade-text)] font-semibold truncate max-w-[45%]">
                           {assigned}
                         </span>
                       )}
                       {isChecked &&
                         (correctAfter ? (
-                          <CheckCircle2 className="w-4 h-4 text-[var(--jade)] shrink-0" />
+                          <CheckCircle2 className="w-4 h-4 text-[var(--jade-text)] shrink-0" />
                         ) : (
-                          <XCircle className="w-4 h-4 text-[var(--seal)] shrink-0" />
+                          <XCircle className="w-4 h-4 text-[var(--seal-text)] shrink-0" />
                         ))}
                     </button>
                   );
@@ -2278,9 +2282,9 @@ export function QuizPage({
                     >
                       <span
                         aria-hidden="true"
-                        className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[11px] font-mono font-semibold ${
+                        className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[0.6875rem] font-mono font-semibold ${
                           paired
-                            ? 'border-[var(--jade)] bg-[var(--jade)] text-white'
+                            ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
                             : 'border-[var(--border)] text-[var(--ink-muted)]'
                         }`}
                       >
@@ -2289,9 +2293,9 @@ export function QuizPage({
                       <span className="min-w-0 flex-1 text-sm leading-snug">{right}</span>
                       {isChecked &&
                         (correctAfter ? (
-                          <CheckCircle2 className="w-4 h-4 text-[var(--jade)] shrink-0" />
+                          <CheckCircle2 className="w-4 h-4 text-[var(--jade-text)] shrink-0" />
                         ) : (
-                          <XCircle className="w-4 h-4 text-[var(--seal)] shrink-0" />
+                          <XCircle className="w-4 h-4 text-[var(--seal-text)] shrink-0" />
                         ))}
                     </button>
                   );
@@ -2300,13 +2304,13 @@ export function QuizPage({
             </div>
             {isChecked && (
               <div className="quiz-fade-in rounded-xl border border-[var(--jade)] bg-[var(--jade-soft)] px-3.5 py-2.5 text-xs">
-                <div className="font-semibold text-[var(--jade)] mb-1">
+                <div className="font-semibold text-[var(--jade-text)] mb-1">
                   Expected pairs · 正确配对
                 </div>
                 <ul className="space-y-0.5">
                   {matchingPairs.map((p) => (
                     <li key={p.id}>
-                      <span className="font-kaiti text-base">{p.left}</span> → {p.right}
+                      <span className="font-hanzi text-base">{p.left}</span> → {p.right}
                     </li>
                   ))}
                 </ul>
@@ -2387,15 +2391,15 @@ export function QuizPage({
                     }
                   }}
                   placeholder="输入汉字 · Type Hanzi characters…"
-                  className="w-full px-4 py-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-kaiti text-2xl tracking-wide text-center focus:border-[var(--seal)] disabled:opacity-75"
+                  className="w-full px-4 py-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-2xl tracking-wide text-center focus:border-[var(--seal)] disabled:opacity-75"
                 />
                 {LATIN_RE.test(currentAnswer) && (
-                  <p role="alert" className="flex items-start gap-1.5 text-xs font-semibold text-[var(--seal)]">
+                  <p role="alert" className="flex items-start gap-1.5 text-xs font-semibold text-[var(--seal-text)]">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     Hanzi characters required: Pinyin is not accepted here.
                   </p>
                 )}
-                <p className="text-[11px] text-[var(--ink-muted)]">
+                <p className="text-[0.6875rem] text-[var(--ink-muted)]">
                   Strict dictation: type Chinese characters only (no Pinyin). Spaces and punctuation
                   are ignored when grading.
                 </p>
@@ -2412,10 +2416,10 @@ export function QuizPage({
                   disabled={isChecked}
                   onComplete={(sum) => handleStrokeComplete(question, sum)}
                 />
-                <p className="text-[11px] text-[var(--ink-muted)] text-center">
+                <p className="text-[0.6875rem] text-[var(--ink-muted)] text-center">
                   {strokeSummary
                     ? strokeSummaryLabel(strokeSummary)
-                    : 'Write the character(s) from memory. Complete the strokes to enable checking.'}
+                    : `Write the ${Array.from(question.answer).length === 1 ? 'character' : 'characters'} from memory. Complete the strokes to enable checking.`}
                 </p>
               </div>
             )}
@@ -2439,8 +2443,8 @@ export function QuizPage({
               className={`text-xs text-center ${
                 strokeSummary
                   ? strokeSummary.clean
-                    ? 'text-[var(--jade)] font-medium'
-                    : 'text-[var(--seal)] font-medium'
+                    ? 'text-[var(--jade-text)] font-medium'
+                    : 'text-[var(--seal-text)] font-medium'
                   : 'text-[var(--ink-muted)]'
               }`}
             >
@@ -2485,9 +2489,9 @@ export function QuizPage({
                 }
               }}
               placeholder="输入汉字 / Type Chinese characters…"
-              className="w-full px-4 py-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-kaiti text-2xl tracking-wide text-center focus:border-[var(--seal)] disabled:opacity-75"
+              className="w-full px-4 py-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-2xl tracking-wide text-center focus:border-[var(--seal)] disabled:opacity-75"
             />
-            <p className="text-[11px] text-[var(--ink-muted)]">
+            <p className="text-[0.6875rem] text-[var(--ink-muted)]">
               Spaces and punctuation are ignored when grading; Pinyin is accepted for this spelling
               item. Press Enter to check.
             </p>
@@ -2498,12 +2502,12 @@ export function QuizPage({
         {question.kind === 'zaoju' && (
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--amber)] bg-[var(--amber-soft)] text-xs font-semibold text-[var(--amber)]">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--amber)] bg-[var(--amber-soft)] text-xs font-semibold text-[var(--amber-text)]">
                 <BookmarkCheck className="w-3.5 h-3.5" />
                 Must include:{' '}
-                <span className="font-kaiti text-base">{question.zaojuTargetWord}</span>
+                <span className="font-hanzi text-base">{question.zaojuTargetWord}</span>
               </span>
-              <span className="text-[11px] font-mono text-[var(--ink-muted)]">
+              <span className="text-[0.6875rem] font-mono text-[var(--ink-muted)]">
                 {zaojuHanziCount} / {zaojuMinChars}+ Hanzi chars
               </span>
             </div>
@@ -2523,9 +2527,9 @@ export function QuizPage({
                 setAnswers((prev) => ({ ...prev, [question.id]: e.target.value }))
               }
               placeholder={`用「${question.zaojuTargetWord ?? ''}」写一个完整的句子…`}
-              className="w-full px-4 py-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-kaiti text-xl leading-relaxed focus:border-[var(--seal)] disabled:opacity-75 resize-y"
+              className="w-full px-4 py-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-xl leading-relaxed focus:border-[var(--seal)] disabled:opacity-75 resize-y"
             />
-            <p className="text-[11px] text-[var(--ink-muted)]">
+            <p className="text-[0.6875rem] text-[var(--ink-muted)]">
               Write at least {zaojuMinChars} Hanzi characters and include the target word. Grammar
               and usage tips are checked when you check your answer.
             </p>
@@ -2538,14 +2542,14 @@ export function QuizPage({
                 }`}
               >
                 {zaojuEvaluation.reasons.length > 0 && (
-                  <ul className="space-y-1 text-[var(--seal)] list-disc pl-5">
+                  <ul className="space-y-1 text-[var(--seal-text)] list-disc pl-5">
                     {zaojuEvaluation.reasons.map((r, i) => (
                       <li key={i}>{r}</li>
                     ))}
                   </ul>
                 )}
                 {zaojuEvaluation.issues.some((issue) => issue.severity === 'tip') && (
-                  <ul className="space-y-1 text-[var(--amber)] list-disc pl-5">
+                  <ul className="space-y-1 text-[var(--amber-text)] list-disc pl-5">
                     {zaojuEvaluation.issues
                       .filter((issue) => issue.severity === 'tip')
                       .map((issue, i) => (
@@ -2563,7 +2567,7 @@ export function QuizPage({
                     </div>
                     <ul className="space-y-1">
                       {(question.zaojuModels ?? []).map((m, i) => (
-                        <li key={i} className="font-kaiti text-base leading-snug">
+                        <li key={i} className="font-hanzi text-base leading-snug">
                           {m}
                         </li>
                       ))}
@@ -2588,7 +2592,7 @@ export function QuizPage({
           >
             <div
               className="flex items-center gap-2 text-sm font-bold"
-              style={{ color: isCorrect ? 'var(--jade)' : 'var(--seal)' }}
+              style={{ color: isCorrect ? 'var(--jade-text)' : 'var(--seal-text)' }}
             >
               {isCorrect ? (
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -2610,7 +2614,7 @@ export function QuizPage({
                     question.kind !== 'true-false' &&
                     question.kind !== 'stroke' &&
                     hasHanzi(correctAnswerDisplay(question))
-                      ? 'font-kaiti text-base font-semibold'
+                      ? 'font-hanzi text-base font-semibold'
                       : 'font-semibold'
                   }
                 >
@@ -2628,7 +2632,7 @@ export function QuizPage({
       {/* Bottom action bar */}
       {examMode ? (
         <div
-          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-lg md:bottom-3 ${
+          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-[var(--shadow-subtle)] md:bottom-3 ${
             focusedStudy
               ? 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
               : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
@@ -2643,8 +2647,8 @@ export function QuizPage({
             <ArrowLeft className="w-3.5 h-3.5" />
             Previous
           </button>
-          <div className="text-[11px] text-[var(--ink-muted)] font-mono text-center">
-            {examAnsweredCount}/{totalQuestions} answered
+          <div className="text-[0.6875rem] text-[var(--ink-muted)] font-mono text-center">
+            {formatCount(examAnsweredCount)}/{formatCount(totalQuestions)} answered
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -2661,7 +2665,7 @@ export function QuizPage({
               onClick={() => void finishQuiz()}
               disabled={saving}
               data-quiz-submit="exam"
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
             >
               <Award className="w-3.5 h-3.5" />
               {saving ? 'Scoring exam…' : 'Submit Exam'}
@@ -2670,16 +2674,16 @@ export function QuizPage({
         </div>
       ) : (
         <div
-          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-lg md:bottom-3 ${
+          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-[var(--shadow-subtle)] md:bottom-3 ${
             focusedStudy
               ? 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
               : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
           }`}
         >
-          <div className="text-[11px] text-[var(--ink-muted)] font-mono">
+          <div className="text-[0.6875rem] text-[var(--ink-muted)] font-mono">
             {isLastQuestion
               ? 'Last question · checking shows explanations'
-              : `Question ${questionIndex + 1} / ${totalQuestions}`}
+              : `Question ${formatCount(questionIndex + 1)} / ${formatCount(totalQuestions)}`}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {!isChecked ? (
@@ -2696,7 +2700,7 @@ export function QuizPage({
                   onClick={handleCheck}
                   disabled={!canCheck}
                   data-quiz-check="study"
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Check answer
@@ -2707,7 +2711,7 @@ export function QuizPage({
                 type="button"
                 onClick={() => void handleAdvance()}
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
               >
                 {saving ? (
                   'Scoring…'

@@ -52,6 +52,8 @@ interface DashboardProps {
   onEnrollUnit: (unitNumber: number) => void;
 }
 
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
 const STRAND_META: Array<{
   key: LearningStrand;
   label: string;
@@ -166,11 +168,11 @@ export function Dashboard({
   return (
     <div className="space-y-6">
       {/* Editorial Hero */}
-      <header className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] seigaiha-subtle p-5 sm:p-6 space-y-4">
+      <header className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
-            <div className="shrink-0 w-12 h-12 rounded-md bg-[var(--seal)] text-white flex items-center justify-center ring-1 ring-inset ring-white/25 shadow-xs">
-              <span className="font-kaiti text-2xl leading-none">五</span>
+            <div className="shrink-0 w-12 h-12 rounded-md bg-[var(--seal-fill)] text-white flex items-center justify-center ring-1 ring-inset ring-white/25 shadow-xs">
+              <span className="font-songti text-2xl leading-none">五</span>
             </div>
             <div className="min-w-0">
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">中文第五册学习工作台</h1>
@@ -183,7 +185,7 @@ export function Dashboard({
           <button
             type="button"
             onClick={startDaily}
-            className="shrink-0 inline-flex items-center justify-center gap-2 min-h-11 px-4 py-2.5 rounded-xl bg-[var(--seal)] text-white text-sm font-semibold shadow-xs hover:opacity-95 transition-opacity"
+            className="shrink-0 inline-flex items-center justify-center gap-2 min-h-11 px-4 py-2.5 rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold shadow-xs hover:opacity-95 transition-opacity"
           >
             <span>{records.length === 0 ? 'Enroll Lesson 1 & Start' : 'Start Daily Review'}</span>
             <ArrowRight className="w-4 h-4" />
@@ -194,7 +196,7 @@ export function Dashboard({
           <button
             type="button"
             onClick={() => onNavigate('reader', { lessonId: focusLesson.id })}
-            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal)] transition-colors"
+            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
           >
             <BookOpen className="w-3.5 h-3.5" />
             Adaptive Reader
@@ -202,7 +204,7 @@ export function Dashboard({
           <button
             type="button"
             onClick={() => onNavigate('quiz')}
-            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal)] transition-colors"
+            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
           >
             <ListChecks className="w-3.5 h-3.5" />
             Quiz &amp; HSK Mock
@@ -210,7 +212,7 @@ export function Dashboard({
           <button
             type="button"
             onClick={() => onNavigate('diagnostic')}
-            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal)] transition-colors"
+            className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
           >
             <Compass className="w-3.5 h-3.5" />
             Books 1-4 Bridge
@@ -219,22 +221,25 @@ export function Dashboard({
 
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden flex flex-col sm:flex-row divide-y divide-[var(--border)] sm:divide-y-0 sm:divide-x">
           <div className="flex-1 px-4 py-2.5">
-            <div className="text-[11px] text-[var(--ink-muted)]">Due Today</div>
+            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Due Today</div>
             <div className="font-mono text-lg font-bold tabular-nums leading-tight">
-              {queueInfo.queue.length}
+              {formatCount(queueInfo.queue.length)}
             </div>
           </div>
           <div className="flex-1 px-4 py-2.5">
-            <div className="text-[11px] text-[var(--ink-muted)]">New Today</div>
+            <div className="text-[0.6875rem] text-[var(--ink-muted)]">New Today</div>
             <div className="font-mono text-lg font-bold tabular-nums leading-tight">
-              {queueInfo.newTodayCount}
+              {formatCount(queueInfo.newTodayCount)}
             </div>
           </div>
           <div className="flex-1 px-4 py-2.5">
-            <div className="text-[11px] text-[var(--ink-muted)]">Mastered</div>
-            <div className="font-mono text-lg font-bold tabular-nums leading-tight text-[var(--jade)]">
-              {masteredCount}
-              <span className="text-xs font-medium text-[var(--ink-muted)]"> / {totalLexemes}</span>
+            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Mastered</div>
+            <div className="font-mono text-lg font-bold tabular-nums leading-tight text-[var(--jade-text)]">
+              {formatCount(masteredCount)}
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
+                {' '}
+                / {formatCount(totalLexemes)}
+              </span>
             </div>
           </div>
           <button
@@ -242,19 +247,22 @@ export function Dashboard({
             onClick={() => onNavigate('diagnostic')}
             className="flex-1 px-4 py-2.5 text-left hover:bg-[var(--surface-muted)] transition-colors"
           >
-            <div className="text-[11px] text-[var(--ink-muted)]">Books 1-4 Ready</div>
-            <div className="font-mono text-lg font-bold tabular-nums leading-tight text-[var(--seal)]">
-              {book5Cleared}
-              <span className="text-xs font-medium text-[var(--ink-muted)]"> / {book5Total}</span>
+            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Books 1-4 Ready</div>
+            <div className="font-mono text-lg font-bold tabular-nums leading-tight text-[var(--seal-text)]">
+              {formatCount(book5Cleared)}
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
+                {' '}
+                / {formatCount(book5Total)}
+              </span>
             </div>
           </button>
         </div>
 
         {queueInfo.backlogOverflow > 0 && (
-          <p className="text-[11px] text-[var(--amber)]">
-            Backlog smoother active: {queueInfo.backlogOverflow} extra overdue cards are spread
-            across coming days, and new cards are paused so today stays capped at{' '}
-            {settings.maxReviewsPerDay}.
+          <p className="text-[0.6875rem] text-[var(--amber-text)]">
+            Backlog smoother active: {formatCount(queueInfo.backlogOverflow)} extra overdue cards are
+            spread across coming days, and new cards are paused so today stays capped at{' '}
+            {formatCount(settings.maxReviewsPerDay)}.
           </p>
         )}
       </header>
@@ -265,10 +273,10 @@ export function Dashboard({
         <section className="lg:col-span-7 rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
           <div className="px-4 sm:px-5 pt-4 pb-3 flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-base font-semibold">Progressive Learning Path</h2>
-            <span className="text-[11px] text-[var(--ink-muted)]">
+            <span className="text-[0.6875rem] text-[var(--ink-muted)]">
               {records.length === 0
                 ? 'Start with Unit 1, Lesson 1'
-                : `${masteredCount} of ${totalLexemes} words mastered`}
+                : `${formatCount(masteredCount)} of ${formatCount(totalLexemes)} words mastered`}
             </span>
           </div>
 
@@ -299,24 +307,26 @@ export function Dashboard({
                     />
                     <div className="min-w-0">
                       <div className="flex items-baseline gap-2 flex-wrap">
-                        <span className="font-kaiti text-base font-bold">{unit.titleZh}</span>
-                        <span className="text-[11px] text-[var(--ink-muted)]">{unit.title}</span>
+                        <span className="font-hanzi text-base font-bold">{unit.titleZh}</span>
+                        <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                          {unit.title}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                      <div className="text-[0.6875rem] text-[var(--ink-muted)] truncate">
                         {unit.subtitle}
                       </div>
                     </div>
                   </button>
 
                   <div className="shrink-0 flex items-center gap-2">
-                    <span className="hidden sm:inline font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                      {enrolledCount}/{unitIds.length}
+                    <span className="hidden sm:inline font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
+                      {formatCount(enrolledCount)}/{formatCount(unitIds.length)}
                     </span>
                     {!fullyEnrolled && (
                       <button
                         type="button"
                         onClick={() => onEnrollUnit(unit.number)}
-                        className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] text-[11px] font-semibold hover:bg-[var(--seal)] hover:text-white transition-colors"
+                        className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg bg-[var(--seal-soft)] text-[var(--seal-text)] text-[0.6875rem] font-semibold hover:bg-[var(--seal-fill)] hover:text-white transition-colors"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         Enroll Unit
@@ -349,20 +359,20 @@ export function Dashboard({
                               <div className="absolute left-0 top-2.5">
                                 {nodeState === 'mastered' ? (
                                   <span
-                                    className="w-5 h-5 rounded-full bg-[var(--jade)] text-white flex items-center justify-center"
+                                    className="w-5 h-5 rounded-full bg-[var(--jade-fill)] text-white flex items-center justify-center"
                                     aria-label="Lesson mastered"
                                   >
                                     <Check className="w-3 h-3" />
                                   </span>
                                 ) : nodeState === 'active' ? (
                                   <span
-                                    className="w-5 h-5 rounded-full border-2 border-[var(--seal)] bg-[var(--seal-soft)] flex items-center justify-center"
+                                    className="w-5 h-5 rounded-full border border-[var(--seal)] bg-[var(--seal-soft)] flex items-center justify-center"
                                     aria-label="Lesson in progress"
                                   >
-                                    <PenTool className="w-2.5 h-2.5 text-[var(--seal)]" />
+                                    <PenTool className="w-2.5 h-2.5 text-[var(--seal-text)]" />
                                   </span>
                                 ) : (
-                                  <span className="block w-5 h-5 rounded-full border-2 border-[var(--border)] bg-[var(--surface)]" />
+                                  <span className="block w-5 h-5 rounded-full border border-[var(--border)] bg-[var(--surface)]" />
                                 )}
                               </div>
 
@@ -370,24 +380,24 @@ export function Dashboard({
                                 <div className="flex flex-wrap items-start justify-between gap-2">
                                   <div className="min-w-0">
                                     <div className="flex items-baseline gap-2 flex-wrap">
-                                      <span className="font-mono text-[11px] font-semibold text-[var(--ink-muted)]">
+                                      <span className="font-mono text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
                                         L{lesson.number}
                                       </span>
-                                      <span className="font-kaiti text-lg font-bold">
+                                      <span className="font-hanzi text-lg font-bold">
                                         {lesson.title}
                                       </span>
-                                      <span className="text-[11px] text-[var(--ink-muted)]">
+                                      <span className="text-[0.6875rem] text-[var(--ink-muted)]">
                                         {lesson.titleEn}
                                       </span>
                                     </div>
-                                    <div className="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                                    <div className="text-[0.6875rem] text-[var(--ink-muted)] mt-0.5">
                                       {lessonMastered > 0
-                                        ? `${lessonMastered} of ${ids.length} words mastered`
-                                        : `${ids.length} words to learn`}
+                                        ? `${formatCount(lessonMastered)} of ${formatCount(ids.length)} words mastered`
+                                        : `${formatCount(ids.length)} words to learn`}
                                     </div>
                                   </div>
                                   {fullyEnrolledLesson && (
-                                    <span className="text-[10px] font-semibold text-[var(--jade)]">
+                                    <span className="text-[0.6875rem] font-semibold text-[var(--jade-text)]">
                                       In FSRS
                                     </span>
                                   )}
@@ -443,7 +453,7 @@ export function Dashboard({
                                     <button
                                       type="button"
                                       onClick={() => onEnrollLesson(lesson.id)}
-                                      className="inline-flex items-center justify-center gap-1 min-h-11 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] hover:bg-[var(--seal)] hover:text-white text-xs font-semibold transition-colors"
+                                      className="inline-flex items-center justify-center gap-1 min-h-11 rounded-lg bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--seal-fill)] hover:text-white text-xs font-semibold transition-colors"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       Enroll
@@ -458,15 +468,15 @@ export function Dashboard({
 
                       {/* Unit Review milestone */}
                       <div className="relative pl-8 pt-3">
-                        <div className="absolute left-0 top-4 w-5 h-5 rounded-full border-2 border-[var(--seal)]/50 bg-[var(--surface)] flex items-center justify-center">
-                          <ListChecks className="w-2.5 h-2.5 text-[var(--seal)]" />
+                        <div className="absolute left-0 top-4 w-5 h-5 rounded-full border border-[var(--seal)]/50 bg-[var(--surface)] flex items-center justify-center">
+                          <ListChecks className="w-2.5 h-2.5 text-[var(--seal-text)]" />
                         </div>
                         <div className="rounded-xl border border-dashed border-[var(--border)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <div className="text-xs font-semibold">
                               Unit {unit.number} Review · 综合练习
                             </div>
-                            <div className="text-[11px] text-[var(--ink-muted)]">
+                            <div className="text-[0.6875rem] text-[var(--ink-muted)]">
                               Dictation, cloze, word order &amp; pronunciation check
                             </div>
                           </div>
@@ -479,14 +489,14 @@ export function Dashboard({
                                   reviewId: unit.reviewId,
                                 })
                               }
-                              className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg bg-[var(--surface-muted)] hover:bg-[var(--border)] text-[11px] font-semibold transition-colors"
+                              className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg bg-[var(--surface-muted)] hover:bg-[var(--border)] text-[0.6875rem] font-semibold transition-colors"
                             >
                               Open Review
                             </button>
                             <button
                               type="button"
                               onClick={() => onNavigate('quiz')}
-                              className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-[11px] font-semibold transition-colors"
+                              className="inline-flex items-center gap-1 min-h-9 px-2.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-[0.6875rem] font-semibold transition-colors"
                             >
                               Review Quiz
                             </button>
@@ -504,7 +514,7 @@ export function Dashboard({
           <div className="border-t border-[var(--border)] bg-[var(--ink)] text-[var(--bg)] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-sm font-semibold">Final Review &amp; HSK Capstone</div>
-              <div className="text-[11px] opacity-70">All 12 lessons, 4 units</div>
+              <div className="text-[0.6875rem] opacity-70">All 12 lessons, 4 units</div>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -512,14 +522,14 @@ export function Dashboard({
                 onClick={() =>
                   onNavigate('workshop', { workshopTab: 'reviews', reviewId: 'final-review' })
                 }
-                className="inline-flex items-center min-h-9 px-3 rounded-lg border border-[var(--bg)]/30 hover:border-[var(--bg)]/60 text-[11px] font-semibold transition-colors"
+                className="inline-flex items-center min-h-9 px-3 rounded-lg border border-[var(--bg)]/30 hover:border-[var(--bg)]/60 text-[0.6875rem] font-semibold transition-colors"
               >
                 Final Review
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('quiz')}
-                className="inline-flex items-center min-h-9 px-3 rounded-lg bg-[var(--bg)] text-[var(--ink)] text-[11px] font-semibold"
+                className="inline-flex items-center min-h-9 px-3 rounded-lg bg-[var(--bg)] text-[var(--ink)] text-[0.6875rem] font-semibold"
               >
                 HSK Capstone Mock
               </button>
@@ -531,8 +541,8 @@ export function Dashboard({
         <section className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col self-start">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-base font-semibold">Words for Today · 今日词汇</h2>
-            <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-              {todayWords.length}
+            <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
+              {formatCount(todayWords.length)}
             </span>
           </div>
           <p className="text-xs text-[var(--ink-muted)] mt-1">
@@ -549,14 +559,17 @@ export function Dashboard({
                       text={entry.word}
                       tones={entry.tones}
                       enabled={settings.toneColors}
-                      className="font-kaiti text-2xl sm:text-3xl font-bold leading-none"
+                      className="font-hanzi text-2xl sm:text-3xl font-bold leading-none"
                     />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold text-[var(--ink)] truncate">
+                    <div
+                      className="text-sm font-semibold text-[var(--ink)] line-clamp-2 leading-snug"
+                      title={entry.gloss}
+                    >
                       {entry.gloss}
                     </div>
-                    <div className="text-xs font-mono text-[var(--seal)] truncate">
+                    <div className="text-xs font-mono text-[var(--seal-text)] truncate">
                       {entry.pinyin}
                     </div>
                   </div>
@@ -567,7 +580,7 @@ export function Dashboard({
                         playMandarinAudio({ text: entry.word, voice: settings.voiceGender })
                       }
                       aria-label={`Play ${entry.word}`}
-                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--seal)] transition-colors"
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--seal-text)] transition-colors"
                     >
                       <Volume2 className="w-4 h-4" />
                     </button>
@@ -606,14 +619,14 @@ export function Dashboard({
           <button
             type="button"
             onClick={startDaily}
-            className="mt-4 w-full inline-flex items-center justify-center gap-2 min-h-11 rounded-xl bg-[var(--seal)] text-white text-sm font-semibold hover:opacity-95 transition-opacity"
+            className="mt-4 w-full inline-flex items-center justify-center gap-2 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold hover:opacity-95 transition-opacity"
           >
             <BookOpen className="w-4 h-4" />
             <span>Learn Today&apos;s Words</span>
           </button>
-          <p className="text-[11px] text-[var(--ink-muted)] mt-2">
+          <p className="text-[0.6875rem] text-[var(--ink-muted)] mt-2">
             {book5FlaggedCount > 0
-              ? `${book5FlaggedCount} prereq characters flagged for Pinyin & FSRS.`
+              ? `${formatCount(book5FlaggedCount)} prereq characters flagged for Pinyin & FSRS.`
               : 'All flagged prereqs cleared.'}
           </p>
         </section>
@@ -632,7 +645,7 @@ export function Dashboard({
             <button
               type="button"
               onClick={() => onNavigate(lowestStrand.targetTab)}
-              className="text-xs font-semibold text-[var(--seal)] hover:underline inline-flex items-center gap-1"
+              className="text-xs font-semibold text-[var(--seal-text)] hover:underline inline-flex items-center gap-1"
             >
               <BarChart3 className="w-3.5 h-3.5" />
               Boost {lowestStrand.label} ({strands[lowestStrand.key].pct}%)
@@ -658,7 +671,7 @@ export function Dashboard({
                     <span className="font-bold">{val.pct}%</span>
                   </div>
                 </div>
-                <div className="text-[11px] text-[var(--ink-muted)]">{s.sub}</div>
+                <div className="text-[0.6875rem] text-[var(--ink-muted)]">{s.sub}</div>
                 <div className="relative h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
                   <div
                     className="h-full w-full origin-left rounded-full transition-transform duration-300"
@@ -673,8 +686,8 @@ export function Dashboard({
                     title="25% optimal target"
                   />
                 </div>
-                <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
-                  {val.minutes}m
+                <div className="font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
+                  {formatCount(val.minutes)}m
                 </div>
               </div>
             );

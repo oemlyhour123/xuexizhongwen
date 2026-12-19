@@ -63,7 +63,7 @@ export function LessonPicker({
               onClick={() => onSelectLesson(l.id)}
               className={`min-h-[44px] inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
                 active
-                  ? 'bg-[var(--seal)] text-white border-[var(--seal)]'
+                  ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
                   : 'bg-[var(--surface)] text-[var(--ink)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
               }`}
             >

@@ -42,15 +42,17 @@ interface ReviewPageProps {
   onFocusModeChange?: (focused: boolean) => void;
 }
 
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
 const RATING_BUTTONS: Array<{
   grade: Grade;
   keyHint: string;
   label: string;
   cls: string;
 }> = [
-  { grade: Rating.Again, keyHint: '1', label: 'Again', cls: 'border-[var(--seal)] text-[var(--seal)] bg-[var(--seal-soft)]' },
-  { grade: Rating.Hard, keyHint: '2', label: 'Hard', cls: 'border-[var(--amber)] text-[var(--amber)] bg-[var(--amber-soft)]' },
-  { grade: Rating.Good, keyHint: '3', label: 'Good', cls: 'border-[var(--jade)] text-[var(--jade)] bg-[var(--jade-soft)]' },
+  { grade: Rating.Again, keyHint: '1', label: 'Again', cls: 'border-[var(--seal)] text-[var(--seal-text)] bg-[var(--seal-soft)]' },
+  { grade: Rating.Hard, keyHint: '2', label: 'Hard', cls: 'border-[var(--amber)] text-[var(--amber-text)] bg-[var(--amber-soft)]' },
+  { grade: Rating.Good, keyHint: '3', label: 'Good', cls: 'border-[var(--jade)] text-[var(--jade-text)] bg-[var(--jade-soft)]' },
   { grade: Rating.Easy, keyHint: '4', label: 'Easy', cls: 'border-[var(--tone-4)] text-[var(--tone-4)] bg-[var(--surface-muted)]' },
 ];
 
@@ -222,13 +224,14 @@ export function ReviewPage({
 
     return (
       <div className="max-w-2xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-[var(--jade-soft)] text-[var(--jade)] flex items-center justify-center mx-auto">
+        <div className="w-12 h-12 rounded-2xl bg-[var(--jade-soft)] text-[var(--jade-text)] flex items-center justify-center mx-auto">
           <CheckCircle2 className="w-6 h-6" />
         </div>
         <h2 className="text-xl font-bold">All Caught Up for Today</h2>
         <p className="text-sm text-[var(--ink-muted)]">
-          You completed {queueInfo.reviewedTodayCount} review(s) today. FSRS spaced your intervals to
-          prevent burnout. Next step: read a lesson in 课文 or write sentences in 造句.
+          You completed {formatCount(queueInfo.reviewedTodayCount)}{' '}
+          {queueInfo.reviewedTodayCount === 1 ? 'review' : 'reviews'} today. FSRS spaced your
+          intervals to prevent burnout. Next step: read a lesson in 课文 or write sentences in 造句.
         </p>
 
         {unenrolledUnits.length > 0 && (
@@ -245,7 +248,7 @@ export function ReviewPage({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-xs font-bold">{unit.title}</div>
-                      <div className="text-[11px] text-[var(--ink-muted)]">{unit.subtitle}</div>
+                      <div className="text-[0.6875rem] text-[var(--ink-muted)]">{unit.subtitle}</div>
                     </div>
                     {onEnrollUnit && (
                       <button
@@ -264,7 +267,7 @@ export function ReviewPage({
                         key={l.id}
                         type="button"
                         onClick={() => onEnrollLesson(l.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         Enroll L{l.number} · {l.title}
@@ -314,7 +317,7 @@ export function ReviewPage({
         className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden"
       >
         <div
-          className="h-full w-full rounded-full bg-[var(--seal)] origin-left transition-transform duration-300"
+          className="h-full w-full rounded-full bg-[var(--seal-fill)] origin-left transition-transform duration-300"
           style={{ transform: `scaleX(${sessionProgressRatio})` }}
         />
       </div>
@@ -323,10 +326,10 @@ export function ReviewPage({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] font-mono font-semibold text-[var(--ink)] tabular-nums">
-            {queueInfo.queue.length} remaining
+            {formatCount(queueInfo.queue.length)} remaining
           </span>
           <span>
-            Stage: <strong className="text-[var(--seal)] font-semibold">{currentRecord.skillStage}</strong>
+            Stage: <strong className="text-[var(--seal-text)] font-semibold">{currentRecord.skillStage}</strong>
           </span>
           <div
             className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden"
@@ -337,7 +340,7 @@ export function ReviewPage({
               type="button"
               onClick={() => handleSessionMode('standard')}
               aria-pressed={sessionMode === 'standard'}
-              className={`min-h-[44px] px-3 inline-flex items-center text-[11px] font-semibold transition-colors ${
+              className={`min-h-[44px] px-3 inline-flex items-center text-[0.6875rem] font-semibold transition-colors ${
                 sessionMode === 'standard'
                   ? 'bg-[var(--ink)] text-[var(--bg)]'
                   : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
@@ -349,9 +352,9 @@ export function ReviewPage({
               type="button"
               onClick={() => handleSessionMode('stroke-recall')}
               aria-pressed={sessionMode === 'stroke-recall'}
-              className={`min-h-[44px] px-3 inline-flex items-center gap-1 text-[11px] font-semibold transition-colors ${
+              className={`min-h-[44px] px-3 inline-flex items-center gap-1 text-[0.6875rem] font-semibold transition-colors ${
                 sessionMode === 'stroke-recall'
-                  ? 'bg-[var(--seal)] text-white'
+                  ? 'bg-[var(--seal-fill)] text-white'
                   : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
               }`}
             >
@@ -365,9 +368,9 @@ export function ReviewPage({
               onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
             }
             aria-pressed={settings.reviewShowVisuals}
-            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
+            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[0.6875rem] font-semibold transition-colors ${
               settings.reviewShowVisuals
-                ? 'bg-[var(--amber-soft)] border-[var(--amber)]/50 text-[var(--amber)]'
+                ? 'bg-[var(--amber-soft)] border-[var(--amber)]/50 text-[var(--amber-text)]'
                 : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
             }`}
           >
@@ -379,7 +382,7 @@ export function ReviewPage({
             type="button"
             onClick={() => setFocusMode((v) => !v)}
             aria-pressed={focusMode}
-            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[11px] font-semibold transition-colors md:hidden ${
+            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[0.6875rem] font-semibold transition-colors md:hidden ${
               focusMode
                 ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--bg)]'
                 : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
@@ -389,7 +392,7 @@ export function ReviewPage({
             <span>Focus</span>
           </button>
         </div>
-        <div className="hidden sm:flex items-center gap-2 font-mono text-[11px]">
+        <div className="hidden sm:flex items-center gap-2 font-mono text-[0.6875rem]">
           <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·<span>[P] Pinyin</span>
         </div>
       </div>
@@ -402,7 +405,7 @@ export function ReviewPage({
             <div className="text-xs font-semibold text-[var(--ink-muted)]">
               Recognition: Recall Pronunciation &amp; Meaning
             </div>
-            <div className="font-kaiti text-6xl sm:text-7xl font-bold tracking-wide">
+            <div className="font-hanzi text-6xl sm:text-7xl font-bold tracking-wide">
               {lexeme.word}
             </div>
             {lexeme.exampleSentence && lexeme.exampleSentence !== lexeme.word && (
@@ -419,10 +422,10 @@ export function ReviewPage({
             <button
               type="button"
               onClick={() => playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })}
-              className="mx-auto inline-flex items-center gap-2.5 px-5 py-3 min-h-[44px] rounded-2xl bg-[var(--seal)] text-white text-sm font-semibold shadow-xs"
+              className="mx-auto inline-flex items-center gap-2.5 px-5 py-3 min-h-[44px] rounded-2xl bg-[var(--seal-fill)] text-white text-sm font-semibold shadow-xs"
             >
               <Volume2 className="w-5 h-5" />
-              Play Audio ({lexeme.tones.length} syllable{lexeme.tones.length > 1 ? 's' : ''})
+              Play Audio ({formatCount(lexeme.tones.length)} syllable{lexeme.tones.length > 1 ? 's' : ''})
             </button>
             <div className="text-xs text-[var(--ink-muted)]">Meaning hint: {lexeme.gloss}</div>
             {settings.reviewShowVisuals && (
@@ -446,9 +449,9 @@ export function ReviewPage({
                     className={`px-4 py-2 min-h-[44px] rounded-xl border font-mono text-sm font-semibold ${
                       selectedToneChoice
                         ? correct
-                          ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                          ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                           : chosen
-                            ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                            ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                             : 'border-[var(--border)] opacity-50'
                         : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--seal)]'
                     }`}
@@ -553,7 +556,7 @@ export function ReviewPage({
                   </button>
                 </div>
                 {produceCheck && (
-                  <p className={`text-xs font-medium ${produceCheck.ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                  <p className={`text-xs font-medium ${produceCheck.ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}`}>
                     {produceCheck.msg}
                   </p>
                 )}
@@ -570,10 +573,10 @@ export function ReviewPage({
                   onComplete={handleStrokeComplete}
                 />
                 {strokeSummary && (
-                  <p className="text-xs text-[var(--jade)] font-medium">
+                  <p className="text-xs text-[var(--jade-text)] font-medium">
                     {strokeSummary.totalMistakes === 0
                       ? 'Clean stroke recall with no mistakes.'
-                      : `Completed with ${strokeSummary.totalMistakes} stroke mistake(s).`}
+                      : `Completed with ${strokeSummary.totalMistakes} stroke ${strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'}.`}
                   </p>
                 )}
               </div>
@@ -633,14 +636,14 @@ export function ReviewPage({
           <div className="pt-4 border-t border-[var(--border)] space-y-5">
             <div className="text-center space-y-2">
               <div className="flex items-center justify-center gap-3">
-                <span className="font-kaiti text-4xl font-bold">
+                <span className="font-hanzi text-4xl font-bold">
                   <ToneColoredWord
                     text={lexeme.word}
                     tones={lexeme.tones}
                     enabled={settings.toneColors}
                   />
                 </span>
-                <span className="text-lg font-mono font-semibold text-[var(--seal)]">
+                <span className="text-lg font-mono font-semibold text-[var(--seal-text)]">
                   {lexeme.pinyin}
                 </span>
                 <button
@@ -673,10 +676,10 @@ export function ReviewPage({
             </div>
 
             {strokeSummary && (
-              <p className="text-center text-xs font-medium text-[var(--jade)]">
+              <p className="text-center text-xs font-medium text-[var(--jade-text)]">
                 {strokeSummary.clean
                   ? 'Clean stroke recall: no hints, within the mistake budget.'
-                  : `Stroke recall recorded ${strokeSummary.totalMistakes} mistake(s) and ${strokeSummary.hintsUsed} hint(s).`}
+                  : `Stroke recall recorded ${strokeSummary.totalMistakes} ${strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'} and ${strokeSummary.hintsUsed} ${strokeSummary.hintsUsed === 1 ? 'hint' : 'hints'}.`}
               </p>
             )}
 
@@ -696,7 +699,7 @@ export function ReviewPage({
                       className={`relative px-3 py-2.5 min-h-[44px] rounded-xl border text-center transition-colors ${btn.cls}`}
                     >
                       {suggestedRating === btn.grade && (
-                        <span className="block mx-auto mb-0.5 w-fit px-1.5 py-0.5 rounded-full bg-[var(--surface)]/80 text-current text-[10px] font-semibold leading-none">
+                        <span className="block mx-auto mb-0.5 w-fit px-1.5 py-0.5 rounded-full bg-[var(--surface)]/80 text-current text-[0.6875rem] font-semibold leading-none">
                           Suggested
                         </span>
                       )}
@@ -704,7 +707,7 @@ export function ReviewPage({
                         <span className="font-mono opacity-75 mr-1">[{btn.keyHint}]</span>
                         {btn.label}
                       </div>
-                      <div className="text-[11px] font-mono mt-0.5 opacity-90">{interval}</div>
+                      <div className="text-[0.6875rem] font-mono mt-0.5 opacity-90">{interval}</div>
                     </button>
                   );
                 })}
@@ -724,7 +727,7 @@ export function ReviewPage({
                 </button>
                 {scratchpadOpen && (
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
-                    <p className="text-[11px] text-[var(--ink-muted)] text-center">
+                    <p className="text-[0.6875rem] text-[var(--ink-muted)] text-center">
                       Guided scratchpad: trace each stroke with the outline on.
                     </p>
                     <StrokeQuizCanvas
@@ -744,7 +747,7 @@ export function ReviewPage({
                       }}
                     />
                     {scratchpadDone && (
-                      <p className="text-[11px] text-[var(--jade)] text-center font-medium">
+                      <p className="text-[0.6875rem] text-[var(--jade-text)] text-center font-medium">
                         {scratchpadDone}
                       </p>
                     )}
@@ -760,7 +763,7 @@ export function ReviewPage({
       <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] px-1">
         <span className="inline-flex items-center gap-1 tabular-nums">
           <RotateCcw className="w-3.5 h-3.5" />
-          Stability: {currentRecord.fsrsCard.stability.toFixed(2)}d · Lapses: {currentRecord.lapses}
+          Stability: {currentRecord.fsrsCard.stability.toFixed(2)}d · Lapses: {formatCount(currentRecord.lapses)}
         </span>
         <span className="inline-flex items-center gap-1">
           <ShieldCheck className="w-3.5 h-3.5" />

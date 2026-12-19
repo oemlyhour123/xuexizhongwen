@@ -39,6 +39,8 @@ const REWRITE_RUBRIC = [
   'Grammar and word choice sound natural',
 ];
 
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
 interface WorkshopPageProps {
   initialLessonId?: string;
   initialSubTab?: WorkshopTab;
@@ -88,6 +90,7 @@ export function WorkshopPage({
   } | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [showAllZaoju, setShowAllZaoju] = useState(false);
 
   // Reviews interactive states
   const [dictInputs, setDictInputs] = useState<Record<string, string>>({});
@@ -217,17 +220,17 @@ export function WorkshopPage({
     return (
       <section key={g.id} className="space-y-4">
         {/* Pattern Card (warm-amber border + ruby formula + concise explanation) */}
-        <div className="rounded-2xl border-2 border-[var(--amber)]/55 bg-[var(--surface)] p-5 sm:p-6 space-y-3 shadow-2xs">
+        <div className="rounded-2xl border border-[var(--amber)]/40 bg-[var(--surface)] p-5 sm:p-6 space-y-3 shadow-2xs">
           <div className="flex flex-wrap items-end gap-x-1 gap-y-2 leading-tight">
             {patternParts.map((part, idx) =>
               part.isKeyword ? (
                 <span key={idx} className="inline-flex flex-col items-center px-0.5">
                   {showGrammarPinyin && part.pinyin && (
-                    <span className="text-xs font-mono leading-none mb-1 text-[var(--amber)] font-semibold">
+                    <span className="text-xs font-mono leading-none mb-1 text-[var(--amber-text)] font-semibold">
                       {part.pinyin}
                     </span>
                   )}
-                  <span className="font-kaiti text-2xl sm:text-3xl font-bold leading-snug text-[var(--amber)]">
+                  <span className="font-hanzi text-2xl sm:text-3xl font-bold leading-snug text-[var(--amber-text)]">
                     {part.text}
                   </span>
                 </span>
@@ -248,15 +251,15 @@ export function WorkshopPage({
           </div>
 
           <div className="border-l-2 border-[var(--amber)] pl-3 py-0.5 text-xs text-[var(--ink-muted)] leading-relaxed">
-            <strong className="text-[var(--amber)]">Common pitfall:</strong> {g.l1Pitfall}
+            <strong className="text-[var(--amber-text)]">Common pitfall:</strong> {g.l1Pitfall}
           </div>
         </div>
 
-        {/* Centered Example(s) hairline divider */}
+        {/* Centered Examples hairline divider */}
         <div className="flex items-center gap-3 py-0.5" aria-hidden="true">
           <div className="h-px flex-1 bg-[var(--border)]" />
           <span className="px-3 py-1 rounded-full bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)]">
-            Example(s) · 例句
+            {g.examples.length === 1 ? 'Example' : 'Examples'} · 例句
           </span>
           <div className="h-px flex-1 bg-[var(--border)]" />
         </div>
@@ -276,7 +279,7 @@ export function WorkshopPage({
                       tok.isPunct ? (
                         <span
                           key={tIdx}
-                          className="font-kaiti text-xl sm:text-2xl leading-snug text-[var(--ink-muted)] pb-0.5"
+                          className="font-hanzi text-xl sm:text-2xl leading-snug text-[var(--ink-muted)] pb-0.5"
                         >
                           {tok.text}
                         </span>
@@ -286,7 +289,7 @@ export function WorkshopPage({
                             <span
                               className={`text-xs font-mono leading-none mb-1 ${
                                 tok.highlight
-                                  ? 'text-[var(--amber)] font-semibold'
+                                  ? 'text-[var(--amber-text)] font-semibold'
                                   : 'text-[var(--ink-muted)]'
                               }`}
                             >
@@ -294,9 +297,9 @@ export function WorkshopPage({
                             </span>
                           )}
                           <span
-                            className={`font-kaiti text-xl sm:text-2xl leading-snug ${
+                            className={`font-hanzi text-xl sm:text-2xl leading-snug ${
                               tok.highlight
-                                ? 'text-[var(--amber)] font-semibold'
+                                ? 'text-[var(--amber-text)] font-semibold'
                                 : 'text-[var(--ink)]'
                             }`}
                           >
@@ -352,7 +355,7 @@ export function WorkshopPage({
                       onClick={() => playMandarinAudio({ text: line, voice: settings.voiceGender })}
                       className="text-left px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)] text-sm font-medium flex items-center justify-between gap-2"
                     >
-                      <span className="font-kaiti text-base">{line}</span>
+                      <span className="font-hanzi text-base">{line}</span>
                       <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
                     </button>
                   ))}
@@ -368,13 +371,13 @@ export function WorkshopPage({
                   替换 Interactive Substitution Drill
                 </div>
                 <div className="flex items-center justify-between gap-2 p-3.5 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/30">
-                  <span className="font-kaiti text-lg font-bold">{builtSentence}</span>
+                  <span className="font-hanzi text-lg font-bold">{builtSentence}</span>
                   <button
                     type="button"
                     onClick={() =>
                       playMandarinAudio({ text: builtSentence, voice: settings.voiceGender })
                     }
-                    className="w-11 h-11 rounded-xl bg-[var(--jade)] text-white flex items-center justify-center shrink-0"
+                    className="w-11 h-11 rounded-xl bg-[var(--jade-fill)] text-white flex items-center justify-center shrink-0"
                     aria-label="Speak built sentence"
                   >
                     <Volume2 className="w-4 h-4" />
@@ -396,7 +399,7 @@ export function WorkshopPage({
                             }}
                             className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs border ${
                               active
-                                ? 'bg-[var(--seal)] text-white border-[var(--seal)] font-semibold'
+                                ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)] font-semibold'
                                 : 'bg-[var(--bg)] border-[var(--border)] hover:border-[var(--seal)]'
                             }`}
                           >
@@ -441,7 +444,7 @@ export function WorkshopPage({
                 }}
                 className={`px-3 py-2 min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
                   subTab === tab.id
-                    ? 'bg-[var(--seal)] text-white'
+                    ? 'bg-[var(--seal-fill)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -500,7 +503,7 @@ export function WorkshopPage({
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
-                  All Cards ({lesson.grammar.length})
+                  All Cards ({formatCount(lesson.grammar.length)})
                 </button>
               </div>
 
@@ -518,14 +521,14 @@ export function WorkshopPage({
                       <span
                         className={`block h-2.5 w-2.5 rounded-full transition-colors ${
                           idx === safeGrammarIndex
-                            ? 'bg-[var(--amber)] ring-2 ring-[var(--amber)]/35'
+                            ? 'bg-[var(--amber-fill)] ring-2 ring-[var(--amber)]/35'
                             : 'bg-[var(--border)]'
                         }`}
                       />
                     </button>
                   ))}
                   <span className="ml-1 text-xs font-mono text-[var(--ink-muted)] tabular-nums">
-                    {safeGrammarIndex + 1} / {lesson.grammar.length}
+                    {formatCount(safeGrammarIndex + 1)} / {formatCount(lesson.grammar.length)}
                   </span>
                 </div>
               )}
@@ -539,7 +542,7 @@ export function WorkshopPage({
               title="Toggle Pinyin above Hanzi"
               className={`w-11 h-11 rounded-full inline-flex items-center justify-center font-mono text-base font-bold transition-colors ${
                 showGrammarPinyin
-                  ? 'bg-[var(--amber)] text-white shadow-xs'
+                  ? 'bg-[var(--amber-fill)] text-white shadow-xs'
                   : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -571,7 +574,7 @@ export function WorkshopPage({
                       onStateChange?.({ subTab: 'zaoju', lessonId, reviewId: activeReviewId });
                     }
                   }}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 min-h-[44px] rounded-xl bg-[var(--amber)] text-white text-sm font-semibold hover:opacity-95 shadow-xs"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 min-h-[44px] rounded-xl bg-[var(--amber-fill)] text-white text-sm font-semibold hover:opacity-95 shadow-xs"
                 >
                   <span>
                     {safeGrammarIndex < lesson.grammar.length - 1
@@ -590,7 +593,7 @@ export function WorkshopPage({
           <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
             <div className="flex items-baseline justify-between gap-2">
               <h2 className="text-base font-semibold">
-                Book 5 Measure Word Quick Reference (量词表 · {BOOK5_MEASURE_WORD_REFERENCE.length} MWs)
+                Book 5 Measure Word Quick Reference (量词表 · {formatCount(BOOK5_MEASURE_WORD_REFERENCE.length)} MWs)
               </h2>
               <span className="text-xs text-[var(--ink-muted)]">Units 1–4</span>
             </div>
@@ -607,7 +610,7 @@ export function WorkshopPage({
                 <tbody>
                   {BOOK5_MEASURE_WORD_REFERENCE.map((row) => (
                     <tr key={row.mw} className="border-b border-[var(--border)]/60">
-                      <td className="py-2 pr-3 font-kaiti text-lg font-bold text-[var(--seal)]">
+                      <td className="py-2 pr-3 font-hanzi text-lg font-bold text-[var(--seal-text)]">
                         {row.mw}
                       </td>
                       <td className="py-2 pr-3 font-mono">{row.pinyin}</td>
@@ -644,7 +647,7 @@ export function WorkshopPage({
                       }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
                         idx === selectedPromptIdx
-                          ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                          ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                           : 'bg-[var(--bg)] border-[var(--border)]'
                       }`}
                     >
@@ -658,7 +661,7 @@ export function WorkshopPage({
                 <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-xs space-y-1">
                   <div className="font-semibold text-sm">
                     {activePrompt.word}{' '}
-                    <span className="font-mono text-[var(--seal)]">{activePrompt.pinyin}</span>:{' '}
+                    <span className="font-mono text-[var(--seal-text)]">{activePrompt.pinyin}</span>:{' '}
                     {activePrompt.gloss}
                   </div>
                   <div className="text-[var(--ink-muted)]">Tip: {activePrompt.hint}</div>
@@ -689,7 +692,7 @@ export function WorkshopPage({
                   <button
                     type="button"
                     onClick={() => setSentenceInput('这个衣服紧的，我热机了')}
-                    className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--seal)] underline"
+                    className="text-[0.6875rem] text-[var(--ink-muted)] hover:text-[var(--seal-text)] underline"
                   >
                     Try sample error: “这个衣服紧的，我热机了”
                   </button>
@@ -709,7 +712,7 @@ export function WorkshopPage({
                         type="button"
                         disabled={aiLoading || !sentenceInput.trim()}
                         onClick={handleAskAiCoach}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl bg-[var(--amber-soft)] text-[var(--amber)] text-xs font-semibold disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl bg-[var(--amber-soft)] text-[var(--amber-text)] text-xs font-semibold disabled:opacity-50"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
                         {aiLoading ? 'Checking...' : 'AI Coach'}
@@ -720,7 +723,7 @@ export function WorkshopPage({
                       type="button"
                       disabled={!sentenceInput.trim()}
                       onClick={handleSaveZaoju}
-                      className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[44px] rounded-xl bg-[var(--seal)] text-white text-xs font-semibold disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[44px] rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
                       Save 造句
@@ -736,7 +739,7 @@ export function WorkshopPage({
                     Tier-1 Offline L2 Linter
                   </div>
                   {liveIssues.length === 0 ? (
-                    <div className="flex items-center gap-2 text-xs text-[var(--jade)] font-medium bg-[var(--jade-soft)] px-3 py-2 rounded-xl">
+                    <div className="flex items-center gap-2 text-xs text-[var(--jade-text)] font-medium bg-[var(--jade-soft)] px-3 py-2 rounded-xl">
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
                       No measure-word, word-order, or homophone traps detected!
                     </div>
@@ -752,25 +755,25 @@ export function WorkshopPage({
                       >
                         <div className="flex items-center gap-1.5 font-semibold">
                           {iss.severity === 'error' ? (
-                            <AlertCircle className="w-3.5 h-3.5 text-[var(--seal)] shrink-0" />
+                            <AlertCircle className="w-3.5 h-3.5 text-[var(--seal-text)] shrink-0" />
                           ) : (
-                            <AlertTriangle className="w-3.5 h-3.5 text-[var(--amber)] shrink-0" />
+                            <AlertTriangle className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0" />
                           )}
                           <span>Flagged: “{iss.span}”</span>
                         </div>
                         <div className="text-[var(--ink)]">{iss.message}</div>
-                        <div className="font-medium text-[var(--jade)]">Fix: {iss.suggestion}</div>
+                        <div className="font-medium text-[var(--jade-text)]">Fix: {iss.suggestion}</div>
                       </div>
                     ))
                   )}
                 </div>
               )}
 
-              {aiError && <p className="text-xs text-[var(--seal)]">{aiError}</p>}
+              {aiError && <p className="text-xs text-[var(--seal-text)]">{aiError}</p>}
 
               {aiResult && (
                 <div className="rounded-xl bg-[var(--bg)] border border-[var(--jade)]/40 p-3.5 space-y-1.5 text-xs">
-                  <div className="font-semibold text-[var(--jade)]">AI Coach Correction:</div>
+                  <div className="font-semibold text-[var(--jade-text)]">AI Coach Correction:</div>
                   <div className="text-sm font-semibold">⇒ {aiResult.corrected}</div>
                   <div className="text-[var(--ink-muted)]">{aiResult.explanation}</div>
                 </div>
@@ -784,7 +787,7 @@ export function WorkshopPage({
                       key={idx}
                       type="button"
                       onClick={() => playMandarinAudio({ text: m, voice: settings.voiceGender })}
-                      className="w-full text-left flex items-center justify-between py-1 hover:text-[var(--seal)]"
+                      className="w-full text-left flex items-center justify-between py-1 hover:text-[var(--seal-text)]"
                     >
                       <span className="font-medium text-sm">{m}</span>
                       <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
@@ -793,40 +796,53 @@ export function WorkshopPage({
                 </div>
               )}
 
-              {savedMsg && <p className="text-xs text-[var(--jade)] font-medium">{savedMsg}</p>}
+              {savedMsg && <p className="text-xs text-[var(--jade-text)] font-medium">{savedMsg}</p>}
             </div>
           </div>
 
           {/* Right: Saved 造句 Notebook */}
           <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
-            <h3 className="text-sm font-semibold">Saved 造句 Notebook ({zaojuEntries.length})</h3>
+            <h3 className="text-sm font-semibold">Saved 造句 Notebook ({formatCount(zaojuEntries.length)})</h3>
             {zaojuEntries.length === 0 ? (
               <p className="text-xs text-[var(--ink-muted)]">
                 Your saved sentences and linter corrections appear here.
               </p>
             ) : (
-              <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
-                {zaojuEntries.slice(0, 20).map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-1 text-xs"
-                  >
-                    <div className="flex items-center justify-between text-[var(--ink-muted)]">
-                      <span className="font-semibold text-[var(--seal)]">{entry.targetWord}</span>
-                      <span>{new Date(entry.createdAt).toLocaleDateString()}</span>
-                    </div>
-                    <div className="text-sm font-medium">{entry.input}</div>
-                    {entry.aiFeedback && (
-                      <div className="text-[var(--jade)]">⇒ {entry.aiFeedback.corrected}</div>
-                    )}
-                    {entry.lintIssues.length > 0 && (
-                      <div className="text-[var(--amber)]">
-                        {entry.lintIssues.length} linter note(s)
+              <>
+                <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+                  {(showAllZaoju ? zaojuEntries : zaojuEntries.slice(0, 20)).map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-1 text-xs"
+                    >
+                      <div className="flex items-center justify-between text-[var(--ink-muted)]">
+                        <span className="font-semibold text-[var(--seal-text)]">{entry.targetWord}</span>
+                        <span>{new Date(entry.createdAt).toLocaleDateString()}</span>
                       </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+                      <div className="text-sm font-medium">{entry.input}</div>
+                      {entry.aiFeedback && (
+                        <div className="text-[var(--jade-text)]">⇒ {entry.aiFeedback.corrected}</div>
+                      )}
+                      {entry.lintIssues.length > 0 && (
+                        <div className="text-[var(--amber-text)]">
+                          {formatCount(entry.lintIssues.length)} linter{' '}
+                          {entry.lintIssues.length === 1 ? 'note' : 'notes'}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {zaojuEntries.length > 20 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllZaoju((v) => !v)}
+                    aria-expanded={showAllZaoju}
+                    className="w-full min-h-11 inline-flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] transition-colors"
+                  >
+                    {showAllZaoju ? 'Show recent 20' : `Show all (${formatCount(zaojuEntries.length)})`}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -872,7 +888,7 @@ export function WorkshopPage({
                 <button
                   type="button"
                   onClick={() => onOpenQuiz(activeReview.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold hover:bg-[var(--seal)] hover:text-white transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold hover:bg-[var(--seal-fill)] hover:text-white transition-colors"
                 >
                   <ListChecks className="w-3.5 h-3.5" />
                   Take scored quiz 测验
@@ -907,7 +923,7 @@ export function WorkshopPage({
                       className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-bold text-sm text-[var(--seal)]">
+                        <span className="font-mono font-bold text-sm text-[var(--seal-text)]">
                           {item.pinyin}
                         </span>
                         <button
@@ -935,7 +951,7 @@ export function WorkshopPage({
                         {val ? (
                           <span
                             className={`font-semibold ${
-                              isCorrect ? 'text-[var(--jade)]' : 'text-[var(--amber)]'
+                              isCorrect ? 'text-[var(--jade-text)]' : 'text-[var(--amber-text)]'
                             }`}
                           >
                             {isCorrect ? '✓ 正确 Correct!' : 'Keep checking'}
@@ -948,7 +964,7 @@ export function WorkshopPage({
                           onClick={() =>
                             setDictRevealed((p) => ({ ...p, [item.id]: !p[item.id] }))
                           }
-                          className="text-[11px] text-[var(--ink-muted)] underline"
+                          className="text-[0.6875rem] text-[var(--ink-muted)] underline"
                         >
                           {revealed ? `答案: ${item.answer}` : 'Show Answer'}
                         </button>
@@ -1005,9 +1021,9 @@ export function WorkshopPage({
                               className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono ${
                                 picked
                                   ? isRight
-                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-bold'
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)] font-bold'
                                     : chosen
-                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                       : 'border-[var(--border)] opacity-60'
                                   : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
                               }`}
@@ -1018,7 +1034,7 @@ export function WorkshopPage({
                         })}
                       </div>
                       {picked && (
-                        <div className={`text-xs ${ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                        <div className={`text-xs ${ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}`}>
                           {ok ? '✓ ' : `Answer: ${q.correct}. `}
                           {q.explanation}
                         </div>
@@ -1049,7 +1065,7 @@ export function WorkshopPage({
                       className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-kaiti text-xl font-bold">
+                        <span className="font-hanzi text-xl font-bold">
                           {isExtract
                             ? `${item.base} (${picked ?? '□'}) → ${correct ? item.target : '?'}`
                             : `${item.base} + ${picked ?? '□'} → ${correct ? item.target : '?'}`}
@@ -1060,7 +1076,7 @@ export function WorkshopPage({
                             onClick={() =>
                               playMandarinAudio({ text: item.target, voice: settings.voiceGender })
                             }
-                            className="inline-flex items-center gap-1 text-xs font-mono text-[var(--jade)]"
+                            className="inline-flex items-center gap-1 text-xs font-mono text-[var(--jade-text)]"
                           >
                             {item.pinyin}
                             <Volume2 className="w-3 h-3" />
@@ -1076,8 +1092,8 @@ export function WorkshopPage({
                             className={`px-2 py-1 rounded-lg text-xs border ${
                               picked === rad
                                 ? rad === item.radical
-                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-bold'
-                                  : 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)] font-bold'
+                                  : 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                 : 'border-[var(--border)] bg-[var(--surface)]'
                             }`}
                           >
@@ -1086,14 +1102,14 @@ export function WorkshopPage({
                         ))}
                       </div>
                       {picked && !correct && (
-                        <div className="text-[11px] text-[var(--seal)]">
+                        <div className="text-[0.6875rem] text-[var(--seal-text)]">
                           {isExtract
                             ? `Look at the semantic radical inside “${item.base}”!`
                             : 'Try another semantic radical!'}
                         </div>
                       )}
                       {correct && (
-                        <div className="text-[11px] text-[var(--jade)]">{item.gloss}</div>
+                        <div className="text-[0.6875rem] text-[var(--jade-text)]">{item.gloss}</div>
                       )}
                     </div>
                   );
@@ -1120,7 +1136,7 @@ export function WorkshopPage({
                         >
                           <div className="font-semibold text-sm">
                             {item.left} +{' '}
-                            <span className={ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}>
+                            <span className={ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}>
                               {chosen ?? '___'}
                             </span>
                           </div>
@@ -1140,7 +1156,7 @@ export function WorkshopPage({
                             ))}
                           </select>
                           {chosen && (
-                            <div className={ok ? 'text-[var(--jade)] font-medium' : 'text-[var(--seal)]'}>
+                            <div className={ok ? 'text-[var(--jade-text)] font-medium' : 'text-[var(--seal-text)]'}>
                               {ok ? `${item.result} (${item.gloss})` : 'Mismatch, try another'}
                             </div>
                           )}
@@ -1177,7 +1193,7 @@ export function WorkshopPage({
                       <div className="flex flex-wrap items-center gap-2.5 text-xs">
                         {item.wrongChars.map((wc, wIdx) => (
                           <label key={wIdx} className="inline-flex items-center gap-1.5">
-                            <span className="text-[var(--seal)] font-semibold">【{wc}】→</span>
+                            <span className="text-[var(--seal-text)] font-semibold">【{wc}】→</span>
                             <input
                               type="text"
                               maxLength={2}
@@ -1188,7 +1204,7 @@ export function WorkshopPage({
                                 setTypoInputs((p) => ({ ...p, [item.id]: next }));
                               }}
                               placeholder="改"
-                              className="w-12 text-center px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-kaiti text-base"
+                              className="w-12 text-center px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-hanzi text-base"
                             />
                           </label>
                         ))}
@@ -1197,13 +1213,13 @@ export function WorkshopPage({
                           onClick={() =>
                             setTypoHints((p) => ({ ...p, [item.id]: !p[item.id] }))
                           }
-                          className="ml-auto text-[11px] text-[var(--ink-muted)] underline"
+                          className="ml-auto text-[0.6875rem] text-[var(--ink-muted)] underline"
                         >
                           {showHint ? 'Hide Hint & Answer' : 'Hint & Answer'}
                         </button>
                       </div>
                       {allFilled && (
-                        <div className={`text-xs font-medium ${allRight ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                        <div className={`text-xs font-medium ${allRight ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}`}>
                           {allRight
                             ? `✓ 全部改对! ${item.hint}`
                             : 'Check one or more replacements above.'}
@@ -1211,7 +1227,7 @@ export function WorkshopPage({
                       )}
                       {showHint && (
                         <div className="text-xs text-[var(--ink-muted)] bg-[var(--surface)] px-3 py-2 rounded-lg border border-[var(--border)]">
-                          <strong className="text-[var(--jade)]">
+                          <strong className="text-[var(--jade-text)]">
                             Answer: {item.rightChars.join(' / ')}
                           </strong>
                           {': '}
@@ -1275,7 +1291,7 @@ export function WorkshopPage({
                         {picked && (
                           <div
                             className={`text-xs flex items-center gap-2 ${
-                              ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'
+                              ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
                             }`}
                           >
                             <span>
@@ -1287,7 +1303,7 @@ export function WorkshopPage({
                               <button
                                 type="button"
                                 onClick={() => handleSendTrapToFsrs(item.answer)}
-                                className="px-2 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal)] font-semibold shrink-0"
+                                className="px-2 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold shrink-0"
                               >
                                 + FSRS
                               </button>
@@ -1334,9 +1350,9 @@ export function WorkshopPage({
                               className={`text-left px-3 py-2 rounded-xl border text-xs ${
                                 picked
                                   ? isRight
-                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)] font-semibold'
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)] font-semibold'
                                     : chosen
-                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                       : 'border-[var(--border)] opacity-60'
                                   : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
                               }`}
@@ -1348,7 +1364,7 @@ export function WorkshopPage({
                         })}
                       </div>
                       {picked && (
-                        <div className={`text-xs ${ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                        <div className={`text-xs ${ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}`}>
                           {ok ? 'Correct! ' : `Answer: ${q.correct}. `}
                           {q.ruleNote}
                         </div>
@@ -1389,7 +1405,7 @@ export function WorkshopPage({
                         <button
                           type="button"
                           onClick={() => setScramblePicks((p) => ({ ...p, [item.id]: [] }))}
-                          className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)] hover:text-[var(--seal)]"
+                          className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)] hover:text-[var(--seal-text)]"
                         >
                           <RotateCcw className="w-3 h-3" />
                           Reset
@@ -1412,7 +1428,7 @@ export function WorkshopPage({
                                   [item.id]: pickedIndices.filter((_, pIdx) => pIdx !== pos),
                                 }))
                               }
-                              className="px-2.5 py-1 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] font-medium text-xs"
+                              className="px-2.5 py-1 rounded-lg bg-[var(--seal-soft)] text-[var(--seal-text)] font-medium text-xs"
                             >
                               {item.chunks[chunkIdx]}
                             </button>
@@ -1449,7 +1465,7 @@ export function WorkshopPage({
                       {pickedIndices.length === item.chunks.length && (
                         <div
                           className={`text-xs flex items-center justify-between gap-2 font-medium ${
-                            isSolved ? 'text-[var(--jade)]' : 'text-[var(--seal)]'
+                            isSolved ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
                           }`}
                         >
                           <span>
@@ -1497,12 +1513,12 @@ export function WorkshopPage({
                           <span className="font-mono text-xs text-[var(--ink-muted)] mr-1.5">
                             ({idx + 1})
                           </span>
-                          <span className="line-through text-[var(--seal)] font-medium">
+                          <span className="line-through text-[var(--seal-text)] font-medium">
                             {item.wrongSentence}
                           </span>
                         </div>
                         {item.trapWord && (
-                          <span className="px-2 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber)] text-[11px] font-semibold">
+                          <span className="px-2 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-semibold">
                             Trap: {item.trapWord}
                           </span>
                         )}
@@ -1530,9 +1546,9 @@ export function WorkshopPage({
                       {val.trim() && (
                         <div className="text-xs">
                           {lintCheck.length === 0 ? (
-                            <span className="text-[var(--jade)]">✓ Linter sees no structural traps in your fix.</span>
+                            <span className="text-[var(--jade-text)]">✓ Linter sees no structural traps in your fix.</span>
                           ) : (
-                            <span className="text-[var(--amber)]">
+                            <span className="text-[var(--amber-text)]">
                               Linter tip: {lintCheck[0].message}
                             </span>
                           )}
@@ -1540,7 +1556,7 @@ export function WorkshopPage({
                       )}
                       {revealed && (
                         <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 text-xs space-y-1">
-                          <div className="flex items-center justify-between gap-2 font-semibold text-[var(--jade)]">
+                          <div className="flex items-center justify-between gap-2 font-semibold text-[var(--jade-text)]">
                             <span>Model: {item.modelCorrection}</span>
                             <button
                               type="button"
@@ -1588,7 +1604,7 @@ export function WorkshopPage({
                         </span>
                         <span className="font-semibold">{item.prompt}</span>
                       </div>
-                      <div className="text-xs text-[var(--amber)] font-medium">{item.cue}</div>
+                      <div className="text-xs text-[var(--amber-text)] font-medium">{item.cue}</div>
                       <div className="flex flex-col sm:flex-row gap-2">
                         <input
                           type="text"
@@ -1617,7 +1633,7 @@ export function WorkshopPage({
                               Rubric self-check · {similarity}% similar to model
                             </span>
                             {confirmed && (
-                              <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade)] font-semibold">
+                              <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade-text)] font-semibold">
                                 ✓ Human-confirmed
                               </span>
                             )}
@@ -1649,7 +1665,7 @@ export function WorkshopPage({
                             onClick={() =>
                               setRewriteConfirmed((p) => ({ ...p, [item.id]: true }))
                             }
-                            className="px-3 py-1.5 rounded-lg bg-[var(--jade)] text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="px-3 py-1.5 rounded-lg bg-[var(--jade-fill)] text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             Confirm my rewrite
                           </button>
@@ -1657,7 +1673,7 @@ export function WorkshopPage({
                       )}
                       {revealed && (
                         <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 text-xs space-y-1">
-                          <div className="flex items-center justify-between font-semibold text-[var(--jade)]">
+                          <div className="flex items-center justify-between font-semibold text-[var(--jade-text)]">
                             <span>Model: {item.modelAnswer}</span>
                             <button
                               type="button"
@@ -1711,9 +1727,9 @@ export function WorkshopPage({
                               className={`px-3 py-1 rounded-lg border text-xs font-bold ${
                                 answered
                                   ? item.isTrue === val
-                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                                     : picked === val
-                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                       : 'border-[var(--border)] opacity-55'
                                   : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
                               }`}
@@ -1724,7 +1740,7 @@ export function WorkshopPage({
                         </div>
                       </div>
                       {answered && (
-                        <div className={`text-xs ${isRight ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                        <div className={`text-xs ${isRight ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}`}>
                           {item.explanation}
                         </div>
                       )}
@@ -1748,7 +1764,7 @@ export function WorkshopPage({
                       voice: settings.voiceGender,
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
                   Listen All
@@ -1785,9 +1801,9 @@ export function WorkshopPage({
                               className={`px-3 py-1 rounded-lg border text-xs font-bold ${
                                 answered
                                   ? q.isTrue === val
-                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                                    ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                                     : picked === val
-                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                      ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                       : 'border-[var(--border)] opacity-55'
                                   : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
                               }`}
@@ -1798,7 +1814,7 @@ export function WorkshopPage({
                         </div>
                       </div>
                       {answered && (
-                        <div className={`text-xs ${isRight ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}`}>
+                        <div className={`text-xs ${isRight ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}`}>
                           {q.explanation}
                         </div>
                       )}
@@ -1830,8 +1846,8 @@ export function WorkshopPage({
                       className={`mx-1 px-2 py-0.5 rounded-lg border font-semibold text-xs ${
                         picked
                           ? ok
-                            ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
-                            : 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                            ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
+                            : 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                           : 'bg-[var(--surface)] border-[var(--border)]'
                       }`}
                     >
@@ -1853,7 +1869,7 @@ export function WorkshopPage({
                   if (!picked) return null;
                   const ok = picked === b.answer;
                   return (
-                    <div key={b.id} className={ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'}>
+                    <div key={b.id} className={ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'}>
                       <strong>{b.answer}:</strong> {b.explanation}
                     </div>
                   );
@@ -1874,7 +1890,7 @@ export function WorkshopPage({
                     onClick={() => handleJumpToZaojuWord(zw.word, zw.lessonId)}
                     className="text-left p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)] space-y-1"
                   >
-                    <div className="font-semibold text-sm text-[var(--seal)]">{zw.word}</div>
+                    <div className="font-semibold text-sm text-[var(--seal-text)]">{zw.word}</div>
                     <div className="text-xs text-[var(--ink-muted)]">{zw.hint}</div>
                   </button>
                 ))}

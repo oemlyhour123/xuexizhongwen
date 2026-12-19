@@ -32,6 +32,14 @@ type ContrastSubTab = 'lookalikes' | 'polyphones';
 type LookAlikeFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4' | 'final';
 type PolyUnitFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4';
 
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
+function readCssColor(varName: string, fallback: string): string {
+  return (
+    getComputedStyle(document.documentElement).getPropertyValue(varName).trim() || fallback
+  );
+}
+
 interface HanziLabPageProps {
   initialLessonId?: string;
   initialChar?: string;
@@ -75,6 +83,7 @@ export function HanziLabPage({
   const [quizActive, setQuizActive] = useState(false);
   const [strokeStatus, setStrokeStatus] = useState<string>('Ready — Animate or Quiz strokes');
   const [strokeCount, setStrokeCount] = useState<number | null>(null);
+  const [systemDark, setSystemDark] = useState(false);
 
   // Tone-enforced Pinyin input drill
   const [pinyinInput, setPinyinInput] = useState('');
@@ -126,6 +135,17 @@ export function HanziLabPage({
 
   const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
 
+  // Track the OS colour scheme so the stroke canvas follows a "system" theme
+  useEffect(() => {
+    if (settings.theme !== 'system') return;
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const sync = () => setSystemDark(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, [settings.theme]);
+
   useEffect(() => {
     if (mode === 'contrast') return;
     const el = writerContainerRef.current;
@@ -136,19 +156,38 @@ export function HanziLabPage({
     setPinyinInput('');
     setPinyinFeedback(null);
 
-    const isDark = settings.theme === 'dark';
+    const isDark =
+      settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
+    // The app shell toggles the root `.dark` class in a parent effect, which runs
+    // after child effects; if it has not synced yet use the matching fallback palette.
+    const rootSynced = document.documentElement.classList.contains('dark') === isDark;
+    const canvasColor = (varName: string, fallback: string) =>
+      rootSynced ? readCssColor(varName, fallback) : fallback;
+    const canvasSize = Math.max(160, Math.min(220, Math.floor(el.clientWidth || 220)));
     const writer = HanziWriter.create(el, activeItem.char, {
-      width: 220,
-      height: 220,
+      width: canvasSize,
+      height: canvasSize,
       padding: 14,
       showOutline,
       showCharacter: true,
       strokeAnimationSpeed: 1.2,
       delayBetweenStrokes: 180,
-      strokeColor: isDark ? '#F2EFE9' : '#1C1917',
-      radicalColor: isDark ? '#EF6451' : '#C83E2B',
-      outlineColor: isDark ? '#3F3A34' : '#D6CFC4',
-      drawingColor: isDark ? '#60A5FA' : '#1D4ED8',
+      strokeColor: canvasColor(
+        '--canvas-stroke',
+        isDark ? 'rgb(245, 245, 247)' : 'rgb(29, 29, 31)'
+      ),
+      radicalColor: canvasColor(
+        '--canvas-radical',
+        isDark ? 'rgb(255, 133, 117)' : 'rgb(201, 59, 43)'
+      ),
+      outlineColor: canvasColor(
+        '--canvas-outline',
+        isDark ? 'rgb(58, 58, 60)' : 'rgb(209, 209, 214)'
+      ),
+      drawingColor: canvasColor(
+        '--canvas-drawing',
+        isDark ? 'rgb(77, 166, 255)' : 'rgb(0, 113, 227)'
+      ),
       drawingWidth: 18,
       leniency: pointerLeniencyRef.current,
       charDataLoader: (ch, onLoad, onError) => {
@@ -170,7 +209,7 @@ export function HanziLabPage({
       el.innerHTML = '';
       writerRef.current = null;
     };
-  }, [activeItem.char, settings.theme, mode, lessonId]);
+  }, [activeItem.char, settings.theme, systemDark, mode, lessonId]);
 
   useEffect(() => {
     if (!writerRef.current) return;
@@ -210,7 +249,11 @@ export function HanziLabPage({
       },
       onComplete: async (summary) => {
         setQuizActive(false);
-        setStrokeStatus(`Completed “${summary.character}” with ${summary.totalMistakes} mistake(s)!`);
+        setStrokeStatus(
+          `Completed “${summary.character}” with ${formatCount(summary.totalMistakes)} ${
+            summary.totalMistakes === 1 ? 'mistake' : 'mistakes'
+          }!`
+        );
         await logStudyActivity(
           getHanziLexemeId(activeItem),
           'language',
@@ -320,7 +363,7 @@ export function HanziLabPage({
             }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
               mode === 'contrast'
-                ? 'bg-[var(--amber)] text-white border-[var(--amber)]'
+                ? 'bg-[var(--amber-fill)] text-white border-[var(--amber-fill)]'
                 : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
             }`}
           >
@@ -343,11 +386,11 @@ export function HanziLabPage({
                 }}
                 className={`px-3.5 py-1.5 min-h-11 rounded-lg text-xs font-semibold transition-colors ${
                   contrastSubTab === 'lookalikes'
-                    ? 'bg-[var(--amber)] text-white'
+                    ? 'bg-[var(--amber-fill)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
-                比一比 Look-Alikes ({BOOK5_LOOK_ALIKES.length} pairs)
+                比一比 Look-Alikes ({formatCount(BOOK5_LOOK_ALIKES.length)} pairs)
               </button>
               <button
                 type="button"
@@ -357,11 +400,11 @@ export function HanziLabPage({
                 }}
                 className={`px-3.5 py-1.5 min-h-11 rounded-lg text-xs font-semibold transition-colors ${
                   contrastSubTab === 'polyphones'
-                    ? 'bg-[var(--seal)] text-white'
+                    ? 'bg-[var(--seal-fill)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
-                多音字 Polyphones ({BOOK5_POLYPHONES.length} chars)
+                多音字 Polyphones ({formatCount(BOOK5_POLYPHONES.length)} chars)
               </button>
             </div>
 
@@ -384,7 +427,7 @@ export function HanziLabPage({
               <div className="flex flex-wrap gap-1.5">
                 {(
                   [
-                    { id: 'all', label: `All Pairs (${BOOK5_LOOK_ALIKES.length})` },
+                    { id: 'all', label: `All Pairs (${formatCount(BOOK5_LOOK_ALIKES.length)})` },
                     { id: 'unit-1', label: 'Unit 1' },
                     { id: 'unit-2', label: 'Unit 2' },
                     { id: 'unit-3', label: 'Unit 3' },
@@ -433,7 +476,7 @@ export function HanziLabPage({
                       </div>
                       <div className="text-lg font-bold mt-1">
                         {currentContrastQ.pinyin} —{' '}
-                        <span className="text-[var(--seal)]">{currentContrastQ.gloss}</span>
+                        <span className="text-[var(--seal-text)]">{currentContrastQ.gloss}</span>
                       </div>
                       <div className="text-xs text-[var(--ink-muted)] mt-1">
                         Sample phrase:{' '}
@@ -458,12 +501,12 @@ export function HanziLabPage({
                                 voice: settings.voiceGender,
                               });
                             }}
-                            className={`w-16 h-16 min-h-11 rounded-2xl border font-kaiti text-3xl font-bold flex items-center justify-center transition-colors ${
+                            className={`w-16 h-16 min-h-11 rounded-2xl border font-hanzi text-3xl font-bold flex items-center justify-center transition-colors ${
                               contrastChoice
                                 ? isCorrect
-                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                                   : chosen
-                                    ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                    ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                     : 'bg-[var(--surface)] border-[var(--border)] opacity-60'
                                 : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--seal)]'
                             }`}
@@ -500,7 +543,7 @@ export function HanziLabPage({
                     key={pair.id}
                     className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3"
                   >
-                    <div className="flex items-center justify-between text-[11px] font-mono text-[var(--ink-muted)]">
+                    <div className="flex items-center justify-between text-[0.6875rem] font-mono text-[var(--ink-muted)]">
                       <span>{pair.unitId.toUpperCase()}</span>
                       <span>Click card to open Stroke Canvas</span>
                     </div>
@@ -525,8 +568,8 @@ export function HanziLabPage({
                             className="text-left p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)]"
                           >
                             <div className="flex items-baseline gap-2">
-                              <span className="font-kaiti text-3xl font-bold">{ch}</span>
-                              <span className="text-xs font-mono text-[var(--seal)]">
+                              <span className="font-hanzi text-3xl font-bold">{ch}</span>
+                              <span className="text-xs font-mono text-[var(--seal-text)]">
                                 {pair.pinyins[idx]}
                               </span>
                             </div>
@@ -572,7 +615,7 @@ export function HanziLabPage({
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
                       polyUnitFilter === f.id
-                        ? 'bg-[var(--seal)] text-white border-[var(--seal)]'
+                        ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
                         : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]'
                     }`}
                   >
@@ -601,13 +644,13 @@ export function HanziLabPage({
                   <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)] flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
-                        <span className="px-2 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber)] font-semibold">
+                        <span className="px-2 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] font-semibold">
                           {currentPolyQ.reading.lessonRef}
                         </span>
                         <span>Meaning cue: {currentPolyQ.reading.gloss}</span>
                       </div>
                       <div className="text-lg font-medium flex items-center gap-2.5 flex-wrap">
-                        <span className="font-kaiti text-3xl font-bold text-[var(--seal)]">
+                        <span className="font-hanzi text-3xl font-bold text-[var(--seal-text)]">
                           {currentPolyQ.poly.char}
                         </span>
                         <span>{currentPolyQ.reading.contextBlankPrompt}</span>
@@ -639,15 +682,15 @@ export function HanziLabPage({
                             className={`px-4 py-2.5 rounded-xl border text-sm font-mono font-bold transition-colors ${
                               polyChoicePinyin
                                 ? isRight
-                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                                   : picked
-                                    ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)]'
+                                    ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                     : 'border-[var(--border)] bg-[var(--surface)] opacity-60'
                                 : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
                             }`}
                           >
                             {r.pinyin}{' '}
-                            <span className="text-[10px] opacity-75">T{r.tone}</span>
+                            <span className="text-[0.6875rem] opacity-75">T{r.tone}</span>
                           </button>
                         );
                       })}
@@ -695,7 +738,7 @@ export function HanziLabPage({
                             disabled={!inCanvas}
                             onClick={() => jumpToCharCanvas(poly.char)}
                             title={inCanvas ? 'Open in Stroke Canvas' : 'Book 5 review polyphone'}
-                            className={`w-12 h-12 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-kaiti text-3xl font-bold flex items-center justify-center ${
+                            className={`w-12 h-12 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-3xl font-bold flex items-center justify-center ${
                               inCanvas ? 'hover:border-[var(--seal)] cursor-pointer' : 'cursor-default'
                             }`}
                           >
@@ -706,7 +749,7 @@ export function HanziLabPage({
                               {poly.unitIds.map((u) => (
                                 <span
                                   key={u}
-                                  className="px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[10px] font-mono text-[var(--ink-muted)]"
+                                  className="px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[0.6875rem] font-mono text-[var(--ink-muted)]"
                                 >
                                   {u.toUpperCase()}
                                 </span>
@@ -740,7 +783,7 @@ export function HanziLabPage({
                                     voice: settings.voiceGender,
                                   })
                                 }
-                                className="p-1.5 rounded-lg hover:bg-[var(--surface-muted)] text-[var(--seal)]"
+                                className="p-1.5 rounded-lg hover:bg-[var(--surface-muted)] text-[var(--seal-text)]"
                                 aria-label={`Play ${r.pinyin} example`}
                               >
                                 <Volume2 className="w-3.5 h-3.5" />
@@ -762,7 +805,7 @@ export function HanziLabPage({
                             </div>
                             <div className="text-xs text-[var(--ink-muted)]">
                               “{r.contextSentence}”{' '}
-                              <span className="font-mono text-[10px]">({r.lessonRef})</span>
+                              <span className="font-mono text-[0.6875rem]">({r.lessonRef})</span>
                             </div>
                           </div>
                         ))}
@@ -779,7 +822,8 @@ export function HanziLabPage({
           {/* Character Selector Grid */}
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
             <div className="text-xs font-semibold text-[var(--ink-muted)]">
-              L{activeLesson.number} · {activeLesson.title} — Main 生字 ({activeLesson.hanzi.length})
+              L{activeLesson.number} · {activeLesson.title} — Main 生字 (
+              {formatCount(activeLesson.hanzi.length)})
             </div>
             <div className="flex flex-wrap gap-2">
               {activeLesson.hanzi.map((h) => {
@@ -801,18 +845,18 @@ export function HanziLabPage({
                     }`}
                   >
                     <div
-                      className={`font-kaiti text-2xl leading-none ${
+                      className={`font-hanzi text-2xl leading-none ${
                         settings.toneColors ? `tone-${h.tone}` : ''
                       }`}
                     >
                       {h.char}
                     </div>
-                    <div className="text-[10px] font-mono text-[var(--ink-muted)] mt-1">
+                    <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-1">
                       {h.pinyin}
                     </div>
                     {mastered && (
                       <Check
-                        className="absolute top-1 right-1 w-2.5 h-2.5 text-[var(--jade)]"
+                        className="absolute top-1 right-1 w-2.5 h-2.5 text-[var(--jade-text)]"
                         aria-label="Mastered"
                       />
                     )}
@@ -824,7 +868,7 @@ export function HanziLabPage({
             {activeLesson.readingHanzi.length > 0 && (
               <>
                 <div className="text-xs font-semibold text-[var(--ink-muted)] pt-2 border-t border-[var(--border)]">
-                  Reading 生字 ({activeLesson.readingHanzi.length})
+                  Reading 生字 ({formatCount(activeLesson.readingHanzi.length)})
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {activeLesson.readingHanzi.map((h) => {
@@ -844,13 +888,13 @@ export function HanziLabPage({
                         }`}
                       >
                         <div
-                          className={`font-kaiti text-xl leading-none ${
+                          className={`font-hanzi text-xl leading-none ${
                             settings.toneColors ? `tone-${h.tone}` : ''
                           }`}
                         >
                           {h.char}
                         </div>
-                        <div className="text-[10px] font-mono text-[var(--ink-muted)] mt-0.5">
+                        <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-0.5">
                           {h.pinyin}
                         </div>
                       </button>
@@ -867,11 +911,13 @@ export function HanziLabPage({
             <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col items-center space-y-4">
               <div className="w-full flex items-center justify-between text-xs text-[var(--ink-muted)]">
                 <span>Interactive 米字格 Canvas</span>
-                <span className="font-mono">{strokeCount ? `${strokeCount} strokes` : 'Loading...'}</span>
+                <span className="font-mono">
+                  {strokeCount ? `${formatCount(strokeCount)} strokes` : 'Loading...'}
+                </span>
               </div>
 
               <div
-                className="relative w-[220px] h-[220px] rounded-2xl border-2 border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
+                className="relative w-full max-w-[220px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
                 onPointerDown={(e) => {
                   pointerLeniencyRef.current = e.pointerType === 'mouse' ? 1.3 : 1.05;
                 }}
@@ -887,7 +933,10 @@ export function HanziLabPage({
                   <line x1="220" y1="0" x2="0" y2="220" stroke="var(--border)" strokeDasharray="4 4" />
                 </svg>
 
-                <div ref={writerContainerRef} className="hanzi-canvas relative z-10 w-[220px] h-[220px]" />
+                <div
+                  ref={writerContainerRef}
+                  className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
+                />
               </div>
 
               <div className="flex flex-wrap justify-center gap-2 w-full">
@@ -904,8 +953,8 @@ export function HanziLabPage({
                   onClick={handleStartQuiz}
                   className={`inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl text-xs font-semibold ${
                     quizActive
-                      ? 'bg-[var(--seal)] text-white'
-                      : 'bg-[var(--jade)] text-white'
+                      ? 'bg-[var(--seal-fill)] text-white'
+                      : 'bg-[var(--jade-fill)] text-white'
                   }`}
                 >
                   <Pencil className="w-3.5 h-3.5" />
@@ -933,18 +982,18 @@ export function HanziLabPage({
                   <div>
                     <div className="flex items-baseline gap-3">
                       <span
-                        className={`font-kaiti text-5xl font-bold ${
+                        className={`font-hanzi text-5xl font-bold ${
                           settings.toneColors ? `tone-${activeItem.tone}` : ''
                         }`}
                       >
                         {activeItem.char}
                       </span>
                       {activeItem.traditional !== activeItem.char && (
-                        <span className="font-kaiti text-2xl text-[var(--ink-muted)]" title="Traditional form">
+                        <span className="font-hanzi text-2xl text-[var(--ink-muted)]" title="Traditional form">
                           ({activeItem.traditional})
                         </span>
                       )}
-                      <span className="font-mono text-lg font-semibold text-[var(--seal)]">
+                      <span className="font-mono text-lg font-semibold text-[var(--seal-text)]">
                         {activeItem.pinyin}
                       </span>
                     </div>
@@ -956,7 +1005,7 @@ export function HanziLabPage({
                   <button
                     type="button"
                     onClick={() => playMandarinAudio({ text: activeItem.char, voice: settings.voiceGender })}
-                    className="p-2.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)]"
+                    className="p-2.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)]"
                     aria-label="Hear character pronunciation"
                   >
                     <Volume2 className="w-5 h-5" />
@@ -965,7 +1014,7 @@ export function HanziLabPage({
 
                 {activeItem.polyphoneAlert && (
                   <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--border)] px-3.5 py-2.5 text-xs flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-[var(--amber)] shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-4 h-4 text-[var(--amber-text)] shrink-0 mt-0.5" />
                     <span>{activeItem.polyphoneAlert}</span>
                   </div>
                 )}
@@ -981,13 +1030,13 @@ export function HanziLabPage({
                         key={idx}
                         className="px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs flex items-center gap-2"
                       >
-                        <span className="font-kaiti text-lg font-bold">{c.part}</span>
+                        <span className="font-hanzi text-lg font-bold">{c.part}</span>
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          className={`px-1.5 py-0.5 rounded text-[0.6875rem] font-semibold uppercase ${
                             c.role === 'semantic'
-                              ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                              ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                               : c.role === 'phonetic'
-                                ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
+                                ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
                                 : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                           }`}
                         >
@@ -1039,7 +1088,7 @@ export function HanziLabPage({
                   {pinyinFeedback && (
                     <div
                       className={`text-xs flex items-center gap-1.5 font-medium ${
-                        pinyinFeedback.ok ? 'text-[var(--jade)]' : 'text-[var(--seal)]'
+                        pinyinFeedback.ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
                       }`}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1071,7 +1120,7 @@ export function HanziLabPage({
                             enabled={settings.toneColors}
                           />
                         </div>
-                        <div className="text-[11px] font-mono text-[var(--ink-muted)]">
+                        <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)]">
                           {comp.pinyin} · {comp.gloss}
                         </div>
                       </div>

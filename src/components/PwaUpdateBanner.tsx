@@ -13,7 +13,7 @@ export function PwaUpdateBanner() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-20 md:bottom-5 right-4 z-50 max-w-sm rounded-2xl bg-[var(--ink)] text-[var(--bg)] shadow-lg border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-xs"
+      className="fixed bottom-20 md:bottom-5 right-4 z-50 max-w-sm rounded-2xl bg-[var(--ink)] text-[var(--bg)] shadow-[var(--shadow-popover)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-xs"
     >
       <div className="flex-1">
         <div className="font-semibold">Update ready for offline cache</div>
@@ -22,7 +22,7 @@ export function PwaUpdateBanner() {
       <button
         type="button"
         onClick={() => void updateServiceWorker(true)}
-        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--seal)] text-white font-semibold shrink-0"
+        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--seal-fill)] text-white font-semibold shrink-0"
       >
         <RefreshCw className="w-3.5 h-3.5" />
         Update

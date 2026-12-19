@@ -102,6 +102,12 @@ export function Layout({
   const [authStatus, setAuthStatus] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [systemDark, setSystemDark] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
 
   const supabaseEnabled = isSupabaseConfigured();
   const isSecondaryActive = SECONDARY_MOBILE_TABS.includes(activeTab);
@@ -126,6 +132,16 @@ export function Layout({
       document.body.style.overflow = previousOverflow;
     };
   }, [moreOpen, settingsOpen]);
+
+  // Track OS color scheme so the "system" theme reacts live.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    setSystemDark(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
 
   const navHref = (tab: NavTab) => buildAppPath({ tab, bookId: 'b5' });
 
@@ -163,7 +179,7 @@ export function Layout({
     }
   };
 
-  const isDark = settings.theme === 'dark';
+  const isDark = settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
 
   const handleToggleTheme = () => {
     onUpdateSettings({ theme: isDark ? 'light' : 'dark' });
@@ -257,7 +273,7 @@ export function Layout({
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:sticky md:top-0 md:h-screen border-r border-[var(--border)] bg-[var(--surface)] shrink-0">
         <div className="px-5 py-5 border-b border-[var(--border)] flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[var(--seal)] text-white border border-white/30 flex items-center justify-center font-kaiti text-xl font-bold leading-none shadow-xs">
+          <div className="w-9 h-9 rounded-lg bg-[var(--seal-fill)] text-white border border-white/30 flex items-center justify-center font-songti text-xl font-bold leading-none shadow-xs">
             文
           </div>
           <div>
@@ -278,7 +294,7 @@ export function Layout({
                 aria-current={active ? 'page' : undefined}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
                   active
-                    ? 'bg-[var(--seal-soft)] text-[var(--seal)] font-semibold'
+                    ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold'
                     : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -288,8 +304,8 @@ export function Layout({
                   <span className="text-xs opacity-80 font-normal">{item.en}</span>
                 </span>
                 {item.id === 'review' && dueCount > 0 && (
-                  <span className="px-1.5 py-0.5 text-[11px] rounded-full bg-[var(--seal)] text-white font-mono">
-                    {dueCount}
+                  <span className="px-1.5 py-0.5 text-[0.6875rem] rounded-full bg-[var(--seal-fill)] text-white font-mono">
+                    {dueCount > 99 ? '99+' : dueCount}
                   </span>
                 )}
               </a>
@@ -321,7 +337,7 @@ export function Layout({
       {/* Mobile Top Bar */}
       <header className="md:hidden sticky top-0 z-30 pt-safe bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] px-4 py-2.5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-md bg-[var(--seal)] text-white border border-white/30 flex items-center justify-center font-kaiti text-base font-bold leading-none">
+          <div className="w-7 h-7 rounded-md bg-[var(--seal-fill)] text-white border border-white/30 flex items-center justify-center font-songti text-base font-bold leading-none">
             文
           </div>
           <span className="font-semibold text-sm">中文·第五册 Studio</span>
@@ -376,14 +392,14 @@ export function Layout({
                 }}
                 aria-label={`${item.zh} · ${item.en}`}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
-                  active ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
+                className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[0.6875rem] leading-tight ${
+                  active ? 'text-[var(--seal-text)] font-semibold' : 'text-[var(--ink-muted)]'
                 }`}
               >
                 <Icon className="w-4 h-4 mb-0.5" />
                 <span>{item.zh}</span>
                 {item.id === 'review' && dueCount > 0 && (
-                  <span className="absolute top-1 right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal)] text-white text-[10px] font-mono">
+                  <span className="absolute top-1 right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] font-mono">
                     {dueCount > 99 ? '99+' : dueCount}
                   </span>
                 )}
@@ -395,8 +411,8 @@ export function Layout({
             onClick={() => setMoreOpen((v) => !v)}
             aria-label="More study tools"
             aria-expanded={moreOpen}
-            className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[11px] leading-tight ${
-              isSecondaryActive || moreOpen ? 'text-[var(--seal)] font-semibold' : 'text-[var(--ink-muted)]'
+            className={`relative flex flex-col items-center justify-center py-2 min-h-[56px] text-[0.6875rem] leading-tight ${
+              isSecondaryActive || moreOpen ? 'text-[var(--seal-text)] font-semibold' : 'text-[var(--ink-muted)]'
             }`}
           >
             <MoreHorizontal className="w-4 h-4 mb-0.5" />
@@ -419,7 +435,7 @@ export function Layout({
             role="dialog"
             aria-modal="true"
             aria-labelledby="more-drawer-title"
-            className="relative w-full bg-[var(--surface)] border-t border-[var(--border)] rounded-t-2xl p-4 pb-20 space-y-2 shadow-xl"
+            className="relative w-full bg-[var(--surface)] border-t border-[var(--border)] rounded-t-2xl p-4 pb-20 space-y-2 shadow-[var(--shadow-popover)]"
           >
             <div className="flex items-center justify-between px-1 pb-2 border-b border-[var(--border)]">
               <h2 id="more-drawer-title" className="text-xs font-semibold text-[var(--ink-muted)]">
@@ -453,14 +469,14 @@ export function Layout({
                         spanFull ? 'col-span-2' : ''
                       } ${
                         active
-                          ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal)] font-semibold'
+                          ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)] font-semibold'
                           : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)]'
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
                       <div>
                         <div className="font-semibold">{item.zh}</div>
-                        <div className="text-[11px] opacity-80">{item.en}</div>
+                        <div className="text-[0.6875rem] opacity-80">{item.en}</div>
                       </div>
                     </a>
                   );
@@ -488,7 +504,7 @@ export function Layout({
             role="dialog"
             aria-modal="true"
             aria-labelledby="settings-title"
-            className="relative w-full sm:max-w-lg bg-[var(--surface)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[90dvh] overflow-y-auto p-5 space-y-5"
+            className="relative w-full sm:max-w-lg bg-[var(--surface)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl shadow-[var(--shadow-popover)] max-h-[90dvh] overflow-y-auto p-5 space-y-5"
           >
             <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
               <div>
@@ -513,6 +529,42 @@ export function Layout({
             </div>
 
             <div className="space-y-4 text-sm">
+              <div className="space-y-2">
+                <div>
+                  <div className="font-medium">Appearance</div>
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    Match system appearance or choose Paper/Ink
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Appearance"
+                  className="bg-[var(--surface-muted)] p-1 rounded-xl grid grid-cols-3 gap-1"
+                >
+                  {(
+                    [
+                      { value: 'system', label: 'System' },
+                      { value: 'light', label: 'Light' },
+                      { value: 'dark', label: 'Dark' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onUpdateSettings({ theme: opt.value })}
+                      aria-pressed={settings.theme === opt.value}
+                      className={`min-h-[44px] rounded-lg text-xs transition-colors ${
+                        settings.theme === opt.value
+                          ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] shadow-[var(--shadow-subtle)] font-semibold'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="text-xs font-medium text-[var(--ink-muted)]">New Cards / Day</span>
@@ -554,7 +606,7 @@ export function Layout({
                     onChange={(e) =>
                       onUpdateSettings({ desiredRetention: Number(e.target.value) })
                     }
-                    className="w-full accent-[var(--seal)]"
+                    className="w-full accent-[var(--accent)]"
                   />
                 </label>
                 <label className="space-y-1">
@@ -585,7 +637,7 @@ export function Layout({
                   onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
                   className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
                     settings.toneColors
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                       : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                   }`}
                 >
@@ -608,7 +660,7 @@ export function Layout({
                   }
                   className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
                     settings.reviewShowVisuals
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                       : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                   }`}
                 >
@@ -710,7 +762,7 @@ export function Layout({
                   onClick={() => onUpdateSettings({ fsrsQuizBridge: !settings.fsrsQuizBridge })}
                   className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
                     settings.fsrsQuizBridge
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                       : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                   }`}
                 >
@@ -733,7 +785,7 @@ export function Layout({
                   }
                   className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
                     settings.saveShadowingClips
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                       : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                   }`}
                 >
@@ -743,7 +795,7 @@ export function Layout({
               <button
                 type="button"
                 onClick={() => void handleClearClips()}
-                className="text-xs text-[var(--seal)] underline text-left"
+                className="text-xs text-[var(--seal-text)] underline text-left"
               >
                 Delete all saved shadowing recordings
               </button>
@@ -752,16 +804,16 @@ export function Layout({
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-medium flex items-center gap-1.5">
                     {cloudEmail ? (
-                      <Cloud className="w-4 h-4 text-[var(--jade)]" />
+                      <Cloud className="w-4 h-4 text-[var(--jade-text)]" />
                     ) : (
                       <CloudOff className="w-4 h-4 text-[var(--ink-muted)]" />
                     )}
                     <span>Cloud Sync (Supabase)</span>
                   </div>
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-semibold ${
                       storagePersisted
-                        ? 'bg-[var(--jade-soft)] text-[var(--jade)]'
+                        ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                         : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                     }`}
                   >
@@ -783,8 +835,10 @@ export function Layout({
                 ) : cloudEmail ? (
                   <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-[var(--jade)]">Signed in as {cloudEmail}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-[var(--jade-text)] break-words [overflow-wrap:anywhere]">
+                          Signed in as {cloudEmail}
+                        </div>
                         <div className="text-[var(--ink-muted)] mt-0.5">
                           {cloudLastSynced
                             ? `Last synced: ${new Date(cloudLastSynced).toLocaleTimeString()}`
@@ -811,7 +865,7 @@ export function Layout({
                         Sign Out
                       </button>
                     </div>
-                    {cloudError && <p className="text-[var(--seal)] font-medium">{cloudError}</p>}
+                    {cloudError && <p className="text-[var(--seal-text)] font-medium">{cloudError}</p>}
                   </div>
                 ) : (
                   <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
@@ -836,7 +890,7 @@ export function Layout({
                       <button
                         type="submit"
                         disabled={authLoading}
-                        className="px-3 py-2 rounded-lg bg-[var(--seal)] text-white font-semibold shrink-0 disabled:opacity-50"
+                        className="px-3 py-2 rounded-lg bg-[var(--seal-fill)] text-white font-semibold shrink-0 disabled:opacity-50"
                       >
                         Magic Link
                       </button>
@@ -849,7 +903,7 @@ export function Layout({
                     >
                       Continue with Google
                     </button>
-                    {authStatus && <p className="text-[var(--jade)] font-medium">{authStatus}</p>}
+                    {authStatus && <p className="text-[var(--jade-text)] font-medium">{authStatus}</p>}
                   </div>
                 )}
               </div>
@@ -907,9 +961,9 @@ export function Layout({
                   />
                 </div>
                 {backupMessage && (
-                  <p className="text-xs text-[var(--jade)] font-medium">{backupMessage}</p>
+                  <p className="text-xs text-[var(--jade-text)] font-medium">{backupMessage}</p>
                 )}
-                <p className="text-[11px] text-[var(--ink-muted)] leading-relaxed">
+                <p className="text-[0.6875rem] text-[var(--ink-muted)] leading-relaxed">
                   Encrypted files use PBKDF2-SHA256 (150,000 iterations) + AES-256-GCM.
                   Shadowing audio blobs are not included in JSON backups. Backup schema v2
                   accepts older v1 files and preserves item flags and quiz outcomes. Secrets (AI
@@ -999,7 +1053,7 @@ export function Layout({
                   </button>
                 </div>
                 {syncMessage && (
-                  <p className="text-xs text-[var(--jade)] font-medium">{syncMessage}</p>
+                  <p className="text-xs text-[var(--jade-text)] font-medium">{syncMessage}</p>
                 )}
               </details>
             </div>

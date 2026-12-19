@@ -73,6 +73,8 @@ interface ReaderPageProps {
   onLessonChange?: (lessonId: string) => void;
 }
 
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
 const PINYIN_MODES: Array<{ id: PinyinMode; label: string }> = [
   { id: 'adaptive', label: 'Adaptive' },
   { id: 'new-only', label: 'Bk5 New' },
@@ -644,7 +646,7 @@ export function ReaderPage({
               }}
               className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                 register === tab.id
-                  ? 'bg-[var(--seal-soft)] text-[var(--seal)] font-semibold'
+                  ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold'
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -657,7 +659,7 @@ export function ReaderPage({
       {/* Sticky Reading & HVPT Audio Toolbar */}
       <div className="sticky top-12 md:top-0 z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur border border-[var(--border)] p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-semibold text-[var(--ink-muted)] mr-1">
+          <span className="text-[0.6875rem] font-semibold text-[var(--ink-muted)] mr-1">
             Pinyin:
           </span>
           {PINYIN_MODES.map((m) => (
@@ -680,7 +682,7 @@ export function ReaderPage({
             onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
             className={`px-2.5 py-1 rounded-lg text-xs font-medium border ${
               settings.toneColors
-                ? 'border-[var(--jade)] text-[var(--jade)] bg-[var(--jade-soft)]'
+                ? 'border-[var(--jade)] text-[var(--jade-text)] bg-[var(--jade-soft)]'
                 : 'border-[var(--border)] text-[var(--ink-muted)]'
             }`}
           >
@@ -692,7 +694,7 @@ export function ReaderPage({
             onClick={() => setShowAllTranslations((v) => !v)}
             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border ${
               showAllTranslations
-                ? 'border-[var(--seal)] text-[var(--seal)] bg-[var(--seal-soft)]'
+                ? 'border-[var(--seal)] text-[var(--seal-text)] bg-[var(--seal-soft)]'
                 : 'border-[var(--border)] text-[var(--ink-muted)]'
             }`}
           >
@@ -707,7 +709,9 @@ export function ReaderPage({
               type="button"
               onClick={() => setVoice('female')}
               className={`px-2.5 py-1 font-medium ${
-                voice === 'female' ? 'bg-[var(--seal-soft)] text-[var(--seal)]' : 'text-[var(--ink-muted)]'
+                voice === 'female'
+                  ? 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                  : 'text-[var(--ink-muted)]'
               }`}
               title="HVPT Voice A (Female)"
             >
@@ -717,7 +721,9 @@ export function ReaderPage({
               type="button"
               onClick={() => setVoice('male')}
               className={`px-2.5 py-1 font-medium border-l border-[var(--border)] ${
-                voice === 'male' ? 'bg-[var(--seal-soft)] text-[var(--seal)]' : 'text-[var(--ink-muted)]'
+                voice === 'male'
+                  ? 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                  : 'text-[var(--ink-muted)]'
               }`}
               title="HVPT Voice B (Male)"
             >
@@ -742,8 +748,8 @@ export function ReaderPage({
             onClick={handlePlayAll}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl text-xs font-semibold ${
               isPlayingAll
-                ? 'bg-[var(--seal)] text-white'
-                : 'bg-[var(--jade)] text-white'
+                ? 'bg-[var(--seal-fill)] text-white'
+                : 'bg-[var(--jade-fill)] text-white'
             }`}
           >
             {isPlayingAll ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -753,7 +759,7 @@ export function ReaderPage({
       </div>
 
       {micError && (
-        <div className="rounded-xl bg-[var(--seal-soft)] border border-[var(--seal)] px-4 py-2.5 text-xs text-[var(--seal)]">
+        <div className="rounded-xl bg-[var(--seal-soft)] border border-[var(--seal)] px-4 py-2.5 text-xs text-[var(--seal-text)]">
           {micError}
         </div>
       )}
@@ -761,7 +767,7 @@ export function ReaderPage({
       <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] px-5 py-4 flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h2 className="text-xl font-bold flex items-baseline gap-2">
-            <span className="font-kaiti text-2xl">
+            <span className="font-hanzi text-2xl">
               {register === 'reading'
                 ? lesson.readingTitle
                 : register === 'adult'
@@ -779,13 +785,13 @@ export function ReaderPage({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-[var(--ink-muted)] font-mono">
-            {sentences.length} segments
+            {formatCount(sentences.length)} segments
           </span>
           {onOpenQuiz && (
             <button
               type="button"
               onClick={() => onOpenQuiz(lessonId)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold hover:bg-[var(--seal)] hover:text-white transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold hover:bg-[var(--seal-fill)] hover:text-white transition-colors"
             >
               <ListChecks className="w-3.5 h-3.5" />
               本课测验 Lesson Quiz
@@ -822,7 +828,7 @@ export function ReaderPage({
               <div className="flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
                   {s.speaker && (
-                    <div className="text-xs font-semibold text-[var(--seal)] mb-1.5">
+                    <div className="text-xs font-semibold text-[var(--seal-text)] mb-1.5">
                       {s.speaker}：
                     </div>
                   )}
@@ -870,6 +876,11 @@ export function ReaderPage({
                           data-token-idx={idx}
                           onClick={() => handleTapToken(tok)}
                           aria-current={isSpoken ? 'true' : undefined}
+                          title={
+                            tok.sandhi
+                              ? `Tone sandhi: ${tok.pinyin} → ${tok.sandhi}`
+                              : undefined
+                          }
                           className={`group relative z-[1] inline-flex flex-col items-center px-1 py-0.5 rounded-lg transition-colors ${
                             isSelected
                               ? 'bg-[var(--seal-soft)] ring-1 ring-[var(--seal)]'
@@ -877,15 +888,19 @@ export function ReaderPage({
                           }`}
                         >
                           <span
-                            className={`text-[11px] sm:text-xs font-mono leading-none mb-1 min-h-[13px] ${
+                            className={`text-[0.6875rem] sm:text-xs font-mono leading-none mb-1 min-h-[13px] ${
                               showPy ? 'opacity-100' : 'opacity-0 group-hover:opacity-60'
                             } ${settings.toneColors ? `tone-${tok.tones[0] ?? 5}` : 'text-[var(--ink-muted)]'}`}
                           >
-                            {tok.sandhi ? `${tok.pinyin}→${tok.sandhi}` : tok.pinyin}
+                            {tok.pinyin}
                           </span>
                           <span
                             className={`leading-tight ${
-                              isNewWord ? 'underline decoration-[var(--seal)]/40 decoration-2 underline-offset-4' : ''
+                              tok.sandhi
+                                ? 'underline decoration-dotted decoration-[var(--accent)] underline-offset-4'
+                                : isNewWord
+                                  ? 'underline decoration-[var(--seal)]/40 decoration-2 underline-offset-4'
+                                  : ''
                             }`}
                           >
                             <ToneColoredWord
@@ -918,7 +933,7 @@ export function ReaderPage({
                     aria-pressed={isLooping}
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-xs font-medium border ${
                       isLooping
-                        ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade)]'
+                        ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                         : 'border-[var(--border)] text-[var(--ink-muted)]'
                     }`}
                   >
@@ -930,7 +945,7 @@ export function ReaderPage({
                     onClick={() => handleToggleRecord(s.id)}
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-xs font-medium border ${
                       isRecording
-                        ? 'bg-[var(--seal)] border-[var(--seal)] text-white'
+                        ? 'bg-[var(--seal-fill)] border-[var(--seal-fill)] text-white'
                         : 'border-[var(--border)] text-[var(--ink-muted)]'
                     }`}
                   >
@@ -949,7 +964,7 @@ export function ReaderPage({
                     </button>
                   )}
                   {isPlaying && timingSource === 'manifest' && (
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade)] text-[10px] font-semibold">
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade-text)] text-[0.6875rem] font-semibold">
                       Word-aligned timing
                     </span>
                   )}
@@ -957,7 +972,7 @@ export function ReaderPage({
                     <button
                       type="button"
                       onClick={() => new Audio(recordedAudio).play()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber)] text-xs font-semibold"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber-text)] text-xs font-semibold"
                     >
                       <Play className="w-3 h-3" />
                       Play Mine
@@ -995,7 +1010,7 @@ export function ReaderPage({
                       Pronunciation hint: {pronResults[s.id].score}% match
                       {pronResults[s.id].usedPinyin ? ' (pinyin recognized)' : ''}
                     </span>
-                    <span className="text-[10px] text-[var(--ink-muted)]">
+                    <span className="text-[0.6875rem] text-[var(--ink-muted)]">
                       Rough ASR hint, not a graded score
                     </span>
                   </div>
@@ -1003,7 +1018,7 @@ export function ReaderPage({
                     Heard: {pronResults[s.id].transcript || '(nothing)'}
                   </div>
                   {pronResults[s.id].missing.length > 0 && (
-                    <div className="text-[var(--amber)]">
+                    <div className="text-[var(--amber-text)]">
                       Missing: {pronResults[s.id].missing.join(' ')}
                     </div>
                   )}
@@ -1016,7 +1031,7 @@ export function ReaderPage({
                 .map((clip) => (
                   <div
                     key={clip.id}
-                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-muted)] px-3 py-2 text-[11px]"
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-muted)] px-3 py-2 text-[0.6875rem]"
                   >
                     <span className="text-[var(--ink-muted)]">
                       Saved clip · {new Date(clip.createdAt).toLocaleDateString()}
@@ -1034,7 +1049,7 @@ export function ReaderPage({
                       <button
                         type="button"
                         onClick={() => void handleDeleteClip(clip.id)}
-                        className="px-2 py-1 rounded-lg border border-[var(--border)] text-[var(--seal)] font-semibold"
+                        className="px-2 py-1 rounded-lg border border-[var(--border)] text-[var(--seal-text)] font-semibold"
                         aria-label="Delete saved clip"
                       >
                         Delete
@@ -1047,7 +1062,7 @@ export function ReaderPage({
         })}
       </div>
 
-      <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-[11px] text-[var(--ink-muted)]">
+      <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-[0.6875rem] text-[var(--ink-muted)]">
         <summary className="cursor-pointer text-xs font-medium text-[var(--ink)]">
           Shadowing &amp; pronunciation privacy
         </summary>
@@ -1064,34 +1079,34 @@ export function ReaderPage({
         <div
           role="dialog"
           aria-label="Word details"
-          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 right-4 left-4 md:left-auto md:w-96 z-40 rounded-2xl bg-[var(--surface)] border border-[var(--seal)]/50 shadow-2xl p-4 space-y-3"
+          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 right-4 left-4 md:left-auto md:w-96 z-40 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-3"
         >
           <div className="flex items-start justify-between gap-2">
             <div>
               <div className="flex items-baseline gap-2.5">
-                <span className="font-kaiti text-3xl font-bold">
+                <span className="font-hanzi text-3xl font-bold">
                   <ToneColoredWord
                     text={selectedToken.token.text}
                     tones={selectedToken.token.tones}
                     enabled={settings.toneColors}
                   />
                 </span>
-                <span className="text-sm font-mono font-semibold text-[var(--seal)]">
+                <span className="text-sm font-mono font-semibold text-[var(--seal-text)]">
                   {selectedToken.token.pinyin}
                 </span>
                 {selectedToken.token.sandhi && (
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber)] text-[11px] font-mono">
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-mono">
                     spoken: {selectedToken.token.sandhi}
                   </span>
                 )}
               </div>
               <div className="text-sm font-medium mt-1">{selectedToken.token.gloss}</div>
               <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[10px] font-semibold text-[var(--ink-muted)]">
+                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
                   {selectedToken.token.source}
                 </span>
                 {selectedToken.tapNotice && (
-                  <span className="text-[11px] text-[var(--amber)] font-medium">
+                  <span className="text-[0.6875rem] text-[var(--amber-text)] font-medium">
                     {selectedToken.tapNotice}
                   </span>
                 )}
@@ -1139,7 +1154,7 @@ export function ReaderPage({
             <button
               type="button"
               onClick={() => handleTrackForReview(selectedToken.token, selectedToken.lexemeId)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg bg-[var(--seal-soft)] text-[var(--seal)] text-xs font-semibold"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold"
             >
               <Plus className="w-3.5 h-3.5" />
               Review in FSRS
@@ -1148,7 +1163,7 @@ export function ReaderPage({
             <button
               type="button"
               onClick={() => handleMarkKnown(selectedToken.token, selectedToken.lexemeId)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg bg-[var(--jade-soft)] text-[var(--jade)] text-xs font-semibold"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg bg-[var(--jade-soft)] text-[var(--jade-text)] text-xs font-semibold"
             >
               <Check className="w-3.5 h-3.5" />
               Mark Known

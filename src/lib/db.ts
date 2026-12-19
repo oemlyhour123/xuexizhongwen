@@ -99,7 +99,7 @@ export function makeClientId(): string {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'light',
+  theme: 'system',
   pinyinMode: 'adaptive',
   toneColors: true,
   reviewShowVisuals: true,
