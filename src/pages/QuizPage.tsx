@@ -21,6 +21,7 @@ import {
   TrendingUp,
   Trophy,
   Volume2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -259,6 +260,7 @@ export function QuizPage({
   const [reviewScope, setReviewScope] = useState<ReviewScope>('missed');
   const [fsrsAdded, setFsrsAdded] = useState<number | null>(null);
   const [fsrsBridgeResult, setFsrsBridgeResult] = useState<number | null>(null);
+  const [addedFsrsIds, setAddedFsrsIds] = useState<Set<string>>(new Set());
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const startedAtRef = useRef<number>(Date.now());
@@ -315,6 +317,7 @@ export function QuizPage({
     setReviewScope('missed');
     setFsrsAdded(null);
     setFsrsBridgeResult(null);
+    setAddedFsrsIds(new Set());
     setSaveError(null);
     setSaving(false);
     startedAtRef.current = Date.now();
@@ -629,6 +632,7 @@ export function QuizPage({
     setReviewScope('missed');
     setSaveError(null);
     setFsrsBridgeResult(null);
+    setAddedFsrsIds(new Set());
     try {
       const questionResults: Record<string, { correct: boolean }> = {};
       for (const [qid, ok] of Object.entries(res.questionResults)) {
@@ -662,6 +666,13 @@ export function QuizPage({
           settings.desiredRetention
         );
         setFsrsBridgeResult(bridge.updated);
+        setAddedFsrsIds(
+          new Set(
+            activeQuiz.questions
+              .filter((q) => !res.questionResults[q.id] && q.lexemeId)
+              .map((q) => q.lexemeId!)
+          )
+        );
       }
       await refreshAttempts();
       onRefreshData();
@@ -723,6 +734,25 @@ export function QuizPage({
       await trackWordTap(lexemeId);
     }
     setFsrsAdded(missedLexemeIds.length);
+    setAddedFsrsIds(new Set(missedLexemeIds));
+    onRefreshData();
+  };
+
+  const handleToggleMissedFsrs = async (lexemeId: string) => {
+    if (addedFsrsIds.has(lexemeId)) {
+      setAddedFsrsIds((prev) => {
+        const next = new Set(prev);
+        next.delete(lexemeId);
+        return next;
+      });
+      return;
+    }
+    await trackWordTap(lexemeId);
+    setAddedFsrsIds((prev) => {
+      const next = new Set(prev);
+      next.add(lexemeId);
+      return next;
+    });
     onRefreshData();
   };
 
@@ -1227,7 +1257,7 @@ export function QuizPage({
     const reviewQuestions = reviewScope === 'all' ? activeQuiz.questions : missedQuestions;
 
     return (
-      <div className="space-y-5">
+      <div className="max-w-[640px] mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
@@ -1700,6 +1730,21 @@ export function QuizPage({
                       </div>
                     )}
                     <p className="text-sm leading-relaxed text-[var(--ink)]">{q.explanation}</p>
+                    {!ok && q.lexemeId && (
+                      <label className="inline-flex items-center gap-2 min-h-[44px] cursor-pointer text-xs font-medium text-[var(--ink)]">
+                        <input
+                          type="checkbox"
+                          checked={addedFsrsIds.has(q.lexemeId)}
+                          onChange={() => void handleToggleMissedFsrs(q.lexemeId!)}
+                          className="w-4 h-4 rounded accent-[var(--accent)]"
+                        />
+                        <span>
+                          {addedFsrsIds.has(q.lexemeId)
+                            ? 'Added to FSRS (Learning)'
+                            : 'Add missed word to FSRS'}
+                        </span>
+                      </label>
+                    )}
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
                       <span className="text-[0.6875rem] text-[var(--ink-muted)]">
                         Found this item ambiguous or wrong?
@@ -1764,25 +1809,26 @@ export function QuizPage({
   const sectionMeta = question.hskSection ? HSK_SECTION_META[question.hskSection] : null;
 
   return (
-    <div className="space-y-4">
+    <div className="max-w-[640px] mx-auto space-y-5">
       {/* Top navigation + progress */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={handleBackToList}
-          className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Exit quiz
-        </button>
-        <div className="flex flex-wrap items-center justify-end gap-2 min-w-0">
-          <div className="text-right min-w-0">
-            <div className="text-xs font-semibold truncate">{activeQuiz.title}</div>
-            <div className="text-[0.6875rem] text-[var(--ink-muted)] font-mono">
-              Question {formatCount(questionIndex + 1)} of {formatCount(totalQuestions)} · Variant{' '}
-              {(activeQuiz.variant ?? 0) + 1}/{QUIZ_VARIANT_COUNT}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={handleBackToList}
+            aria-label="Close quiz"
+            className="w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center shrink-0 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <div className="text-sm font-semibold truncate">{activeQuiz.title}</div>
+            <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+              Question {formatCount(questionIndex + 1)} of {formatCount(totalQuestions)}
             </div>
           </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
           {!examMode ? (
             <button
               type="button"
@@ -1811,7 +1857,7 @@ export function QuizPage({
               <span
                 role="timer"
                 aria-label={`Time remaining ${formatClock(timeLeftSec ?? 0)}`}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono text-xs font-bold border ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono text-xs font-bold border tabular-nums ${
                   timeLeftSec !== null && timeLeftSec <= 120
                     ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
                     : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)]'
@@ -1821,29 +1867,28 @@ export function QuizPage({
                 {formatClock(timeLeftSec ?? 0)}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono text-xs font-semibold border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]">
+              <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono text-xs font-semibold border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]">
                 <Timer className="w-3.5 h-3.5" />
                 Study Mode
-                {activeQuiz.timeLimitSec
-                  ? ` · suggested ${Math.round(activeQuiz.timeLimitSec / 60)} min`
-                  : ''}
               </span>
             ))}
         </div>
       </div>
 
-      <div>
-        <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
-          <div
-            className="h-full w-full rounded-full bg-[var(--seal-fill)] origin-left transition-transform duration-300"
-            style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
-            role="progressbar"
-            aria-label="Quiz progress"
-            aria-valuemin={0}
-            aria-valuemax={totalQuestions}
-            aria-valuenow={answeredCount}
-          />
-        </div>
+      <div className="h-[2px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+        <div
+          className={`h-full w-full rounded-full origin-left transition-transform duration-300 ${
+            examMode && timeLeftSec !== null && timeLeftSec <= 120
+              ? 'bg-[var(--seal-fill)]'
+              : 'bg-[var(--accent-fill)]'
+          }`}
+          style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
+          role="progressbar"
+          aria-label="Quiz progress"
+          aria-valuemin={0}
+          aria-valuemax={totalQuestions}
+          aria-valuenow={answeredCount}
+        />
       </div>
 
           {/* Exam Mode question navigator pills */}
@@ -1869,10 +1914,10 @@ export function QuizPage({
                     aria-current={current ? 'step' : undefined}
                     className={`min-w-11 min-h-11 px-2 rounded-xl border text-xs font-mono font-semibold transition-colors ${
                       current
-                        ? 'border-[var(--seal)] ring-2 ring-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                        ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                         : answered
                           ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--seal)]'
+                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
                     }`}
                   >
                     {idx + 1}
@@ -1882,7 +1927,7 @@ export function QuizPage({
             </div>
           )}
 
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-5">
+          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-5">
             {/* HSK section banner + part badge */}
             {(sectionMeta || question.hskPart) && (
               <div className="flex flex-wrap items-center gap-2">
@@ -2196,7 +2241,7 @@ export function QuizPage({
                       ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
                       : 'border-[var(--seal)] bg-[var(--seal-soft)]'
                     : selected
-                      ? 'border-[var(--seal)] bg-[var(--seal-soft)] ring-2 ring-[var(--seal)]'
+                      ? 'border-[var(--seal)] bg-[var(--seal-soft)] ring-1 ring-[var(--seal)]'
                       : paired
                         ? 'border-[var(--jade)] bg-[var(--surface-muted)]'
                         : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)] hover:bg-[var(--surface-muted)]';
@@ -2335,7 +2380,7 @@ export function QuizPage({
                 disabled={isChecked}
                 className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-11 rounded-lg text-xs font-semibold transition-colors disabled:cursor-default ${
                   pinyinMode === 'type'
-                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)]'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -2350,7 +2395,7 @@ export function QuizPage({
                 disabled={isChecked}
                 className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-11 rounded-lg text-xs font-semibold transition-colors disabled:cursor-default ${
                   pinyinMode === 'write'
-                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)]'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -2400,8 +2445,7 @@ export function QuizPage({
                   </p>
                 )}
                 <p className="text-[0.6875rem] text-[var(--ink-muted)]">
-                  Strict dictation: type Chinese characters only (no Pinyin). Spaces and punctuation
-                  are ignored when grading.
+                  Ignores spaces &amp; punctuation · Accepts valid 儿 variants · Hanzi only
                 </p>
               </div>
             ) : (
@@ -2492,8 +2536,7 @@ export function QuizPage({
               className="w-full px-4 py-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-2xl tracking-wide text-center focus:border-[var(--seal)] disabled:opacity-75"
             />
             <p className="text-[0.6875rem] text-[var(--ink-muted)]">
-              Spaces and punctuation are ignored when grading; Pinyin is accepted for this spelling
-              item. Press Enter to check.
+              Ignores spaces &amp; punctuation · Accepts valid 儿 &amp; Pinyin variants
             </p>
           </div>
         )}
@@ -2586,8 +2629,8 @@ export function QuizPage({
             aria-live="polite"
             className={`quiz-fade-in rounded-xl border px-4 py-3.5 space-y-2 ${
               isCorrect
-                ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
-                : 'border-[var(--seal)] bg-[var(--seal-soft)]'
+                ? 'border-[var(--jade)]/35 bg-[var(--jade-soft)]'
+                : 'border-[var(--seal)]/35 bg-[var(--seal-soft)]'
             }`}
           >
             <div

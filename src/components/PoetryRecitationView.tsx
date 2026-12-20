@@ -1,0 +1,455 @@
+import { useEffect, useMemo, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronUp, RotateCcw, Volume2 } from 'lucide-react';
+import { LESSON7_POEMS, POETRY_PARAPHRASES, type PoemMeta } from '../data/poetryParaphrases.ts';
+import {
+  shouldShowPinyin,
+  splitMarkedSyllables,
+  type AdaptiveVisibilityState,
+  type PinyinMode,
+} from '../lib/pinyinTools.ts';
+import { formatScript, type ScriptMode } from '../lib/scriptConverter.ts';
+import type { LessonData, Sentence, TextToken, ToneNum } from '../types/curriculum.ts';
+import { ToneColoredWord } from './ToneText.tsx';
+
+export interface PoetryRecitationViewProps {
+  lesson: LessonData;
+  initialRegister: 'main' | 'reading';
+  scriptMode: ScriptMode;
+  pinyinMode: PinyinMode;
+  toneColors: boolean;
+  visibilityState: AdaptiveVisibilityState;
+  playingSentenceId: string | null;
+  onPlaySentence: (sentence: Sentence) => void;
+  onTapToken: (token: TextToken) => void;
+  onSwitchToStandardReader: () => void;
+}
+
+type RecitationMode = 'read' | 'hide-endings' | 'alternate-lines' | 'full-recite';
+
+const RECITATION_MODES: ReadonlyArray<{ id: RecitationMode; label: string }> = [
+  { id: 'read', label: 'Read' },
+  { id: 'hide-endings', label: 'Hide Endings' },
+  { id: 'alternate-lines', label: 'Alternate Lines' },
+  { id: 'full-recite', label: 'Full Recite' },
+];
+
+const LINE_BREAK_PUNCT = /[，。？！；]/;
+const HANZI_CHAR_RE = /\p{Script=Han}/u;
+
+interface CharEntry {
+  charKey: string;
+  ch: string;
+  token: TextToken;
+  charIndexInToken: number;
+  pinyinSyllable: string;
+  tone: ToneNum;
+  isPunct: boolean;
+}
+
+interface ParsedLine {
+  lineIdx: number;
+  entries: CharEntry[];
+  hiddenKeys: Set<string>;
+}
+
+interface ParsedStanza {
+  sentence: Sentence;
+  lines: ParsedLine[];
+  allHiddenKeys: string[];
+}
+
+function buildStanzas(sentences: Sentence[], mode: RecitationMode): ParsedStanza[] {
+  let globalLineIdx = 0;
+
+  return sentences.map((sentence) => {
+    const rawLines: CharEntry[][] = [];
+    let currentLine: CharEntry[] = [];
+
+    sentence.tokens.forEach((token, tokIdx) => {
+      const chars = Array.from(token.text);
+      const hanziCount = chars.filter((c) => HANZI_CHAR_RE.test(c)).length;
+      const syllables =
+        token.source === 'punct' ? [] : splitMarkedSyllables(token.pinyin, hanziCount);
+
+      let hanziIdx = 0;
+      chars.forEach((ch, charIdx) => {
+        const isPunct = token.source === 'punct' || !HANZI_CHAR_RE.test(ch);
+        const entry: CharEntry = {
+          charKey: `${sentence.id}-${tokIdx}-${charIdx}`,
+          ch,
+          token,
+          charIndexInToken: charIdx,
+          pinyinSyllable: isPunct ? '' : syllables[hanziIdx] ?? '',
+          tone: isPunct ? 5 : token.tones[hanziIdx] ?? 5,
+          isPunct,
+        };
+        if (!isPunct) hanziIdx += 1;
+        currentLine.push(entry);
+
+        if (LINE_BREAK_PUNCT.test(ch)) {
+          rawLines.push(currentLine);
+          currentLine = [];
+        }
+      });
+    });
+
+    if (currentLine.length > 0) {
+      rawLines.push(currentLine);
+    }
+
+    const allHiddenKeys: string[] = [];
+    const lines: ParsedLine[] = rawLines.map((entries) => {
+      const lineIdx = globalLineIdx;
+      globalLineIdx += 1;
+      const hiddenKeys = new Set<string>();
+
+      const hanziEntries = entries.filter((e) => !e.isPunct);
+      if (mode === 'full-recite') {
+        for (const e of hanziEntries) {
+          hiddenKeys.add(e.charKey);
+        }
+      } else if (mode === 'alternate-lines') {
+        if (lineIdx % 2 === 1) {
+          for (const e of hanziEntries) {
+            hiddenKeys.add(e.charKey);
+          }
+        }
+      } else if (mode === 'hide-endings') {
+        const tail = hanziEntries.slice(-2);
+        for (const e of tail) {
+          hiddenKeys.add(e.charKey);
+        }
+      }
+
+      for (const k of hiddenKeys) {
+        allHiddenKeys.push(k);
+      }
+
+      return { lineIdx, entries, hiddenKeys };
+    });
+
+    return { sentence, lines, allHiddenKeys };
+  });
+}
+
+export function PoetryRecitationView({
+  lesson,
+  initialRegister,
+  scriptMode,
+  pinyinMode,
+  toneColors,
+  visibilityState,
+  playingSentenceId,
+  onPlaySentence,
+  onTapToken,
+  onSwitchToStandardReader,
+}: PoetryRecitationViewProps) {
+  const defaultPoemId: PoemMeta['id'] = initialRegister === 'reading' ? 'chilege' : 'youziyin';
+  const [activePoemId, setActivePoemId] = useState<PoemMeta['id']>(defaultPoemId);
+  const [mode, setMode] = useState<RecitationMode>('read');
+  const [revealedChars, setRevealedChars] = useState<Set<string>>(() => new Set());
+  const [showNotes, setShowNotes] = useState(false);
+
+  useEffect(() => {
+    setActivePoemId(initialRegister === 'reading' ? 'chilege' : 'youziyin');
+  }, [initialRegister]);
+
+  useEffect(() => {
+    setRevealedChars(new Set());
+  }, [mode, activePoemId]);
+
+  useEffect(() => {
+    if (!showNotes) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowNotes(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showNotes]);
+
+  const activePoem = useMemo(
+    () => LESSON7_POEMS.find((p) => p.id === activePoemId) ?? LESSON7_POEMS[0],
+    [activePoemId]
+  );
+
+  const sentenceMap = useMemo(() => {
+    const map = new Map<string, Sentence>();
+    for (const s of [...lesson.mainText, ...lesson.readingText]) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [lesson.mainText, lesson.readingText]);
+
+  const poemSentences = useMemo(
+    () =>
+      activePoem.sentenceIds
+        .map((id) => sentenceMap.get(id))
+        .filter((s): s is Sentence => Boolean(s)),
+    [activePoem, sentenceMap]
+  );
+
+  const stanzas = useMemo(() => buildStanzas(poemSentences, mode), [poemSentences, mode]);
+
+  const revealChar = (charKey: string) => {
+    setRevealedChars((prev) => {
+      if (prev.has(charKey)) return prev;
+      const next = new Set(prev);
+      next.add(charKey);
+      return next;
+    });
+  };
+
+  const revealStanza = (keys: string[]) => {
+    setRevealedChars((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) next.add(k);
+      return next;
+    });
+  };
+
+  const metaLine = activePoem.dynasty.includes('民歌')
+    ? formatScript(activePoem.dynasty, scriptMode)
+    : `[${formatScript(activePoem.dynasty, scriptMode)}] ${formatScript(activePoem.poet, scriptMode)}`;
+
+  return (
+    <div className="max-w-[680px] mx-auto space-y-4">
+      {/* Top 4-poem selector row */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label="Lesson 7 poems"
+          className="bg-[var(--surface-muted)] p-1 rounded-xl inline-flex flex-wrap gap-0.5 border border-[var(--border)]"
+        >
+          {LESSON7_POEMS.map((poem) => {
+            const active = poem.id === activePoem.id;
+            return (
+              <button
+                key={poem.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActivePoemId(poem.id)}
+                className={`min-h-[44px] px-3 rounded-lg text-xs font-hanzi transition-colors ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                }`}
+              >
+                {formatScript(poem.title, scriptMode)}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={onSwitchToStandardReader}
+          className="min-h-[44px] px-2.5 text-xs font-medium text-[var(--accent-text)] hover:underline inline-flex items-center gap-1"
+        >
+          Prose view
+        </button>
+      </div>
+
+      {/* Recitation mode control bar */}
+      <div className="space-y-2">
+        <div
+          role="radiogroup"
+          aria-label="Poetry memorization mode"
+          className="bg-[var(--surface-muted)] p-1 rounded-xl grid grid-cols-2 sm:grid-cols-4 gap-1 border border-[var(--border)]"
+        >
+          {RECITATION_MODES.map((opt) => {
+            const active = mode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => setMode(opt.id)}
+                className={`min-h-[44px] rounded-lg text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {revealedChars.size > 0 && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setRevealedChars(new Set())}
+              className="min-h-[44px] px-3 rounded-lg text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft)] inline-flex items-center gap-1.5 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              Reset Blur
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Minimalist literary sheet */}
+      <article className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-6 sm:px-10 py-8 sm:py-10">
+        <header className="text-center mb-8">
+          <h2 className="font-songti text-2xl sm:text-3xl font-semibold text-[var(--ink)]">
+            {formatScript(activePoem.title, scriptMode)}
+          </h2>
+          <p className="text-sm text-[var(--ink-muted)] mt-1.5 font-hanzi">{metaLine}</p>
+        </header>
+
+        <div className="space-y-6">
+          {stanzas.map((stanza) => {
+            const isPlaying = playingSentenceId === stanza.sentence.id;
+            const hasUnrevealed = stanza.allHiddenKeys.some((k) => !revealedChars.has(k));
+
+            return (
+              <section key={stanza.sentence.id} className="space-y-2.5">
+                <div className="space-y-2.5">
+                  {stanza.lines.map((line) => (
+                    <div
+                      key={line.lineIdx}
+                      className="font-songti text-[28px] leading-[1.9] tracking-[0.06em] flex flex-wrap items-end justify-center gap-y-2"
+                    >
+                      {line.entries.map((entry) => {
+                        const displayChar = formatScript(entry.ch, scriptMode);
+
+                        if (entry.isPunct) {
+                          return (
+                            <span
+                              key={entry.charKey}
+                              className="inline-flex items-end min-h-[44px] text-[var(--ink-muted)] select-none"
+                              aria-hidden="true"
+                            >
+                              {displayChar}
+                            </span>
+                          );
+                        }
+
+                        const isHidden =
+                          line.hiddenKeys.has(entry.charKey) && !revealedChars.has(entry.charKey);
+
+                        if (isHidden) {
+                          return (
+                            <button
+                              key={entry.charKey}
+                              type="button"
+                              onClick={() => revealChar(entry.charKey)}
+                              aria-label="Reveal hidden character"
+                              className="inline-flex items-center justify-center rounded-md px-0.5 mx-0.5 poetry-frosted-pill min-w-[32px] min-h-[44px]"
+                            >
+                              <span className="poetry-frosted-mask">{displayChar}</span>
+                            </button>
+                          );
+                        }
+
+                        const showRuby = shouldShowPinyin(pinyinMode, entry.token, visibilityState);
+                        return (
+                          <button
+                            key={entry.charKey}
+                            type="button"
+                            onClick={() => onTapToken(entry.token)}
+                            className="inline-flex flex-col items-center justify-end min-h-[44px] px-0.5 rounded-md hover:bg-[var(--surface-muted)] transition-colors"
+                          >
+                            {showRuby && entry.pinyinSyllable && (
+                              <span
+                                className={`text-[0.6875rem] font-mono leading-none mb-0.5 tracking-normal ${
+                                  toneColors
+                                    ? `tone-${entry.tone}`
+                                    : 'text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {entry.pinyinSyllable}
+                              </span>
+                            )}
+                            <ToneColoredWord
+                              text={displayChar}
+                              tones={[entry.tone]}
+                              enabled={toneColors}
+                              className="leading-[1.35]"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Subtle per-stanza controls */}
+                <div className="mt-2 flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onPlaySentence(stanza.sentence)}
+                    aria-label={`Play audio for ${formatScript(activePoem.title, scriptMode)} couplet`}
+                    className={`min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center transition-colors border ${
+                      isPlaying
+                        ? 'text-[var(--accent-text)] bg-[var(--accent-soft)] border-[var(--border)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] border-transparent'
+                    }`}
+                  >
+                    <Volume2 className="w-4 h-4" aria-hidden="true" />
+                  </button>
+
+                  {hasUnrevealed && (
+                    <button
+                      type="button"
+                      onClick={() => revealStanza(stanza.allHiddenKeys)}
+                      className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft)] transition-colors"
+                    >
+                      Reveal line
+                    </button>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      </article>
+
+      {/* Bottom drawer toggle for paraphrase & English translation */}
+      <div className="flex justify-center">
+        <button
+          type="button"
+          onClick={() => setShowNotes((open) => !open)}
+          aria-expanded={showNotes}
+          className="min-h-[44px] px-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] shadow-[var(--shadow-subtle)] inline-flex items-center gap-1.5 transition-colors font-hanzi"
+        >
+          <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Paraphrase &amp; Translation · {formatScript('白话译文', scriptMode)}</span>
+          {showNotes ? (
+            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      {showNotes && (
+        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
+          {poemSentences.map((sentence) => {
+            const classicalLine = sentence.tokens.map((tok) => tok.text).join('');
+            const paraphrase = POETRY_PARAPHRASES[sentence.id] ?? '';
+            return (
+              <div key={sentence.id} className="px-5 py-4 space-y-1.5">
+                <p className="font-songti text-sm text-[var(--ink-muted)]">
+                  {formatScript(classicalLine, scriptMode)}
+                </p>
+                <p className="font-hanzi text-sm text-[var(--ink)] leading-relaxed">
+                  {formatScript(paraphrase, scriptMode)}
+                </p>
+                <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                  {sentence.translation}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

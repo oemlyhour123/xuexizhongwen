@@ -219,14 +219,31 @@ textarea {
   top: 0;
   pointer-events: none;
   border-radius: 0.625rem;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
-  background: var(--accent-soft);
+  border: 1px solid rgba(0, 113, 227, 0.24);
+  background: rgba(0, 113, 227, 0.12);
   box-shadow: none;
   transition:
     transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
     width 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
     height 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
   will-change: transform, width, height;
+}
+
+.dark .reader-running-box {
+  background: rgba(41, 151, 255, 0.18);
+  border-color: rgba(77, 166, 255, 0.32);
+}
+
+/* Frame 3 progressive blur for classical poetry memorization */
+.poetry-frosted-pill {
+  background-color: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.poetry-frosted-mask {
+  filter: blur(7px);
+  opacity: 0.45;
+  transition: filter 200ms var(--ease-out), opacity 200ms var(--ease-out);
 }
 
 /* Simple entrance for quiz feedback panels */
@@ -251,6 +268,10 @@ textarea {
     -webkit-backdrop-filter: none !important;
     background-color: var(--surface) !important;
   }
+  .poetry-frosted-mask {
+    filter: none;
+    opacity: 0;
+  }
 }
 
 @media (prefers-contrast: more) {
@@ -266,6 +287,9 @@ textarea {
 
 @media (prefers-reduced-motion: reduce) {
   .reader-running-box {
+    transition: none;
+  }
+  .poetry-frosted-mask {
     transition: none;
   }
   button,

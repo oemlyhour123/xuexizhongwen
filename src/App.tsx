@@ -67,7 +67,7 @@ export function App() {
   const [hanziContrastSubTab, setHanziContrastSubTab] = useState<'lookalikes' | 'polyphones'>(
     initialRoute.hanziContrastSubTab ?? 'lookalikes'
   );
-  const [workshopTab, setWorkshopTab] = useState<'grammar' | 'zaoju' | 'reviews'>(
+  const [workshopTab, setWorkshopTab] = useState<'grammar' | 'zaoju' | 'speaking' | 'reviews'>(
     initialRoute.workshopTab ?? 'zaoju'
   );
   const [reviewId, setReviewId] = useState<UnitReviewData['id']>(
@@ -281,7 +281,7 @@ export function App() {
     opts?: {
       lessonId?: string;
       char?: string;
-      workshopTab?: 'grammar' | 'zaoju' | 'reviews';
+      workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
       reviewId?: UnitReviewData['id'];
       quizId?: string;
       hanziMode?: 'lesson' | 'contrast';

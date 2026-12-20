@@ -104,6 +104,8 @@ import {
   downloadBackupFromWebdav,
   uploadBackupToWebdav,
 } from '../src/lib/cloudSync.ts';
+import { formatScript, toTraditional } from '../src/lib/scriptConverter.ts';
+import { LESSON7_POEMS, POETRY_PARAPHRASES } from '../src/data/poetryParaphrases.ts';
 
 test('zaojuLinter catches real slide errors', () => {
   const s1 = lintZaojuSentence('这个衣服紧的，我热机了');
@@ -1490,4 +1492,89 @@ test('grammarHighlight splits pinyin, aligns all 24 grammar examples, and marks 
   }
   assert.equal(grammarCount, 24);
   assert.ok(exampleCount >= 40);
+});
+
+test('scriptConverter handles context-sensitive pairs and LESSON7_POEMS paraphrases align', () => {
+  const cases = [
+    ['曹冲', '曹沖'],
+    ['游子', '遊子'],
+    ['游泳', '游泳'],
+    ['公里', '公里'],
+    ['家里', '家裡'],
+    ['面条', '麵條'],
+    ['寒梅著花未', '寒梅著花未'],
+    ['风吹草低见牛羊', '風吹草低見牛羊'],
+  ];
+
+  for (const [src, expected] of cases) {
+    assert.equal(formatScript(src, 'simplified'), src);
+    const converted = toTraditional(src);
+    assert.equal(converted, expected, `${src} should convert to ${expected}`);
+    assert.equal(formatScript(src, 'traditional'), expected);
+    assert.equal(Array.from(converted).length, Array.from(src).length);
+  }
+
+  const lesson7 = ALL_LESSONS.find((l) => l.id === 'lesson-7');
+  assert.ok(lesson7);
+  const validSentenceIds = new Set(
+    [...lesson7.mainText, ...lesson7.readingText].map((s) => s.id)
+  );
+
+  assert.equal(LESSON7_POEMS.length, 4);
+  const coveredIds = new Set();
+  for (const poem of LESSON7_POEMS) {
+    assert.ok(poem.sentenceIds.length >= 2);
+    for (const id of poem.sentenceIds) {
+      assert.ok(validSentenceIds.has(id), `Invalid Lesson 7 sentence id: ${id}`);
+      const paraphrase = POETRY_PARAPHRASES[id];
+      assert.ok(typeof paraphrase === 'string' && paraphrase.trim().length > 0, `Missing paraphrase for ${id}`);
+      coveredIds.add(id);
+    }
+  }
+  assert.equal(coveredIds.size, 9);
+});
+
+test('quiz engine tolerates valid erhua (儿) variants without weakening lexical or Hanzi-only rules', () => {
+  const dictationYidian = {
+    id: 'er-1',
+    kind: 'pinyin-to-hanzi',
+    skill: 'Dictation',
+    prompt: '',
+    answer: '一点儿',
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(dictationYidian, '一点'), true);
+  assert.equal(isAnswerCorrect(dictationYidian, '一点儿'), true);
+  assert.equal(isAnswerCorrect(dictationYidian, '一 点。'), true);
+  assert.equal(isAnswerCorrect(dictationYidian, 'yidianr'), false);
+
+  const dictationHaowan = {
+    id: 'er-2',
+    kind: 'pinyin-to-hanzi',
+    skill: 'Dictation',
+    prompt: '',
+    answer: '好玩',
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(dictationHaowan, '好玩儿'), true);
+
+  const dictationNuer = {
+    id: 'er-3',
+    kind: 'pinyin-to-hanzi',
+    skill: 'Dictation',
+    prompt: '',
+    answer: '女儿',
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(dictationNuer, '女'), false);
+
+  const fillYidian = {
+    id: 'er-4',
+    kind: 'fill-blank',
+    skill: 'Spelling',
+    prompt: '',
+    answer: '一点儿',
+    explanation: '',
+  };
+  assert.equal(isAnswerCorrect(fillYidian, '一 点！'), true);
 });

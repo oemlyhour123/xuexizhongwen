@@ -429,6 +429,64 @@ export function evaluateZaojuQuizAnswer(
   return { ok: reasons.length === 0, reasons, issues, hanziCount };
 }
 
+const NON_ERHUA_SUFFIX_WORDS = new Set([
+  '女儿',
+  '婴儿',
+  '幼儿',
+  '孤儿',
+  '少儿',
+  '健儿',
+  '宠儿',
+  '胎儿',
+  '新生儿',
+  '男儿',
+  '孩儿',
+]);
+const ERHUA_CAPABLE_STEMS = new Set([
+  '一点',
+  '一会',
+  '这',
+  '那',
+  '哪',
+  '好玩',
+  '玩',
+  '花',
+  '画',
+  '鸟',
+  '门',
+  '歌',
+  '事',
+  '块',
+  '边',
+  '头',
+  '味',
+  '活',
+  '词',
+]);
+
+function matchesErhuaVariant(candidate: string, userTarget: string): boolean {
+  const normCand = normalizeQuizAnswer(candidate);
+  const normUser = normalizeQuizAnswer(userTarget);
+  if (normCand === normUser) return true;
+  if (
+    normCand.endsWith('儿') &&
+    normCand.length >= 2 &&
+    !NON_ERHUA_SUFFIX_WORDS.has(normCand) &&
+    normCand.slice(0, -1) === normUser
+  ) {
+    return true;
+  }
+  if (
+    normUser.endsWith('儿') &&
+    normUser.length >= 2 &&
+    ERHUA_CAPABLE_STEMS.has(normCand) &&
+    normUser.slice(0, -1) === normCand
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function isAnswerCorrect(question: QuizQuestion, answer: string | undefined): boolean {
   if (answer === undefined || answer === null) return false;
   if (normalizeQuizAnswer(answer).length === 0) return false;
@@ -460,7 +518,7 @@ export function isAnswerCorrect(question: QuizQuestion, answer: string | undefin
     // Strict Hanzi-only dictation: Latin letters / Pinyin are never accepted.
     if (/[a-zA-Z]/.test(answer)) return false;
     if (!/\p{Script=Han}/u.test(answer)) return false;
-    return candidates.some((c) => normalizeQuizAnswer(c) === target);
+    return candidates.some((c) => matchesErhuaVariant(c, target));
   }
 
   if (question.kind === 'stroke') {
@@ -478,7 +536,11 @@ export function isAnswerCorrect(question: QuizQuestion, answer: string | undefin
   }
   // Exact normalized match against the answer and any accepted variants/synonyms.
   // MCQ/TF still require the canonical option unless acceptedAnswers is set.
-  if (candidates.some((c) => normalizeQuizAnswer(c) === target)) {
+  if (
+    question.kind === 'fill-blank'
+      ? candidates.some((c) => matchesErhuaVariant(c, target))
+      : candidates.some((c) => normalizeQuizAnswer(c) === target)
+  ) {
     // guard: an empty accepted option must not accept arbitrary input
     if (question.kind !== 'fill-blank' && question.kind !== 'scramble' && accepted.length === 0) {
       return normalizeQuizAnswer(question.answer) === target;

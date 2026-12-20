@@ -48,6 +48,8 @@ export interface AppSettings {
   theme: 'light' | 'dark' | 'system';
   pinyinMode: PinyinMode;
   toneColors: boolean;
+  scriptMode: 'simplified' | 'traditional';
+  readerFontSize: 'sm' | 'md' | 'lg';
   /** Show dual-coding word visual cues on review card fronts/backs. */
   reviewShowVisuals: boolean;
   /** Default stroke practice on review: off, collapsed scratchpad, or full recall mode. */
@@ -102,6 +104,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   pinyinMode: 'adaptive',
   toneColors: true,
+  scriptMode: 'simplified',
+  readerFontSize: 'md',
   reviewShowVisuals: true,
   reviewStrokeDefault: 'scratchpad',
   newPerDay: 12,

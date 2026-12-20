@@ -19,7 +19,7 @@ export interface AppRouteState {
   char?: string;
   hanziMode?: 'lesson' | 'contrast';
   hanziContrastSubTab?: 'lookalikes' | 'polyphones';
-  workshopTab?: 'grammar' | 'zaoju' | 'reviews';
+  workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
   reviewId?: UnitReviewData['id'];
 }
 
@@ -132,8 +132,10 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
 
   if (section === 'workshop') {
     const rawSub = rest[1];
-    const workshopTab: 'grammar' | 'zaoju' | 'reviews' =
-      rawSub === 'grammar' || rawSub === 'zaoju' || rawSub === 'reviews' ? rawSub : 'zaoju';
+    const workshopTab: 'grammar' | 'zaoju' | 'speaking' | 'reviews' =
+      rawSub === 'grammar' || rawSub === 'zaoju' || rawSub === 'speaking' || rawSub === 'reviews'
+        ? rawSub
+        : 'zaoju';
     const rawReview = params.get('review') as UnitReviewData['id'] | null;
     const reviewId = rawReview && VALID_REVIEW_IDS.has(rawReview) ? rawReview : undefined;
     const lessonParam = params.get('lesson')

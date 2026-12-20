@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
+import { SpeakingWorkshop } from '../components/SpeakingWorkshop.tsx';
 import { BOOK5_MEASURE_WORD_REFERENCE, BOOK5_REVIEWS } from '../data/book5Reviews.ts';
 import { pinyinSyllables } from '../data/quizBank.ts';
 import { getLessonById, LEXEME_MAP, resolveLexemeId } from '../data/curriculum.ts';
@@ -31,7 +32,66 @@ import { isAnswerCorrect, responseSimilarity } from '../lib/quizEngine.ts';
 import { lintZaojuSentence, type LintIssue } from '../lib/zaojuLinter.ts';
 import type { GrammarPoint, UnitReviewData } from '../types/curriculum.ts';
 
-export type WorkshopTab = 'grammar' | 'zaoju' | 'reviews';
+export type WorkshopTab = 'grammar' | 'zaoju' | 'speaking' | 'reviews';
+
+export function segmentSentenceWithIssues(
+  text: string,
+  issues: LintIssue[]
+): {
+  segments: Array<{ text: string; issueIndex?: number }>;
+  unmatchedIssues: Array<{ issue: LintIssue; issueIndex: number }>;
+} {
+  const matched: Array<{ start: number; end: number; issueIndex: number }> = [];
+  const unmatchedIssues: Array<{ issue: LintIssue; issueIndex: number }> = [];
+
+  issues.forEach((issue, issueIndex) => {
+    const span = issue.span;
+    if (!span) {
+      unmatchedIssues.push({ issue, issueIndex });
+      return;
+    }
+
+    let searchFrom = 0;
+    let foundAt = -1;
+    while (searchFrom <= text.length - span.length) {
+      const idx = text.indexOf(span, searchFrom);
+      if (idx === -1) break;
+      const end = idx + span.length;
+      const overlaps = matched.some((m) => idx < m.end && end > m.start);
+      if (!overlaps) {
+        foundAt = idx;
+        break;
+      }
+      searchFrom = idx + 1;
+    }
+
+    if (foundAt === -1) {
+      unmatchedIssues.push({ issue, issueIndex });
+    } else {
+      matched.push({ start: foundAt, end: foundAt + span.length, issueIndex });
+    }
+  });
+
+  matched.sort((a, b) => a.start - b.start);
+
+  const segments: Array<{ text: string; issueIndex?: number }> = [];
+  let cursor = 0;
+  for (const range of matched) {
+    if (range.start > cursor) {
+      segments.push({ text: text.slice(cursor, range.start) });
+    }
+    segments.push({
+      text: text.slice(range.start, range.end),
+      issueIndex: range.issueIndex,
+    });
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    segments.push({ text: text.slice(cursor) });
+  }
+
+  return { segments, unmatchedIssues };
+}
 
 const REWRITE_RUBRIC = [
   'Uses the required structure or cue',
@@ -91,6 +151,7 @@ export function WorkshopPage({
   const [aiError, setAiError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [showAllZaoju, setShowAllZaoju] = useState(false);
+  const [activeIssueIdx, setActiveIssueIdx] = useState<number | null>(null);
 
   // Reviews interactive states
   const [dictInputs, setDictInputs] = useState<Record<string, string>>({});
@@ -116,6 +177,7 @@ export function WorkshopPage({
     setLessonId(initialLessonId);
     setSelectedPromptIdx(0);
     setGrammarIndex(0);
+    setActiveIssueIdx(null);
   }, [initialLessonId]);
 
   useEffect(() => {
@@ -132,6 +194,30 @@ export function WorkshopPage({
     () => lintZaojuSentence(sentenceInput, activePrompt?.word),
     [sentenceInput, activePrompt?.word]
   );
+
+  const diagnosticSegments = useMemo(
+    () => segmentSentenceWithIssues(sentenceInput, liveIssues),
+    [sentenceInput, liveIssues]
+  );
+
+  const matchedIssueIndices = useMemo(
+    () =>
+      diagnosticSegments.segments
+        .map((seg) => seg.issueIndex)
+        .filter((idx): idx is number => idx !== undefined),
+    [diagnosticSegments]
+  );
+
+  const safeActiveIssueIdx =
+    matchedIssueIndices.length === 0
+      ? null
+      : activeIssueIdx !== null && matchedIssueIndices.includes(activeIssueIdx)
+        ? activeIssueIdx
+        : matchedIssueIndices[0];
+  const selectedIssue =
+    safeActiveIssueIdx !== null ? liveIssues[safeActiveIssueIdx] : null;
+  const selectedMatchedPos =
+    safeActiveIssueIdx !== null ? matchedIssueIndices.indexOf(safeActiveIssueIdx) : -1;
 
   const activeReview: UnitReviewData = useMemo(
     () => BOOK5_REVIEWS.find((r) => r.id === activeReviewId) ?? BOOK5_REVIEWS[0],
@@ -197,6 +283,7 @@ export function WorkshopPage({
     setSelectedPromptIdx(matchIdx >= 0 ? matchIdx : 0);
     setSavedMsg(null);
     setAiResult(null);
+    setActiveIssueIdx(null);
     setSubTab('zaoju');
     onStateChange?.({ lessonId: targetLesson.id, subTab: 'zaoju' });
   };
@@ -220,7 +307,7 @@ export function WorkshopPage({
     return (
       <section key={g.id} className="space-y-4">
         {/* Pattern Card (warm-amber border + ruby formula + concise explanation) */}
-        <div className="rounded-2xl border border-[var(--amber)]/40 bg-[var(--surface)] p-5 sm:p-6 space-y-3 shadow-2xs">
+        <div className="rounded-2xl border border-[var(--amber)]/40 bg-[var(--surface)] p-5 sm:p-6 space-y-3 shadow-[var(--shadow-subtle)]">
           <div className="flex flex-wrap items-end gap-x-1 gap-y-2 leading-tight">
             {patternParts.map((part, idx) =>
               part.isKeyword ? (
@@ -265,7 +352,7 @@ export function WorkshopPage({
         </div>
 
         {/* Clean elevated Example Card (amber highlight in BOTH Hanzi and aligned Pinyin) */}
-        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)]/70 shadow-2xs">
+        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)]/70 shadow-[var(--shadow-subtle)]">
           {g.examples.map((ex, i) => {
             const rubyTokens = alignExampleRuby(ex.zh, ex.pinyin, g.id, g.pattern);
             return (
@@ -326,58 +413,116 @@ export function WorkshopPage({
 
         {/* Snowball & Substitution practice tools */}
         {(g.snowball || g.substitution) && (
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
-            {g.snowball && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[var(--ink-muted)]">
-                    扩展 Snowball Builder
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSnowballStep((prev) => ({
-                        ...prev,
-                        [g.id]: step >= g.snowball!.length ? 1 : step + 1,
-                      }))
-                    }
-                    className="inline-flex items-center gap-1 px-3 py-2 min-h-[44px] rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
-                  >
-                    <span>{step >= g.snowball.length ? 'Reset' : 'Expand Next'}</span>
-                    {step < g.snowball.length && <ChevronRight className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  {g.snowball.slice(0, step).map((line, i) => (
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-5">
+            {g.snowball && g.snowball.length > 0 && (() => {
+              const totalSteps = g.snowball!.length;
+              const clampedStep = Math.min(Math.max(1, step), totalSteps);
+              const advanceSnowball = () =>
+                setSnowballStep((prev) => ({
+                  ...prev,
+                  [g.id]: clampedStep >= totalSteps ? 1 : clampedStep + 1,
+                }));
+              const currentLine = g.snowball![clampedStep - 1];
+
+              return (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                      扩展 · Pattern Snowball
+                    </span>
+                    <div className="flex items-center gap-1" role="group" aria-label="Snowball expansion steps">
+                      {g.snowball!.map((_line, idx) => {
+                        const targetStep = idx + 1;
+                        const active = targetStep === clampedStep;
+                        return (
+                          <button
+                            key={targetStep}
+                            type="button"
+                            onClick={() =>
+                              setSnowballStep((prev) => ({ ...prev, [g.id]: targetStep }))
+                            }
+                            aria-label={`Show expansion step ${targetStep} of ${totalSteps}`}
+                            aria-current={active ? 'step' : undefined}
+                            className={`min-w-[44px] min-h-[44px] px-2 rounded-lg text-xs font-mono tabular-nums border transition-colors ${
+                              active
+                                ? 'bg-[var(--surface-muted)] border-[var(--border)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)]'
+                                : 'bg-transparent border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--bg)]'
+                            }`}
+                          >
+                            {targetStep}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {clampedStep > 1 && (
+                    <div className="space-y-1">
+                      {g.snowball!.slice(0, clampedStep - 1).map((prevLine, i) => (
+                        <div
+                          key={i}
+                          className="px-3.5 py-2 rounded-xl border border-[var(--border)]/60 bg-[var(--bg)]/60 font-hanzi text-sm text-[var(--ink-muted)]"
+                        >
+                          {prevLine}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex items-stretch gap-2">
                     <button
-                      key={i}
                       type="button"
-                      onClick={() => playMandarinAudio({ text: line, voice: settings.voiceGender })}
-                      className="text-left px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)] text-sm font-medium flex items-center justify-between gap-2"
+                      onClick={advanceSnowball}
+                      aria-label={
+                        clampedStep >= totalSteps
+                          ? 'Reset snowball to step 1'
+                          : `Expand snowball to step ${clampedStep + 1}`
+                      }
+                      className="flex-1 min-h-[44px] text-left px-4 py-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)] transition-colors flex flex-col gap-0.5"
                     >
-                      <span className="font-hanzi text-base">{line}</span>
-                      <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+                      <span className="font-hanzi text-lg font-medium leading-relaxed text-[var(--ink)]">
+                        {currentLine}
+                      </span>
+                      <span className="text-xs text-[var(--ink-muted)] inline-flex items-center gap-1">
+                        <span>
+                          Step {formatCount(clampedStep)} of {formatCount(totalSteps)} ·{' '}
+                          {clampedStep >= totalSteps ? 'Tap to restart' : 'Tap to expand'}
+                        </span>
+                        {clampedStep < totalSteps && <ChevronRight className="w-3.5 h-3.5" />}
+                      </span>
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playMandarinAudio({ text: currentLine, voice: settings.voiceGender })
+                      }
+                      aria-label={`Speak ${currentLine}`}
+                      className="w-11 min-w-[44px] min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] flex items-center justify-center shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
+                    >
+                      <Volume2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {g.substitution && (
               <div
-                className={`space-y-3 ${g.snowball ? 'pt-4 border-t border-[var(--border)]' : ''}`}
+                className={`space-y-3 ${g.snowball && g.snowball.length > 0 ? 'pt-4 border-t border-[var(--border)]' : ''}`}
               >
                 <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                  替换 Interactive Substitution Drill
+                  替换练习 · Substitution Picker
                 </div>
                 <div className="flex items-center justify-between gap-2 p-3.5 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/30">
-                  <span className="font-hanzi text-lg font-bold">{builtSentence}</span>
+                  <span className="font-hanzi text-lg font-semibold text-[var(--ink)]">
+                    {builtSentence}
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
                       playMandarinAudio({ text: builtSentence, voice: settings.voiceGender })
                     }
-                    className="w-11 h-11 rounded-xl bg-[var(--jade-fill)] text-white flex items-center justify-center shrink-0"
+                    className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-[var(--jade-fill)] text-white flex items-center justify-center shrink-0"
                     aria-label="Speak built sentence"
                   >
                     <Volume2 className="w-4 h-4" />
@@ -397,10 +542,10 @@ export function WorkshopPage({
                               next[sIdx] = cIdx;
                               setSubSelections((prev) => ({ ...prev, [g.id]: next }));
                             }}
-                            className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs border ${
+                            className={`px-3 py-2 min-h-[44px] rounded-lg text-xs border transition-colors ${
                               active
                                 ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)] font-semibold'
-                                : 'bg-[var(--bg)] border-[var(--border)] hover:border-[var(--seal)]'
+                                : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)] hover:border-[var(--seal)]'
                             }`}
                           >
                             {c}
@@ -423,34 +568,44 @@ export function WorkshopPage({
       {/* Sub-navigation + Lesson Selector */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1">
+          <div
+            role="tablist"
+            aria-label="Workshop sections"
+            className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] inline-flex flex-wrap gap-0.5"
+          >
             {(
               [
                 { id: 'grammar', label: '语法 Grammar & 扩展' },
-                { id: 'zaoju', label: '造句 Writing Coach' },
-                { id: 'reviews', label: '综合练习 & 总练习 Reviews' },
+                { id: 'zaoju', label: '造句 Coach' },
+                { id: 'speaking', label: '想一想，说一说' },
+                { id: 'reviews', label: '综合练习 Reviews' },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setSubTab(tab.id);
-                  onStateChange?.({
-                    subTab: tab.id,
-                    lessonId,
-                    reviewId: activeReviewId,
-                  });
-                }}
-                className={`px-3 py-2 min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
-                  subTab === tab.id
-                    ? 'bg-[var(--seal-fill)] text-white'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+            ).map((tab) => {
+              const active = subTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setSubTab(tab.id);
+                    onStateChange?.({
+                      subTab: tab.id,
+                      lessonId,
+                      reviewId: activeReviewId,
+                    });
+                  }}
+                  className={`min-h-[44px] px-3 rounded-lg text-xs transition-colors border ${
+                    active
+                      ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border-[var(--border)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border-transparent font-medium'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -463,6 +618,7 @@ export function WorkshopPage({
               setGrammarIndex(0);
               setSavedMsg(null);
               setAiResult(null);
+              setActiveIssueIdx(null);
               setShowModels(false);
               onStateChange?.({ lessonId: id, subTab });
             }}
@@ -542,7 +698,7 @@ export function WorkshopPage({
               title="Toggle Pinyin above Hanzi"
               className={`w-11 h-11 rounded-full inline-flex items-center justify-center font-mono text-base font-bold transition-colors ${
                 showGrammarPinyin
-                  ? 'bg-[var(--amber-fill)] text-white shadow-xs'
+                  ? 'bg-[var(--amber-fill)] text-white shadow-[var(--shadow-subtle)]'
                   : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -574,7 +730,7 @@ export function WorkshopPage({
                       onStateChange?.({ subTab: 'zaoju', lessonId, reviewId: activeReviewId });
                     }
                   }}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 min-h-[44px] rounded-xl bg-[var(--amber-fill)] text-white text-sm font-semibold hover:opacity-95 shadow-xs"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 min-h-[44px] rounded-xl bg-[var(--amber-fill)] text-white text-sm font-semibold hover:opacity-95 shadow-[var(--shadow-subtle)]"
                 >
                   <span>
                     {safeGrammarIndex < lesson.grammar.length - 1
@@ -632,7 +788,7 @@ export function WorkshopPage({
       {subTab === 'zaoju' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 space-y-4">
-            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-4">
               <div>
                 <div className="text-xs font-semibold text-[var(--ink-muted)]">
                   Target Word (L{lesson.number} · {lesson.title})
@@ -646,12 +802,13 @@ export function WorkshopPage({
                         setSelectedPromptIdx(idx);
                         setSavedMsg(null);
                         setAiResult(null);
+                        setActiveIssueIdx(null);
                         setShowModels(false);
                       }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
+                      className={`px-3 py-2 min-h-[44px] rounded-xl text-xs font-semibold border transition-colors ${
                         idx === selectedPromptIdx
                           ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
-                          : 'bg-[var(--bg)] border-[var(--border)]'
+                          : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
                       }`}
                     >
                       {pr.word} ({pr.pinyin})
@@ -662,7 +819,7 @@ export function WorkshopPage({
 
               {activePrompt && (
                 <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 text-xs space-y-1">
-                  <div className="font-semibold text-sm">
+                  <div className="font-semibold text-sm text-[var(--ink)]">
                     {activePrompt.word}{' '}
                     <span className="font-mono text-[var(--seal-text)]">{activePrompt.pinyin}</span>:{' '}
                     {activePrompt.gloss}
@@ -671,7 +828,7 @@ export function WorkshopPage({
                 </div>
               )}
 
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <label
                   htmlFor="workshop-zaoju-input"
                   className="block text-xs font-semibold text-[var(--ink-muted)]"
@@ -687,15 +844,108 @@ export function WorkshopPage({
                     setSavedMsg(null);
                   }}
                   placeholder={`Write a Chinese sentence using “${activePrompt?.word ?? ''}”...`}
-                  className="w-full px-3.5 py-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] leading-relaxed"
+                  className="w-full font-hanzi text-lg leading-relaxed bg-transparent border-0 border-b border-[var(--border)] focus:border-[var(--accent)] focus:outline-none rounded-none px-0 py-2 resize-y text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
                 />
 
+                {/* Inline underline diagnostics strip */}
+                {sentenceInput.trim() && (
+                  <div className="space-y-2.5 pt-1">
+                    {liveIssues.length === 0 ? (
+                      <div className="flex items-center gap-2 text-xs text-[var(--jade-text)] font-medium rounded-xl border border-[var(--jade)]/30 bg-[var(--jade-soft)] px-3.5 py-2.5">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>No measure-word, word-order, or homophone traps detected.</span>
+                      </div>
+                    ) : (
+                      <>
+                        {diagnosticSegments.segments.some((seg) => seg.issueIndex !== undefined) && (
+                          <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 font-hanzi text-lg leading-relaxed text-[var(--ink)]">
+                            {diagnosticSegments.segments.map((seg, sIdx) => {
+                              if (seg.issueIndex === undefined) {
+                                return <span key={sIdx}>{seg.text}</span>;
+                              }
+                              const issue = liveIssues[seg.issueIndex];
+                              const isError = issue.severity === 'error';
+                              const isActive = safeActiveIssueIdx === seg.issueIndex;
+                              return (
+                                <button
+                                  key={`${sIdx}-${seg.issueIndex}`}
+                                  type="button"
+                                  onMouseEnter={() => setActiveIssueIdx(seg.issueIndex!)}
+                                  onFocus={() => setActiveIssueIdx(seg.issueIndex!)}
+                                  onClick={() => setActiveIssueIdx(seg.issueIndex!)}
+                                  className={`inline font-hanzi text-lg leading-relaxed underline decoration-dotted decoration-2 underline-offset-4 rounded px-0.5 transition-colors ${
+                                    isError
+                                      ? `decoration-[var(--seal)] ${isActive ? 'bg-[var(--seal-soft)] text-[var(--seal-text)]' : ''}`
+                                      : `decoration-[var(--amber)] ${isActive ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]' : ''}`
+                                  }`}
+                                >
+                                  {seg.text}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {selectedIssue && (
+                          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 font-semibold text-[var(--ink)] min-w-0">
+                                {selectedIssue.severity === 'error' ? (
+                                  <AlertCircle className="w-3.5 h-3.5 text-[var(--seal-text)] shrink-0" />
+                                ) : (
+                                  <AlertTriangle className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0" />
+                                )}
+                                <span className="truncate">Flagged: “{selectedIssue.span}”</span>
+                              </div>
+                              {matchedIssueIndices.length > 1 && selectedMatchedPos >= 0 && (
+                                <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)] shrink-0">
+                                  {formatCount(selectedMatchedPos + 1)} / {formatCount(matchedIssueIndices.length)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[var(--ink)]">{selectedIssue.message}</div>
+                            <div className="font-medium text-[var(--jade-text)]">
+                              Fix: {selectedIssue.suggestion}
+                            </div>
+                          </div>
+                        )}
+
+                        {diagnosticSegments.unmatchedIssues.length > 0 && (
+                          <div className="space-y-1.5">
+                            {diagnosticSegments.unmatchedIssues.map(({ issue, issueIndex }) => (
+                              <div
+                                key={`${issue.ruleId}-unmatched-${issueIndex}`}
+                                className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-xs space-y-0.5"
+                              >
+                                <div className="flex items-center gap-1.5 font-medium text-[var(--ink-muted)]">
+                                  {issue.severity === 'error' ? (
+                                    <AlertCircle className="w-3.5 h-3.5 text-[var(--seal-text)] shrink-0" />
+                                  ) : (
+                                    <AlertTriangle className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0" />
+                                  )}
+                                  <span>{issue.message}</span>
+                                </div>
+                                <div className="text-[var(--jade-text)] font-medium pl-5">
+                                  Fix: {issue.suggestion}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
                 {/* Quick sample error tester for instant learning */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setSentenceInput('这个衣服紧的，我热机了')}
-                    className="text-[0.6875rem] text-[var(--ink-muted)] hover:text-[var(--seal-text)] underline"
+                    onClick={() => {
+                      setSentenceInput('这个衣服紧的，我热机了');
+                      setActiveIssueIdx(0);
+                    }}
+                    className="min-h-[44px] inline-flex items-center text-xs text-[var(--ink-muted)] hover:text-[var(--seal-text)] underline underline-offset-2"
                   >
                     Try sample error: “这个衣服紧的，我热机了”
                   </button>
@@ -704,7 +954,7 @@ export function WorkshopPage({
                     <button
                       type="button"
                       onClick={() => setShowModels((v) => !v)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl border border-[var(--border)] text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink)] transition-colors"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       {showModels ? 'Hide Models' : 'Model Sentences'}
@@ -715,7 +965,7 @@ export function WorkshopPage({
                         type="button"
                         disabled={aiLoading || !sentenceInput.trim()}
                         onClick={handleAskAiCoach}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl bg-[var(--amber-soft)] text-[var(--amber-text)] text-xs font-semibold disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--amber-soft)] text-[var(--amber-text)] text-xs font-semibold disabled:opacity-50"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
                         {aiLoading ? 'Checking...' : 'AI Coach'}
@@ -735,50 +985,15 @@ export function WorkshopPage({
                 </div>
               </div>
 
-              {/* Instant Tier-1 L2 Rule Linter Diagnostics */}
-              {sentenceInput.trim() && (
-                <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                  <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                    Tier-1 Offline L2 Linter
-                  </div>
-                  {liveIssues.length === 0 ? (
-                    <div className="flex items-center gap-2 text-xs text-[var(--jade-text)] font-medium bg-[var(--jade-soft)] px-3 py-2 rounded-xl">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      No measure-word, word-order, or homophone traps detected!
-                    </div>
-                  ) : (
-                    liveIssues.map((iss, i) => (
-                      <div
-                        key={`${iss.ruleId}-${i}`}
-                        className={`rounded-xl px-3.5 py-2.5 text-xs border space-y-1 ${
-                          iss.severity === 'error'
-                            ? 'bg-[var(--seal-soft)] border-[var(--seal)]/40'
-                            : 'bg-[var(--amber-soft)] border-[var(--amber)]/40'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 font-semibold">
-                          {iss.severity === 'error' ? (
-                            <AlertCircle className="w-3.5 h-3.5 text-[var(--seal-text)] shrink-0" />
-                          ) : (
-                            <AlertTriangle className="w-3.5 h-3.5 text-[var(--amber-text)] shrink-0" />
-                          )}
-                          <span>Flagged: “{iss.span}”</span>
-                        </div>
-                        <div className="text-[var(--ink)]">{iss.message}</div>
-                        <div className="font-medium text-[var(--jade-text)]">Fix: {iss.suggestion}</div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-
               {aiError && <p className="text-xs text-[var(--seal-text)]">{aiError}</p>}
 
               {aiResult && (
-                <div className="rounded-xl bg-[var(--bg)] border border-[var(--jade)]/40 p-3.5 space-y-1.5 text-xs">
+                <div className="rounded-xl bg-[var(--bg)] border border-[var(--jade)]/35 p-3.5 space-y-1.5 text-xs">
                   <div className="font-semibold text-[var(--jade-text)]">AI Coach Correction:</div>
-                  <div className="text-sm font-semibold">⇒ {aiResult.corrected}</div>
-                  <div className="text-[var(--ink-muted)]">{aiResult.explanation}</div>
+                  <div className="font-hanzi text-base font-semibold text-[var(--ink)]">
+                    ⇒ {aiResult.corrected}
+                  </div>
+                  <div className="text-[var(--ink-muted)] leading-relaxed">{aiResult.explanation}</div>
                 </div>
               )}
 
@@ -790,10 +1005,10 @@ export function WorkshopPage({
                       key={idx}
                       type="button"
                       onClick={() => playMandarinAudio({ text: m, voice: settings.voiceGender })}
-                      className="w-full text-left flex items-center justify-between py-1 hover:text-[var(--seal-text)]"
+                      className="w-full min-h-[44px] text-left flex items-center justify-between py-1 hover:text-[var(--seal-text)] transition-colors"
                     >
-                      <span className="font-medium text-sm">{m}</span>
-                      <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                      <span className="font-hanzi font-medium text-sm">{m}</span>
+                      <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
                     </button>
                   ))}
                 </div>
@@ -804,7 +1019,7 @@ export function WorkshopPage({
           </div>
 
           {/* Right: Saved 造句 Notebook */}
-          <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+          <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-3">
             <h3 className="text-sm font-semibold">Saved 造句 Notebook ({formatCount(zaojuEntries.length)})</h3>
             {zaojuEntries.length === 0 ? (
               <p className="text-xs text-[var(--ink-muted)]">
@@ -849,6 +1064,15 @@ export function WorkshopPage({
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 3: 想一想，说一说 SPEAKING PROMPTS */}
+      {subTab === 'speaking' && (
+        <SpeakingWorkshop
+          lesson={lesson}
+          settings={settings}
+          onRefreshData={onRefreshData}
+        />
       )}
 
       {/* TAB 3: UNIT REVIEWS 1–4 & FINAL REVIEW */}

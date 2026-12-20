@@ -4,14 +4,13 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
-  Eye,
-  GitCompare,
+  Lightbulb,
   Pencil,
   Play,
   RotateCcw,
   Volume2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import { BOOK5_LOOK_ALIKES, BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
@@ -29,6 +28,7 @@ import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTo
 import type { HanziItem } from '../types/curriculum.ts';
 
 type ContrastSubTab = 'lookalikes' | 'polyphones';
+type LabView = 'stroke' | 'wordweb' | 'contrast';
 type LookAlikeFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4' | 'final';
 type PolyUnitFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4';
 
@@ -38,6 +38,34 @@ function readCssColor(varName: string, fallback: string): string {
   return (
     getComputedStyle(document.documentElement).getPropertyValue(varName).trim() || fallback
   );
+}
+
+function formatUnitLabel(unitId: string): string {
+  if (unitId === 'final') return 'Final Review';
+  const match = /^unit-(\d+)$/.exec(unitId);
+  if (match) return `Unit ${match[1]}`;
+  return unitId;
+}
+
+function formatRoleLabel(role: 'semantic' | 'phonetic' | 'structural'): string {
+  if (role === 'semantic') return 'Semantic';
+  if (role === 'phonetic') return 'Phonetic';
+  return 'Structural';
+}
+
+function renderHighlightedContext(sentence: string, targetChar: string, tone: number) {
+  if (!targetChar || !sentence.includes(targetChar)) return sentence;
+  const parts = sentence.split(targetChar);
+  return parts.map((part, idx) => (
+    <Fragment key={idx}>
+      {part}
+      {idx < parts.length - 1 && (
+        <span className={`tone-${tone} font-semibold bg-[var(--accent-soft)] px-1 rounded`}>
+          {targetChar}
+        </span>
+      )}
+    </Fragment>
+  ));
 }
 
 interface HanziLabPageProps {
@@ -66,7 +94,9 @@ export function HanziLabPage({
   onRefreshData,
   onStateChange,
 }: HanziLabPageProps) {
-  const [mode, setMode] = useState<'lesson' | 'contrast'>(initialMode);
+  const [labView, setLabView] = useState<LabView>(
+    initialMode === 'contrast' ? 'contrast' : 'stroke'
+  );
   const [lessonId, setLessonId] = useState<string>(initialLessonId);
   const [selectedChar, setSelectedChar] = useState<string>(
     initialChar || getLessonById(initialLessonId).hanzi[0]?.char || '超'
@@ -79,11 +109,17 @@ export function HanziLabPage({
   const writerContainerRef = useRef<HTMLDivElement>(null);
   const writerRef = useRef<HanziWriter | null>(null);
   const pointerLeniencyRef = useRef(1.2);
-  const [showOutline, setShowOutline] = useState(true);
+  const [showOutline, setShowOutline] = useState(false);
+  const showOutlineRef = useRef(showOutline);
+  showOutlineRef.current = showOutline;
   const [quizActive, setQuizActive] = useState(false);
-  const [strokeStatus, setStrokeStatus] = useState<string>('Ready — Animate or Quiz strokes');
+  const [currentStrokeIdx, setCurrentStrokeIdx] = useState(0);
+  const [strokeStatus, setStrokeStatus] = useState<string>('Ready — Tap Practice or Animate');
   const [strokeCount, setStrokeCount] = useState<number | null>(null);
   const [systemDark, setSystemDark] = useState(false);
+
+  // Audio playback highlight state for compound chips
+  const [playingWord, setPlayingWord] = useState<string | null>(null);
 
   // Tone-enforced Pinyin input drill
   const [pinyinInput, setPinyinInput] = useState('');
@@ -96,7 +132,11 @@ export function HanziLabPage({
   const [polyChoicePinyin, setPolyChoicePinyin] = useState<string | null>(null);
 
   useEffect(() => {
-    setMode(initialMode);
+    if (initialMode === 'contrast') {
+      setLabView('contrast');
+    } else {
+      setLabView((prev) => (prev === 'contrast' ? 'stroke' : prev));
+    }
   }, [initialMode]);
 
   useEffect(() => {
@@ -109,12 +149,12 @@ export function HanziLabPage({
       if (lessonHit) {
         setLessonId(lessonHit.lessonId);
         setSelectedChar(lessonHit.char);
-        setMode('lesson');
+        setLabView('stroke');
       } else if (HANZI_BY_CHAR.has(initialChar)) {
         const item = HANZI_BY_CHAR.get(initialChar)!;
         setLessonId(item.lessonId);
         setSelectedChar(initialChar);
-        setMode('lesson');
+        setLabView('stroke');
       }
     } else if (initialLessonId) {
       const l = getLessonById(initialLessonId);
@@ -124,6 +164,11 @@ export function HanziLabPage({
   }, [initialChar, initialLessonId]);
 
   const activeLesson = useMemo(() => getLessonById(lessonId), [lessonId]);
+
+  const allLessonHanzi = useMemo(
+    () => [...activeLesson.hanzi, ...activeLesson.readingHanzi],
+    [activeLesson]
+  );
 
   const activeItem: HanziItem = useMemo(() => {
     const exactInLesson =
@@ -147,12 +192,14 @@ export function HanziLabPage({
   }, [settings.theme]);
 
   useEffect(() => {
-    if (mode === 'contrast') return;
+    if (labView !== 'stroke') return;
     const el = writerContainerRef.current;
     if (!el) return;
     el.innerHTML = '';
     setQuizActive(false);
-    setStrokeStatus('Ready — Animate or Quiz strokes');
+    setCurrentStrokeIdx(0);
+    setStrokeCount(null);
+    setStrokeStatus('Ready — Tap Practice or Animate');
     setPinyinInput('');
     setPinyinFeedback(null);
 
@@ -163,12 +210,12 @@ export function HanziLabPage({
     const rootSynced = document.documentElement.classList.contains('dark') === isDark;
     const canvasColor = (varName: string, fallback: string) =>
       rootSynced ? readCssColor(varName, fallback) : fallback;
-    const canvasSize = Math.max(160, Math.min(220, Math.floor(el.clientWidth || 220)));
+    const canvasSize = Math.max(180, Math.min(260, Math.floor(el.clientWidth || 260)));
     const writer = HanziWriter.create(el, activeItem.char, {
       width: canvasSize,
       height: canvasSize,
-      padding: 14,
-      showOutline,
+      padding: 16,
+      showOutline: showOutlineRef.current,
       showCharacter: true,
       strokeAnimationSpeed: 1.2,
       delayBetweenStrokes: 180,
@@ -209,13 +256,21 @@ export function HanziLabPage({
       el.innerHTML = '';
       writerRef.current = null;
     };
-  }, [activeItem.char, settings.theme, systemDark, mode, lessonId]);
+  }, [activeItem.char, settings.theme, systemDark, labView, lessonId]);
 
   useEffect(() => {
     if (!writerRef.current) return;
     if (showOutline) writerRef.current.showOutline();
     else writerRef.current.hideOutline();
   }, [showOutline]);
+
+  const handlePlayWord = (word: string) => {
+    setPlayingWord(word);
+    playMandarinAudio({ text: word, voice: settings.voiceGender }).then(
+      () => setPlayingWord((prev) => (prev === word ? null : prev)),
+      () => setPlayingWord((prev) => (prev === word ? null : prev))
+    );
+  };
 
   const handleAnimate = () => {
     const w = writerRef.current;
@@ -231,6 +286,7 @@ export function HanziLabPage({
   const handleStartQuiz = () => {
     const w = writerRef.current;
     if (!w) return;
+    setCurrentStrokeIdx(0);
     setQuizActive(true);
     setStrokeStatus('Draw strokes in order inside the 米字格 grid...');
     w.quiz({
@@ -238,6 +294,7 @@ export function HanziLabPage({
       showHintAfterMisses: 2,
       highlightOnComplete: true,
       onCorrectStroke: (data) => {
+        setCurrentStrokeIdx(data.strokeNum + 1);
         setStrokeStatus(
           `Stroke ${data.strokeNum + 1} correct (${data.strokesRemaining} remaining)`
         );
@@ -265,7 +322,40 @@ export function HanziLabPage({
     });
   };
 
-  const handleCheckPinyin = async (e: React.FormEvent) => {
+  const handleHintStroke = () => {
+    const w = writerRef.current;
+    if (quizActive) {
+      if (w && typeof w.highlightStroke === 'function') {
+        const targetIdx =
+          strokeCount !== null && strokeCount > 0
+            ? Math.min(currentStrokeIdx, strokeCount - 1)
+            : currentStrokeIdx;
+        w.highlightStroke(targetIdx);
+        setStrokeStatus('Hinting next stroke...');
+      }
+      return;
+    }
+    setShowOutline((v) => {
+      const next = !v;
+      setStrokeStatus(next ? 'Outline guide shown' : 'Outline guide hidden');
+      return next;
+    });
+  };
+
+  const handleClear = () => {
+    const w = writerRef.current;
+    if (w) {
+      w.cancelQuiz();
+      w.hideOutline();
+      w.showCharacter();
+    }
+    setQuizActive(false);
+    setCurrentStrokeIdx(0);
+    setShowOutline(false);
+    setStrokeStatus('Ready — Tap Practice or Animate');
+  };
+
+  const handleCheckPinyin = async (e: FormEvent) => {
     e.preventDefault();
     const res = matchToneNumberedPinyin(pinyinInput, activeItem.pinyin, activeItem.tone);
     if (res.matches) {
@@ -331,13 +421,13 @@ export function HanziLabPage({
     if (!hit) return;
     setLessonId(hit.lessonId);
     setSelectedChar(hit.char);
-    setMode('lesson');
+    setLabView('stroke');
     onStateChange?.({ lessonId: hit.lessonId, char: hit.char, mode: 'lesson' });
   };
 
   return (
     <div className="space-y-5">
-      {/* Top Mode & Lesson Switcher */}
+      {/* Top 3-Way Segmented Mode & Lesson Switcher */}
       <LessonPicker
         selectedLessonId={lessonId}
         onSelectLesson={(id) => {
@@ -345,63 +435,107 @@ export function HanziLabPage({
           const firstChar = l.hanzi[0]?.char ?? '超';
           setLessonId(id);
           setSelectedChar(firstChar);
-          setMode('lesson');
+          setLabView((prev) => (prev === 'wordweb' ? 'wordweb' : 'stroke'));
           onStateChange?.({ lessonId: id, char: firstChar, mode: 'lesson' });
         }}
         rightSlot={
-          <button
-            type="button"
-            onClick={() => {
-              const nextMode = mode === 'contrast' ? 'lesson' : 'contrast';
-              setMode(nextMode);
-              onStateChange?.({
-                mode: nextMode,
-                contrastSubTab,
-                lessonId,
-                char: activeItem?.char,
-              });
-            }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-              mode === 'contrast'
-                ? 'bg-[var(--amber-fill)] text-white border-[var(--amber-fill)]'
-                : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
-            }`}
+          <div
+            role="tablist"
+            aria-label="Hanzi Lab modes"
+            className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] grid grid-cols-1 sm:grid-cols-3 gap-1 w-full sm:w-auto"
           >
-            <GitCompare className="w-3.5 h-3.5" />
-            <span>比一比 &amp; 多音字 Contrast Trainer</span>
-          </button>
+            {(
+              [
+                {
+                  id: 'stroke' as const,
+                  label: 'Stroke Lab (写一写)',
+                  onSelect: () => {
+                    setLabView('stroke');
+                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+                  },
+                },
+                {
+                  id: 'wordweb' as const,
+                  label: 'Word-Web (读一读)',
+                  onSelect: () => {
+                    setLabView('wordweb');
+                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+                  },
+                },
+                {
+                  id: 'contrast' as const,
+                  label: 'Contrast Trainer (比一比 & 多音字)',
+                  onSelect: () => {
+                    setLabView('contrast');
+                    onStateChange?.({
+                      mode: 'contrast',
+                      contrastSubTab,
+                      lessonId,
+                      char: activeItem?.char,
+                    });
+                  },
+                },
+              ] as const
+            ).map((tab) => {
+              const active = labView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={tab.onSelect}
+                  className={`min-h-[44px] rounded-lg text-xs px-3 py-1.5 leading-tight transition-colors inline-flex items-center justify-center text-center ${
+                    active
+                      ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         }
       />
 
-      {mode === 'contrast' ? (
+      {labView === 'contrast' ? (
         <div className="space-y-5">
-          {/* Sub-tab header */}
+          {/* Calm Apple HIG Segmented Sub-Tab Header */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1">
+            <div
+              role="tablist"
+              aria-label="Contrast Trainer sections"
+              className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] inline-grid grid-cols-2 gap-1"
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={contrastSubTab === 'lookalikes'}
                 onClick={() => {
                   setContrastSubTab('lookalikes');
                   onStateChange?.({ mode: 'contrast', contrastSubTab: 'lookalikes' });
                 }}
-                className={`px-3.5 py-1.5 min-h-11 rounded-lg text-xs font-semibold transition-colors ${
+                className={`min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs leading-tight transition-colors ${
                   contrastSubTab === 'lookalikes'
-                    ? 'bg-[var(--amber-fill)] text-white'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
                 }`}
               >
                 比一比 Look-Alikes ({formatCount(BOOK5_LOOK_ALIKES.length)} pairs)
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={contrastSubTab === 'polyphones'}
                 onClick={() => {
                   setContrastSubTab('polyphones');
                   onStateChange?.({ mode: 'contrast', contrastSubTab: 'polyphones' });
                 }}
-                className={`px-3.5 py-1.5 min-h-11 rounded-lg text-xs font-semibold transition-colors ${
+                className={`min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs leading-tight transition-colors ${
                   contrastSubTab === 'polyphones'
-                    ? 'bg-[var(--seal-fill)] text-white'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
                 }`}
               >
                 多音字 Polyphones ({formatCount(BOOK5_POLYPHONES.length)} chars)
@@ -411,13 +545,13 @@ export function HanziLabPage({
             <button
               type="button"
               onClick={() => {
-                setMode('lesson');
+                setLabView('stroke');
                 onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-medium hover:bg-[var(--surface-muted)]"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-subtle)] text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Lesson 生字
+              Back to Stroke Lab
             </button>
           </div>
 
@@ -443,10 +577,10 @@ export function HanziLabPage({
                       setContrastQuizIdx(0);
                       setContrastChoice(null);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
+                    className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
                       lookAlikeUnitFilter === f.id
                         ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
-                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]'
+                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
                     }`}
                   >
                     {f.label}
@@ -456,15 +590,15 @@ export function HanziLabPage({
 
               {/* Contrast Discrimination Quiz */}
               {currentContrastQ && (
-                <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
-                  <div className="flex items-baseline justify-between">
+                <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
+                  <div className="flex items-baseline justify-between gap-3">
                     <div>
                       <h2 className="text-base font-semibold">比一比 Rapid Discrimination Check</h2>
                       <p className="text-xs text-[var(--ink-muted)]">
                         Pick the exact character based on semantic radical &amp; meaning across Book 5 pairs.
                       </p>
                     </div>
-                    <span className="font-mono text-xs text-[var(--ink-muted)]">
+                    <span className="font-mono text-xs text-[var(--ink-muted)] shrink-0">
                       {(contrastQuizIdx % contrastItems.length) + 1} / {contrastItems.length}
                     </span>
                   </div>
@@ -472,7 +606,7 @@ export function HanziLabPage({
                   <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
                       <div className="text-xs text-[var(--ink-muted)]">
-                        Target Word / Meaning ({currentContrastQ.pair.unitId})
+                        Target Word / Meaning ({formatUnitLabel(currentContrastQ.pair.unitId)})
                       </div>
                       <div className="text-lg font-bold mt-1">
                         {currentContrastQ.pinyin} —{' '}
@@ -480,7 +614,7 @@ export function HanziLabPage({
                       </div>
                       <div className="text-xs text-[var(--ink-muted)] mt-1">
                         Sample phrase:{' '}
-                        <span className="font-medium">
+                        <span className="font-medium font-hanzi text-[var(--ink)]">
                           {currentContrastQ.word.replace(currentContrastQ.targetChar, '□')}
                         </span>
                       </div>
@@ -496,19 +630,16 @@ export function HanziLabPage({
                             type="button"
                             onClick={() => {
                               setContrastChoice(ch);
-                              playMandarinAudio({
-                                text: currentContrastQ.word,
-                                voice: settings.voiceGender,
-                              });
+                              handlePlayWord(currentContrastQ.word);
                             }}
-                            className={`w-16 h-16 min-h-11 rounded-2xl border font-hanzi text-3xl font-bold flex items-center justify-center transition-colors ${
+                            className={`w-16 h-16 min-h-[44px] rounded-2xl border font-hanzi text-3xl font-bold flex items-center justify-center transition-colors ${
                               contrastChoice
                                 ? isCorrect
                                   ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                                   : chosen
                                     ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                     : 'bg-[var(--surface)] border-[var(--border)] opacity-60'
-                                : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--seal)]'
+                                : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--accent)]'
                             }`}
                           >
                             {ch}
@@ -519,15 +650,15 @@ export function HanziLabPage({
                   </div>
 
                   {contrastChoice && (
-                    <div className="flex items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-2.5">
-                      <span>{currentContrastQ.pair.distinctionHint}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-2.5">
+                      <span className="text-[var(--ink)]">{currentContrastQ.pair.distinctionHint}</span>
                       <button
                         type="button"
                         onClick={() => {
                           setContrastChoice(null);
                           setContrastQuizIdx((i) => i + 1);
                         }}
-                        className="shrink-0 inline-flex items-center min-h-11 px-3.5 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold"
+                        className="shrink-0 inline-flex items-center min-h-[44px] px-4 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold"
                       >
                         Next Pair
                       </button>
@@ -536,59 +667,108 @@ export function HanziLabPage({
                 </div>
               )}
 
-              {/* Filtered Look-Alike Cards */}
+              {/* Look-Alike (比一比) Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredLookAlikes.map((pair) => (
-                  <div
-                    key={pair.id}
-                    className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3"
-                  >
-                    <div className="flex items-center justify-between text-[0.6875rem] font-mono text-[var(--ink-muted)]">
-                      <span>{pair.unitId.toUpperCase()}</span>
-                      <span>Click card to open Stroke Canvas</span>
+                {filteredLookAlikes.map((pair) => {
+                  const rad0 = HANZI_BY_CHAR.get(pair.chars[0])?.radical;
+                  const rad1 = HANZI_BY_CHAR.get(pair.chars[1])?.radical;
+                  const radicalsDiffer = Boolean(rad0 && rad1 && rad0 !== rad1);
+                  const rads = [rad0, rad1];
+                  return (
+                    <div
+                      key={pair.id}
+                      className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] overflow-hidden flex flex-col"
+                    >
+                      <div className="grid grid-cols-2 divide-x divide-[var(--border)] flex-1">
+                        {[0, 1].map((idx) => {
+                          const ch = pair.chars[idx];
+                          const hasLessonEntry = HANZI_BY_CHAR.has(ch);
+                          const radical = rads[idx];
+                          return (
+                            <div key={idx} className="p-4 flex flex-col gap-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <button
+                                  type="button"
+                                  disabled={!hasLessonEntry}
+                                  onClick={() => jumpToCharCanvas(ch)}
+                                  title={
+                                    hasLessonEntry
+                                      ? `Open ${ch} in Stroke Lab`
+                                      : 'Not in Book 5 stroke library'
+                                  }
+                                  className={`min-h-[44px] min-w-[44px] px-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-3xl font-bold inline-flex items-center justify-center transition-colors ${
+                                    hasLessonEntry
+                                      ? 'hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer'
+                                      : 'cursor-default opacity-90'
+                                  }`}
+                                >
+                                  {ch}
+                                </button>
+                                {radical && (
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${
+                                      radicalsDiffer || !(rad0 && rad1)
+                                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                        : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                                    }`}
+                                  >
+                                    {radical}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div>
+                                <div className="text-xs font-mono font-semibold text-[var(--seal-text)]">
+                                  {pair.pinyins[idx]}
+                                </div>
+                                <div className="text-xs text-[var(--ink-muted)] mt-0.5">
+                                  {pair.glosses[idx]}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5 mt-auto pt-1">
+                                {pair.sampleWords[idx].map((word) => {
+                                  const isPlaying = playingWord === word;
+                                  return (
+                                    <button
+                                      key={word}
+                                      type="button"
+                                      onClick={() => handlePlayWord(word)}
+                                      className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-xs font-hanzi font-medium inline-flex items-center gap-1.5 transition-colors ${
+                                        isPlaying
+                                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)]'
+                                      }`}
+                                    >
+                                      <span>{word}</span>
+                                      <Volume2
+                                        className={`w-3.5 h-3.5 shrink-0 ${
+                                          isPlaying
+                                            ? 'text-[var(--accent-text)]'
+                                            : 'text-[var(--ink-muted)]'
+                                        }`}
+                                      />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink-muted)] flex flex-wrap items-baseline justify-between gap-2">
+                        <span className="leading-relaxed">
+                          <strong className="text-[var(--ink)] font-medium">Distinction:</strong>{' '}
+                          {pair.distinctionHint}
+                        </span>
+                        <span className="text-[0.6875rem] font-medium px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[var(--ink-muted)] shrink-0">
+                          {formatUnitLabel(pair.unitId)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      {[0, 1].map((idx) => {
-                        const ch = pair.chars[idx];
-                        const hasLessonEntry = HANZI_BY_CHAR.has(ch);
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => {
-                              if (hasLessonEntry) {
-                                jumpToCharCanvas(ch);
-                              } else {
-                                playMandarinAudio({
-                                  text: pair.sampleWords[idx][0],
-                                  voice: settings.voiceGender,
-                                });
-                              }
-                            }}
-                            className="text-left p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--seal)]"
-                          >
-                            <div className="flex items-baseline gap-2">
-                              <span className="font-hanzi text-3xl font-bold">{ch}</span>
-                              <span className="text-xs font-mono text-[var(--seal-text)]">
-                                {pair.pinyins[idx]}
-                              </span>
-                            </div>
-                            <div className="text-xs text-[var(--ink-muted)] mt-1">
-                              {pair.glosses[idx]}
-                            </div>
-                            <div className="text-xs font-medium mt-1.5">
-                              {pair.sampleWords[idx].join(' · ')}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-                      <strong className="text-[var(--ink)]">Distinction:</strong>{' '}
-                      {pair.distinctionHint}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ) : (
@@ -598,7 +778,7 @@ export function HanziLabPage({
               <div className="flex flex-wrap gap-1.5">
                 {(
                   [
-                    { id: 'all', label: `All 24 Polyphones` },
+                    { id: 'all', label: 'All 24 Polyphones' },
                     { id: 'unit-1', label: 'Unit 1' },
                     { id: 'unit-2', label: 'Unit 2' },
                     { id: 'unit-3', label: 'Unit 3' },
@@ -613,10 +793,10 @@ export function HanziLabPage({
                       setPolyQuizIdx(0);
                       setPolyChoicePinyin(null);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
+                    className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
                       polyUnitFilter === f.id
-                        ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
-                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]'
+                        ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
+                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
                     }`}
                   >
                     {f.label}
@@ -626,7 +806,7 @@ export function HanziLabPage({
 
               {/* Context Pronunciation Quiz */}
               {currentPolyQ && (
-                <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+                <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
                   <div className="flex items-baseline justify-between gap-3">
                     <div>
                       <h2 className="text-base font-semibold">
@@ -636,15 +816,15 @@ export function HanziLabPage({
                         Choose the exact reading required by meaning &amp; sentence context.
                       </p>
                     </div>
-                    <span className="font-mono text-xs text-[var(--ink-muted)]">
+                    <span className="font-mono text-xs text-[var(--ink-muted)] shrink-0">
                       {(polyQuizIdx % polyQuizItems.length) + 1} / {polyQuizItems.length}
                     </span>
                   </div>
 
                   <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)] flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div className="space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
-                        <span className="px-2 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] font-semibold">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber-text)] font-medium">
                           {currentPolyQ.reading.lessonRef}
                         </span>
                         <span>Meaning cue: {currentPolyQ.reading.gloss}</span>
@@ -653,7 +833,7 @@ export function HanziLabPage({
                         <span className="font-hanzi text-3xl font-bold text-[var(--seal-text)]">
                           {currentPolyQ.poly.char}
                         </span>
-                        <span>{currentPolyQ.reading.contextBlankPrompt}</span>
+                        <span className="font-hanzi">{currentPolyQ.reading.contextBlankPrompt}</span>
                       </div>
                     </div>
 
@@ -667,10 +847,7 @@ export function HanziLabPage({
                             type="button"
                             onClick={async () => {
                               setPolyChoicePinyin(r.pinyin);
-                              playMandarinAudio({
-                                text: currentPolyQ.reading.contextSentence,
-                                voice: settings.voiceGender,
-                              });
+                              handlePlayWord(currentPolyQ.reading.contextSentence);
                               await logStudyActivity(
                                 `poly-${currentPolyQ.poly.char}`,
                                 'language',
@@ -679,14 +856,14 @@ export function HanziLabPage({
                               );
                               onRefreshData();
                             }}
-                            className={`px-4 py-2.5 rounded-xl border text-sm font-mono font-bold transition-colors ${
+                            className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-mono font-bold transition-colors ${
                               polyChoicePinyin
                                 ? isRight
                                   ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                                   : picked
                                     ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                                     : 'border-[var(--border)] bg-[var(--surface)] opacity-60'
-                                : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
+                                : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]'
                             }`}
                           >
                             {r.pinyin}{' '}
@@ -700,8 +877,12 @@ export function HanziLabPage({
                   {polyChoicePinyin && (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-3">
                       <div className="space-y-1">
-                        <div className="font-medium text-[var(--ink)]">
-                          {currentPolyQ.reading.contextSentence}
+                        <div className="font-medium font-hanzi text-[var(--ink)]">
+                          {renderHighlightedContext(
+                            currentPolyQ.reading.contextSentence,
+                            currentPolyQ.poly.char,
+                            currentPolyQ.reading.tone
+                          )}
                         </div>
                         <div className="text-[var(--ink-muted)]">
                           {currentPolyQ.poly.summaryHint}
@@ -713,7 +894,7 @@ export function HanziLabPage({
                           setPolyChoicePinyin(null);
                           setPolyQuizIdx((i) => i + 1);
                         }}
-                        className="shrink-0 inline-flex items-center min-h-11 px-3.5 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold self-start sm:self-center"
+                        className="shrink-0 inline-flex items-center min-h-[44px] px-4 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold self-start sm:self-center"
                       >
                         Next Sentence
                       </button>
@@ -729,82 +910,88 @@ export function HanziLabPage({
                   return (
                     <div
                       key={poly.id}
-                      className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3"
+                      className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] overflow-hidden"
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <button
-                            type="button"
-                            disabled={!inCanvas}
-                            onClick={() => jumpToCharCanvas(poly.char)}
-                            title={inCanvas ? 'Open in Stroke Canvas' : 'Book 5 review polyphone'}
-                            className={`w-12 h-12 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-3xl font-bold flex items-center justify-center ${
-                              inCanvas ? 'hover:border-[var(--seal)] cursor-pointer' : 'cursor-default'
-                            }`}
-                          >
-                            {poly.char}
-                          </button>
-                          <div>
-                            <div className="flex flex-wrap gap-1">
-                              {poly.unitIds.map((u) => (
-                                <span
-                                  key={u}
-                                  className="px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[0.6875rem] font-mono text-[var(--ink-muted)]"
-                                >
-                                  {u.toUpperCase()}
-                                </span>
-                              ))}
-                            </div>
-                            <p className="text-xs text-[var(--ink-muted)] mt-1 leading-snug">
-                              {poly.summaryHint}
-                            </p>
+                      <div className="p-4 flex items-start gap-3 border-b border-[var(--border)]">
+                        <button
+                          type="button"
+                          disabled={!inCanvas}
+                          onClick={() => jumpToCharCanvas(poly.char)}
+                          title={inCanvas ? 'Open in Stroke Lab' : 'Book 5 review polyphone'}
+                          className={`min-h-[48px] min-w-[48px] px-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-3xl font-bold flex items-center justify-center shrink-0 transition-colors ${
+                            inCanvas
+                              ? 'hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer'
+                              : 'cursor-default'
+                          }`}
+                        >
+                          {poly.char}
+                        </button>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap gap-1.5">
+                            {poly.unitIds.map((u) => (
+                              <span
+                                key={u}
+                                className="px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink-muted)]"
+                              >
+                                {formatUnitLabel(u)}
+                              </span>
+                            ))}
                           </div>
+                          <p className="text-xs text-[var(--ink-muted)] mt-1.5 leading-snug">
+                            {poly.summaryHint}
+                          </p>
                         </div>
                       </div>
 
-                      <div className="space-y-2">
+                      <div className="divide-y divide-[var(--border)]">
                         {poly.readings.map((r) => (
-                          <div
-                            key={r.pinyin}
-                            className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-1.5"
-                          >
+                          <div key={r.pinyin} className="p-4 space-y-2.5">
                             <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-baseline gap-2">
+                              <div className="flex items-baseline gap-2 min-w-0">
                                 <span className={`font-mono font-bold text-sm tone-${r.tone}`}>
                                   {r.pinyin}
                                 </span>
-                                <span className="text-xs text-[var(--ink-muted)]">{r.gloss}</span>
+                                <span className="text-xs text-[var(--ink-muted)] truncate">
+                                  {r.gloss}
+                                </span>
                               </div>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  playMandarinAudio({
-                                    text: r.contextSentence,
-                                    voice: settings.voiceGender,
-                                  })
-                                }
-                                className="p-1.5 rounded-lg hover:bg-[var(--surface-muted)] text-[var(--seal-text)]"
+                                onClick={() => handlePlayWord(r.contextSentence)}
+                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl hover:bg-[var(--surface-muted)] text-[var(--accent-text)] transition-colors shrink-0"
                                 aria-label={`Play ${r.pinyin} example`}
                               >
-                                <Volume2 className="w-3.5 h-3.5" />
+                                <Volume2 className="w-4 h-4" />
                               </button>
                             </div>
                             <div className="flex flex-wrap gap-1.5">
-                              {r.exampleWords.map((ew) => (
-                                <button
-                                  key={ew}
-                                  type="button"
-                                  onClick={() =>
-                                    playMandarinAudio({ text: ew, voice: settings.voiceGender })
-                                  }
-                                  className="px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-xs hover:border-[var(--seal)]"
-                                >
-                                  {ew}
-                                </button>
-                              ))}
+                              {r.exampleWords.map((ew) => {
+                                const isPlaying = playingWord === ew;
+                                return (
+                                  <button
+                                    key={ew}
+                                    type="button"
+                                    onClick={() => handlePlayWord(ew)}
+                                    className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-hanzi font-medium inline-flex items-center gap-1.5 transition-colors ${
+                                      isPlaying
+                                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)]'
+                                    }`}
+                                  >
+                                    <span>{ew}</span>
+                                    <Volume2
+                                      className={`w-3.5 h-3.5 shrink-0 ${
+                                        isPlaying
+                                          ? 'text-[var(--accent-text)]'
+                                          : 'text-[var(--ink-muted)]'
+                                      }`}
+                                    />
+                                  </button>
+                                );
+                              })}
                             </div>
-                            <div className="text-xs text-[var(--ink-muted)]">
-                              “{r.contextSentence}”{' '}
+                            <div className="text-xs font-hanzi text-[var(--ink-muted)] leading-relaxed">
+                              “{renderHighlightedContext(r.contextSentence, poly.char, r.tone)}”{' '}
                               <span className="font-mono text-[0.6875rem]">({r.lessonRef})</span>
                             </div>
                           </div>
@@ -817,10 +1004,266 @@ export function HanziLabPage({
             </div>
           )}
         </div>
+      ) : labView === 'wordweb' ? (
+        /* View 2: Interactive 读一读 Word-Web */
+        <div className="space-y-5">
+          {/* Clean Horizontal 生字 Selector Bar */}
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                L{activeLesson.number} · {activeLesson.title} — Select a character ({formatCount(allLessonHanzi.length)})
+              </span>
+              <span className="text-xs text-[var(--ink-muted)]">
+                Main ({formatCount(activeLesson.hanzi.length)})
+                {activeLesson.readingHanzi.length > 0
+                  ? ` · Reading (${formatCount(activeLesson.readingHanzi.length)})`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+              {allLessonHanzi.map((h) => {
+                const active = activeItem.char === h.char;
+                const lexId = getHanziLexemeId(h);
+                const isReading = Boolean(h.isReadingOnly);
+                return (
+                  <button
+                    key={isReading ? `web-read-${h.char}` : `web-${lexId}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedChar(h.char);
+                      onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
+                    }}
+                    className={`min-h-[48px] min-w-[56px] shrink-0 px-3 py-2 rounded-xl border text-center transition-colors flex flex-col items-center justify-center ${
+                      active
+                        ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
+                        : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+                    }`}
+                  >
+                    <span
+                      className={`font-hanzi text-xl leading-none font-semibold ${
+                        settings.toneColors ? `tone-${h.tone}` : ''
+                      }`}
+                    >
+                      {h.char}
+                    </span>
+                    <span className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-1 leading-none">
+                      {h.pinyin}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Centered Calm Word-Web Hero Card */}
+          <div className="max-w-3xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+              <div className="flex items-start gap-4">
+                <div
+                  className={`font-hanzi text-5xl font-bold leading-none pt-1 ${
+                    settings.toneColors ? `tone-${activeItem.tone}` : ''
+                  }`}
+                >
+                  {activeItem.char}
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-baseline gap-2.5">
+                    <span className="font-mono text-lg font-semibold text-[var(--accent-text)]">
+                      {activeItem.pinyin}
+                    </span>
+                    {activeItem.traditional !== activeItem.char && (
+                      <span
+                        className="font-hanzi text-lg text-[var(--ink-muted)]"
+                        title="Traditional form"
+                      >
+                        ({activeItem.traditional})
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-base font-medium text-[var(--ink)]">{activeItem.gloss}</div>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <span className="inline-flex items-center px-3 py-1 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-medium">
+                      {activeItem.radical} · {activeItem.radicalName}
+                    </span>
+                    {activeItem.isReadingOnly && (
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[var(--ink-muted)] text-xs font-medium">
+                        Reading 生字
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handlePlayWord(activeItem.char)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center hover:bg-[var(--surface-muted)] transition-colors"
+                  aria-label={`Hear pronunciation for ${activeItem.char}`}
+                >
+                  <Volume2 className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLabView('stroke');
+                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem.char });
+                  }}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--accent-text)] text-xs font-semibold hover:bg-[var(--surface-muted)] transition-colors inline-flex items-center gap-1.5"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Practice in Stroke Lab
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-[var(--border)] space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink)]">
+                  读一读 Compound Web (以字组词)
+                </h2>
+                <span className="text-xs text-[var(--ink-muted)]">Tap any phrase to hear</span>
+              </div>
+
+              {activeItem.compounds.length > 0 ? (
+                <div className="flex flex-wrap gap-2.5">
+                  {activeItem.compounds.map((comp) => {
+                    const isPlaying = playingWord === comp.word;
+                    return (
+                      <button
+                        key={comp.word}
+                        type="button"
+                        onClick={() => handlePlayWord(comp.word)}
+                        className={`min-h-[48px] rounded-2xl border px-4 py-2.5 inline-flex items-center gap-2.5 transition-colors text-left ${
+                          isPlaying
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <span className="font-hanzi text-lg font-semibold leading-tight">
+                          <ToneColoredWord
+                            text={comp.word}
+                            tones={comp.tones}
+                            enabled={settings.toneColors}
+                          />
+                        </span>
+                        <span className="flex flex-col leading-tight">
+                          <span className="font-mono text-xs text-[var(--ink-muted)]">
+                            {comp.pinyin}
+                          </span>
+                          <span className="text-xs text-[var(--ink-muted)]">{comp.gloss}</span>
+                        </span>
+                        <Volume2
+                          className={`w-4 h-4 shrink-0 ${
+                            isPlaying ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-4 py-6 text-center text-xs text-[var(--ink-muted)]">
+                  No morphological compounds listed for “{activeItem.char}” in this lesson. Tap Speak to hear the character or practice writing it in Stroke Lab.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Grouped Inset Section: All Lesson Compounds · 本课词语网 */}
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
+            <div className="px-5 py-3.5 bg-[var(--bg)] flex items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[var(--ink)]">
+                All Lesson Compounds · 本课词语网
+              </h3>
+              <span className="text-xs text-[var(--ink-muted)]">
+                L{activeLesson.number} · {formatCount(allLessonHanzi.length)} characters
+              </span>
+            </div>
+
+            {allLessonHanzi.map((h) => {
+              const isSelected = h.char === activeItem.char;
+              return (
+                <div
+                  key={`all-${h.isReadingOnly ? 'read-' : ''}${h.char}`}
+                  className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3 ${
+                    isSelected ? 'bg-[var(--accent-soft)]' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedChar(h.char);
+                      onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
+                    }}
+                    className="min-h-[44px] sm:w-32 shrink-0 flex items-center gap-2.5 text-left rounded-xl px-2 py-1 hover:bg-[var(--surface-muted)] transition-colors"
+                  >
+                    <span
+                      className={`font-hanzi text-2xl font-bold leading-none ${
+                        settings.toneColors ? `tone-${h.tone}` : ''
+                      }`}
+                    >
+                      {h.char}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block font-mono text-xs text-[var(--ink)] truncate">
+                        {h.pinyin}
+                      </span>
+                      <span className="block text-[0.6875rem] text-[var(--ink-muted)] truncate">
+                        {h.gloss}
+                      </span>
+                    </span>
+                  </button>
+
+                  <div className="flex flex-wrap gap-2 flex-1">
+                    {h.compounds.length > 0 ? (
+                      h.compounds.map((comp) => {
+                        const isPlaying = playingWord === comp.word;
+                        return (
+                          <button
+                            key={`${h.char}-${comp.word}`}
+                            type="button"
+                            onClick={() => handlePlayWord(comp.word)}
+                            className={`min-h-[44px] px-3 py-1.5 rounded-xl border inline-flex items-center gap-2 text-xs transition-colors ${
+                              isPlaying
+                                ? 'border-[var(--accent)] bg-[var(--surface)] text-[var(--accent-text)]'
+                                : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)] text-[var(--ink)]'
+                            }`}
+                          >
+                            <span className="font-hanzi text-sm font-semibold">
+                              <ToneColoredWord
+                                text={comp.word}
+                                tones={comp.tones}
+                                enabled={settings.toneColors}
+                              />
+                            </span>
+                            <span className="text-[var(--ink-muted)]">{comp.gloss}</span>
+                            <Volume2
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                isPlaying
+                                  ? 'text-[var(--accent-text)]'
+                                  : 'text-[var(--ink-muted)]'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <span className="min-h-[44px] inline-flex items-center text-xs text-[var(--ink-muted)]">
+                        No listed compounds
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
+        /* View 1: Stroke Lab (写一写) */
         <div className="space-y-5">
           {/* Character Selector Grid */}
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 space-y-3">
             <div className="text-xs font-semibold text-[var(--ink-muted)]">
               L{activeLesson.number} · {activeLesson.title} — Main 生字 (
               {formatCount(activeLesson.hanzi.length)})
@@ -838,9 +1281,9 @@ export function HanziLabPage({
                       setSelectedChar(h.char);
                       onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
                     }}
-                    className={`relative px-3 py-2 rounded-xl border text-center min-w-[54px] transition-colors ${
+                    className={`relative min-h-[44px] px-3 py-2 rounded-xl border text-center min-w-[54px] transition-colors ${
                       active
-                        ? 'bg-[var(--seal-soft)] border-[var(--seal)] ring-1 ring-[var(--seal)]'
+                        ? 'bg-[var(--seal-soft)] border-[var(--seal)]'
                         : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
                     }`}
                   >
@@ -881,7 +1324,7 @@ export function HanziLabPage({
                           setSelectedChar(h.char);
                           onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
                         }}
-                        className={`px-3 py-1.5 rounded-xl border text-center min-w-[50px] ${
+                        className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-center min-w-[50px] transition-colors ${
                           active
                             ? 'bg-[var(--seal-soft)] border-[var(--seal)]'
                             : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
@@ -908,7 +1351,7 @@ export function HanziLabPage({
           {/* Selected Character Studio */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Left: Interactive 米字格 Stroke Canvas */}
-            <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col items-center space-y-4">
+            <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col items-center space-y-4">
               <div className="w-full flex items-center justify-between text-xs text-[var(--ink-muted)]">
                 <span>Interactive 米字格 Canvas</span>
                 <span className="font-mono">
@@ -916,21 +1359,25 @@ export function HanziLabPage({
                 </span>
               </div>
 
+              <div className="inline-flex items-center px-3 py-1 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-medium">
+                Radical: {activeItem.radical} · {activeItem.radicalName}
+              </div>
+
               <div
-                className="relative w-full max-w-[220px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
+                className="relative w-full max-w-[260px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
                 onPointerDown={(e) => {
                   pointerLeniencyRef.current = e.pointerType === 'mouse' ? 1.3 : 1.05;
                 }}
               >
                 {/* 米字格 SVG background guides */}
                 <svg
-                  viewBox="0 0 220 220"
-                  className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
+                  viewBox="0 0 260 260"
+                  className="absolute inset-0 w-full h-full pointer-events-none opacity-60"
                 >
-                  <line x1="110" y1="0" x2="110" y2="220" stroke="var(--border)" strokeDasharray="4 4" />
-                  <line x1="0" y1="110" x2="220" y2="110" stroke="var(--border)" strokeDasharray="4 4" />
-                  <line x1="0" y1="0" x2="220" y2="220" stroke="var(--border)" strokeDasharray="4 4" />
-                  <line x1="220" y1="0" x2="0" y2="220" stroke="var(--border)" strokeDasharray="4 4" />
+                  <line x1="130" y1="0" x2="130" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
+                  <line x1="0" y1="130" x2="260" y2="130" stroke="var(--border)" strokeDasharray="4 4" />
+                  <line x1="0" y1="0" x2="260" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
+                  <line x1="260" y1="0" x2="0" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
                 </svg>
 
                 <div
@@ -939,34 +1386,42 @@ export function HanziLabPage({
                 />
               </div>
 
-              <div className="flex flex-wrap justify-center gap-2 w-full">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full">
                 <button
                   type="button"
                   onClick={handleAnimate}
-                  className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
+                  className="min-h-[44px] px-2.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  <Play className="w-3.5 h-3.5" />
-                  Animate
+                  <Play className="w-3.5 h-3.5 shrink-0" />
+                  <span>Animate</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleStartQuiz}
-                  className={`inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl text-xs font-semibold ${
-                    quizActive
-                      ? 'bg-[var(--seal-fill)] text-white'
-                      : 'bg-[var(--jade-fill)] text-white'
-                  }`}
+                  className="min-h-[44px] px-2.5 py-2 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  <Pencil className="w-3.5 h-3.5" />
-                  {quizActive ? 'Restart Quiz' : 'Stroke Quiz'}
+                  <Pencil className="w-3.5 h-3.5 shrink-0" />
+                  <span>{quizActive ? 'Restart' : 'Practice'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowOutline((v) => !v)}
-                  className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium"
+                  onClick={handleHintStroke}
+                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    !quizActive && showOutline
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+                  }`}
                 >
-                  {showOutline ? <Eye className="w-3.5 h-3.5" /> : <RotateCcw className="w-3.5 h-3.5" />}
-                  {showOutline ? 'Outline On' : 'No Outline'}
+                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                  <span>Hint Stroke</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  className="min-h-[44px] px-2.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>Clear</span>
                 </button>
               </div>
 
@@ -975,9 +1430,9 @@ export function HanziLabPage({
               </div>
             </div>
 
-            {/* Right: Etymology, Component Tree, Tone-Pinyin Drill & 读一读 Compounds */}
+            {/* Right: Etymology, Component Tree, Tone-Pinyin Drill & 读一读 Preview */}
             <div className="lg:col-span-7 space-y-4">
-              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
+              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-baseline gap-3">
@@ -989,7 +1444,10 @@ export function HanziLabPage({
                         {activeItem.char}
                       </span>
                       {activeItem.traditional !== activeItem.char && (
-                        <span className="font-hanzi text-2xl text-[var(--ink-muted)]" title="Traditional form">
+                        <span
+                          className="font-hanzi text-2xl text-[var(--ink-muted)]"
+                          title="Traditional form"
+                        >
                           ({activeItem.traditional})
                         </span>
                       )}
@@ -1004,8 +1462,8 @@ export function HanziLabPage({
                   </div>
                   <button
                     type="button"
-                    onClick={() => playMandarinAudio({ text: activeItem.char, voice: settings.voiceGender })}
-                    className="p-2.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)]"
+                    onClick={() => handlePlayWord(activeItem.char)}
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--surface-muted)] transition-colors shrink-0"
                     aria-label="Hear character pronunciation"
                   >
                     <Volume2 className="w-5 h-5" />
@@ -1032,7 +1490,7 @@ export function HanziLabPage({
                       >
                         <span className="font-hanzi text-lg font-bold">{c.part}</span>
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[0.6875rem] font-semibold uppercase ${
+                          className={`px-2 py-0.5 rounded-full text-[0.6875rem] font-medium ${
                             c.role === 'semantic'
                               ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                               : c.role === 'phonetic'
@@ -1040,7 +1498,7 @@ export function HanziLabPage({
                                 : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                           }`}
                         >
-                          {c.role}
+                          {formatRoleLabel(c.role)}
                         </span>
                         <span className="text-[var(--ink-muted)]">{c.hint}</span>
                       </div>
@@ -1073,14 +1531,14 @@ export function HanziLabPage({
                         setPinyinInput(e.target.value);
                         setPinyinFeedback(null);
                       }}
-                      placeholder={`Type pinyin + tone 1-5 (e.g. chao1)`}
+                      placeholder="Type pinyin + tone 1-5 (e.g. chao1)"
                       autoCapitalize="none"
                       autoCorrect="off"
-                      className="flex-1 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
                     />
                     <button
                       type="submit"
-                      className="px-4 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
                     >
                       Verify
                     </button>
@@ -1091,43 +1549,69 @@ export function HanziLabPage({
                         pinyinFeedback.ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
                       }`}
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                       {pinyinFeedback.msg}
                     </div>
                   )}
                 </form>
               </div>
 
-              {/* 读一读 Compound Tree */}
-              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
-                <div className="flex items-baseline justify-between">
-                  <h3 className="text-sm font-semibold">读一读 Morphological Compounds (以字组词)</h3>
-                  <span className="text-xs text-[var(--ink-muted)]">Click any phrase to hear</span>
+              {/* Compact 读一读 Preview Chips */}
+              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">读一读 Preview (以字组词)</h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLabView('wordweb');
+                      onStateChange?.({ mode: 'lesson', lessonId, char: activeItem.char });
+                    }}
+                    className="min-h-[44px] px-3 rounded-lg text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)] transition-colors"
+                  >
+                    Open Word-Web
+                  </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {activeItem.compounds.map((comp) => (
-                    <button
-                      key={comp.word}
-                      type="button"
-                      onClick={() => playMandarinAudio({ text: comp.word, voice: settings.voiceGender })}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:border-[var(--seal)] text-left"
-                    >
-                      <div>
-                        <div className="text-base font-semibold">
-                          <ToneColoredWord
-                            text={comp.word}
-                            tones={comp.tones}
-                            enabled={settings.toneColors}
+                {activeItem.compounds.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {activeItem.compounds.map((comp) => {
+                      const isPlaying = playingWord === comp.word;
+                      return (
+                        <button
+                          key={comp.word}
+                          type="button"
+                          onClick={() => handlePlayWord(comp.word)}
+                          className={`min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-colors ${
+                            isPlaying
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          <div>
+                            <div className="font-hanzi text-base font-semibold">
+                              <ToneColoredWord
+                                text={comp.word}
+                                tones={comp.tones}
+                                enabled={settings.toneColors}
+                              />
+                            </div>
+                            <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)]">
+                              {comp.pinyin} · {comp.gloss}
+                            </div>
+                          </div>
+                          <Volume2
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isPlaying ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                            }`}
                           />
-                        </div>
-                        <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)]">
-                          {comp.pinyin} · {comp.gloss}
-                        </div>
-                      </div>
-                      <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
-                    </button>
-                  ))}
-                </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    No morphological compounds listed for “{activeItem.char}”.
+                  </div>
+                )}
               </div>
             </div>
           </div>
