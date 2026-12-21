@@ -60,6 +60,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [lessonId, setLessonId] = useState(initialRoute.lessonId || 'lesson-1');
   const [quizId, setQuizId] = useState<string | undefined>(initialRoute.quizId);
+  const [quizBook, setQuizBook] = useState<1 | 2 | 3 | 4 | 5>(initialRoute.quizBook ?? 5);
   const [hanziChar, setHanziChar] = useState<string | undefined>(initialRoute.char);
   const [hanziMode, setHanziMode] = useState<'lesson' | 'contrast'>(
     initialRoute.hanziMode ?? 'lesson'
@@ -208,6 +209,7 @@ export function App() {
       setActiveTab(parsed.tab);
       if (parsed.lessonId) setLessonId(parsed.lessonId);
       setQuizId(parsed.tab === 'quiz' ? parsed.quizId : undefined);
+      if (parsed.tab === 'quiz') setQuizBook(parsed.quizBook ?? 5);
       setHanziChar(parsed.char);
       if (parsed.hanziMode) setHanziMode(parsed.hanziMode);
       if (parsed.hanziContrastSubTab) setHanziContrastSubTab(parsed.hanziContrastSubTab);
@@ -288,6 +290,7 @@ export function App() {
       workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
       reviewId?: UnitReviewData['id'];
       quizId?: string;
+      quizBook?: 1 | 2 | 3 | 4 | 5;
       hanziMode?: 'lesson' | 'contrast';
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
       diagnosticLessonId?: string;
@@ -307,6 +310,7 @@ export function App() {
     const nextWorkshopTab = opts?.workshopTab ?? workshopTab;
     const nextReviewId = opts?.reviewId ?? reviewId;
     const nextQuizId = opts?.quizId !== undefined ? opts.quizId : tab === 'quiz' ? undefined : quizId;
+    const nextQuizBook = opts?.quizBook ?? (tab === 'quiz' && !opts?.quizId ? 5 : quizBook);
 
     if (opts?.lessonId) setLessonId(nextLessonId);
     setHanziChar(nextChar);
@@ -315,6 +319,7 @@ export function App() {
     setWorkshopTab(nextWorkshopTab);
     setReviewId(nextReviewId);
     setQuizId(tab === 'quiz' ? nextQuizId : undefined);
+    if (tab === 'quiz') setQuizBook(nextQuizBook);
     if (tab === 'diagnostic') setDiagnosticLessonFilter(opts?.diagnosticLessonId);
     setActiveTab(tab);
     setStudyFocusMode(false);
@@ -329,6 +334,7 @@ export function App() {
       workshopTab: nextWorkshopTab,
       reviewId: nextReviewId,
       quizId: tab === 'quiz' ? nextQuizId : undefined,
+      quizBook: tab === 'quiz' && !nextQuizId ? nextQuizBook : undefined,
     });
 
     if (opts?.scrollToId) {
@@ -469,11 +475,21 @@ export function App() {
         {activeTab === 'quiz' && (
           <QuizPage
             initialQuizId={quizId}
+            initialBook={quizBook}
             settings={settings}
             onRefreshData={refreshData}
             onQuizChange={(id) => {
               setQuizId(id);
-              pushRouteUrl({ tab: 'quiz', bookId, quizId: id });
+              pushRouteUrl({
+                tab: 'quiz',
+                bookId,
+                quizId: id,
+                quizBook: id ? undefined : quizBook,
+              });
+            }}
+            onBookChange={(b) => {
+              setQuizBook(b);
+              pushRouteUrl({ tab: 'quiz', bookId, quizBook: b });
             }}
             onOpenReader={(lId) => handleNavigate('reader', { lessonId: lId })}
             onOpenReview={(revId) =>
@@ -530,6 +546,8 @@ export function App() {
             settings={settings}
             onRefreshData={refreshData}
             initialLessonFilter={diagnosticLessonFilter}
+            onOpenQuiz={(qId) => handleNavigate('quiz', { quizId: qId })}
+            onOpenQuizBook={(b) => handleNavigate('quiz', { quizBook: b })}
           />
         )}
       </Suspense>

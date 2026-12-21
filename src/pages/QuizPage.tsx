@@ -25,9 +25,24 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookSeriesShelf, type BookShelfProgress } from '../components/BookSeriesShelf.tsx';
 import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
+import {
+  getBookVolumeMeta,
+  ZHONGWEN_BOOK_VOLUMES,
+  type ZhongwenBookNumber,
+} from '../data/bookCatalog.ts';
 import { BOOK5_UNITS } from '../data/curriculum.ts';
+import {
+  ALL_BOOKS1TO4_QUIZZES,
+  BOOKS1TO4_BOOK_TESTS,
+  BOOKS1TO4_LESSON_QUIZZES,
+  BOOKS1TO4_QUESTION_PROMPTS,
+  BOOKS1TO4_QUIZ_BY_ID,
+  BOOKS1TO4_UNIT_REVIEWS,
+  getBook1To4QuizVariant,
+} from '../data/books1to4QuizBank.ts';
 import {
   ALL_QUESTION_PROMPTS,
   HSK_MOCK_EXAMS,
@@ -69,23 +84,42 @@ import type { UnitReviewData } from '../types/curriculum.ts';
 
 interface QuizPageProps {
   initialQuizId?: string;
+  initialBook?: ZhongwenBookNumber;
   settings: AppSettings;
   onRefreshData: () => void;
   onOpenReader?: (lessonId: string) => void;
   onOpenReview?: (reviewId: UnitReviewData['id']) => void;
   onQuizChange?: (quizId?: string) => void;
+  onBookChange?: (book: ZhongwenBookNumber) => void;
   onFocusModeChange?: (focused: boolean) => void;
 }
 
 type QuizFilter = 'all' | 'hsk' | 'lesson' | 'review';
+type BookTab = ZhongwenBookNumber;
 type SessionMode = 'exam' | 'study';
 type PinyinInputMode = 'type' | 'write';
 type ReviewScope = 'missed' | 'all';
 
 const HANZI_RE = /[\u3400-\u9fff]/;
 const LATIN_RE = /[a-zA-Z]/;
-const TOTAL_QUIZ_COUNT =
+const BOOK5_QUIZ_COUNT =
   LESSON_QUIZZES.length + REVIEW_QUIZZES.length + HSK_MOCK_EXAMS.length;
+const TOTAL_QUIZ_COUNT = BOOK5_QUIZ_COUNT + ALL_BOOKS1TO4_QUIZZES.length;
+
+function findQuiz(id?: string | null): Quiz | undefined {
+  if (!id) return undefined;
+  return QUIZ_BY_ID.get(id) ?? BOOKS1TO4_QUIZ_BY_ID.get(id);
+}
+
+function findQuizVariant(id?: string | null, variant = 0): Quiz | undefined {
+  return getQuizVariant(id, variant) ?? getBook1To4QuizVariant(id, variant);
+}
+
+function findQuestionPrompt(
+  qid: string
+): { prompt: string; skill: string; quizId: string } | undefined {
+  return ALL_QUESTION_PROMPTS.get(qid) ?? BOOKS1TO4_QUESTION_PROMPTS.get(qid);
+}
 
 function hasHanzi(text: string): boolean {
   return HANZI_RE.test(text);
@@ -224,17 +258,22 @@ function scrollToTop() {
 
 export function QuizPage({
   initialQuizId,
+  initialBook,
   settings,
   onRefreshData,
   onOpenReader,
   onOpenReview,
   onQuizChange,
+  onBookChange,
   onFocusModeChange,
 }: QuizPageProps) {
-  const initialValidQuizId =
-    initialQuizId && QUIZ_BY_ID.has(initialQuizId) ? initialQuizId : null;
+  const initialValidQuiz = findQuiz(initialQuizId);
+  const initialValidQuizId = initialValidQuiz?.id ?? null;
   const [screen, setScreen] = useState<'list' | 'quiz' | 'results'>(
     initialValidQuizId ? 'quiz' : 'list'
+  );
+  const [selectedBook, setSelectedBook] = useState<BookTab>(
+    () => (initialValidQuiz?.bookNumber as BookTab | undefined) ?? initialBook ?? 5
   );
   const [activeQuizId, setActiveQuizId] = useState<string | null>(initialValidQuizId);
   const [activeVariant, setActiveVariant] = useState(0);
@@ -337,9 +376,10 @@ export function QuizPage({
 
   const startQuiz = useCallback(
     (quizId: string, variant?: number, notify = true, modeOverride?: SessionMode) => {
-      const canonical = QUIZ_BY_ID.get(quizId);
+      const canonical = findQuiz(quizId);
       if (!canonical) return;
       resetSession();
+      setSelectedBook((canonical.bookNumber as BookTab | undefined) ?? 5);
       const priorAttempts = attemptsRef.current.filter((a) => a.quizId === quizId).length;
       const nextVariant = variant ?? priorAttempts % QUIZ_VARIANT_COUNT;
       const mode: SessionMode =
@@ -356,7 +396,7 @@ export function QuizPage({
   );
 
   useEffect(() => {
-    if (initialQuizId && QUIZ_BY_ID.has(initialQuizId)) {
+    if (initialQuizId && findQuiz(initialQuizId)) {
       startQuiz(initialQuizId, undefined, false);
     } else if (initialQuizId === undefined) {
       stopAudio();
@@ -365,6 +405,13 @@ export function QuizPage({
       setScreen('list');
     }
   }, [initialQuizId, startQuiz, resetSession, stopAudio]);
+
+  useEffect(() => {
+    if (screen === 'list' && initialQuizId === undefined && initialBook !== undefined) {
+      setSelectedBook(initialBook);
+      setFilter('all');
+    }
+  }, [initialBook, initialQuizId, screen]);
 
   // Clear any pending inline submit confirmation when navigating to another question.
   useEffect(() => {
@@ -377,11 +424,11 @@ export function QuizPage({
   }, [questionIndex, screen]);
 
   const activeQuiz = useMemo(
-    () => getQuizVariant(activeQuizId ?? undefined, activeVariant),
+    () => findQuizVariant(activeQuizId ?? undefined, activeVariant),
     [activeQuizId, activeVariant]
   );
   const examMode = Boolean(
-    activeQuiz && activeQuiz.kind === 'hsk-mock' && sessionMode === 'exam' && activeQuiz.timeLimitSec
+    activeQuiz && sessionMode === 'exam' && activeQuiz.timeLimitSec
   );
   const itemStats = useMemo(() => computeItemStats(attempts), [attempts]);
   const question = activeQuiz?.questions[questionIndex];
@@ -428,7 +475,7 @@ export function QuizPage({
   }, [question, currentAnswer]);
 
   const hskBreakdown = useMemo(() => {
-    if (!activeQuiz || activeQuiz.kind !== 'hsk-mock') return null;
+    if (!activeQuiz || !activeQuiz.timeLimitSec) return null;
     return computeHskScoreBreakdown(activeQuiz.questions, answers);
   }, [activeQuiz, answers]);
 
@@ -800,24 +847,53 @@ export function QuizPage({
 
   // ------------------------------------------------------------------ list
   if (screen === 'list' || !activeQuiz) {
-    const hskQuizzes = filter === 'lesson' || filter === 'review' ? [] : HSK_MOCK_EXAMS;
-    const lessonQuizzes = filter === 'review' || filter === 'hsk' ? [] : LESSON_QUIZZES;
-    const reviewQuizzes = filter === 'lesson' || filter === 'hsk' ? [] : REVIEW_QUIZZES;
+    const isBook5 = selectedBook === 5;
+    const bookAllQuizzes = isBook5
+      ? [...HSK_MOCK_EXAMS, ...LESSON_QUIZZES, ...REVIEW_QUIZZES]
+      : ALL_BOOKS1TO4_QUIZZES.filter((q) => q.bookNumber === selectedBook);
+    const bookQuizIdSet = new Set(bookAllQuizzes.map((q) => q.id));
+    const practicedInBook = Array.from(bookQuizIdSet).filter((id) =>
+      stats.countByQuiz.has(id)
+    ).length;
+
+    const bookMasteryQuizzes = isBook5
+      ? HSK_MOCK_EXAMS
+      : BOOKS1TO4_BOOK_TESTS.filter((q) => q.bookNumber === selectedBook);
+    const bookLessonQuizzes = isBook5
+      ? LESSON_QUIZZES
+      : BOOKS1TO4_LESSON_QUIZZES.filter((q) => q.bookNumber === selectedBook);
+    const bookReviewQuizzes = isBook5
+      ? REVIEW_QUIZZES
+      : BOOKS1TO4_UNIT_REVIEWS.filter((q) => q.bookNumber === selectedBook);
+
+    const hskQuizzes = filter === 'lesson' || filter === 'review' ? [] : bookMasteryQuizzes;
+    const lessonQuizzes = filter === 'review' || filter === 'hsk' ? [] : bookLessonQuizzes;
+    const reviewQuizzes = filter === 'lesson' || filter === 'hsk' ? [] : bookReviewQuizzes;
     const recentAttempts = attempts.slice(0, 6);
-    const filters: Array<{ id: QuizFilter; label: string }> = [
-      { id: 'all', label: `All (${formatCount(TOTAL_QUIZ_COUNT)})` },
-      { id: 'hsk', label: `HSK Mock Exams (${formatCount(HSK_MOCK_EXAMS.length)})` },
-      { id: 'lesson', label: `Lessons 1–12 (${formatCount(LESSON_QUIZZES.length)})` },
-      { id: 'review', label: `Unit & Final Reviews (${formatCount(REVIEW_QUIZZES.length)})` },
-    ];
+    const filters: Array<{ id: QuizFilter; label: string }> = isBook5
+      ? [
+          { id: 'all', label: `All (${formatCount(BOOK5_QUIZ_COUNT)})` },
+          { id: 'hsk', label: `HSK Mock Exams (${formatCount(HSK_MOCK_EXAMS.length)})` },
+          { id: 'lesson', label: `Lessons 1–12 (${formatCount(LESSON_QUIZZES.length)})` },
+          { id: 'review', label: `Unit & Final Reviews (${formatCount(REVIEW_QUIZZES.length)})` },
+        ]
+      : [
+          { id: 'all', label: `All (${formatCount(bookAllQuizzes.length)})` },
+          { id: 'hsk', label: `Book Test 总练习 (${formatCount(bookMasteryQuizzes.length)})` },
+          { id: 'review', label: `Unit Reviews 综合练习 (${formatCount(bookReviewQuizzes.length)})` },
+          { id: 'lesson', label: `Lessons 1–12 (${formatCount(bookLessonQuizzes.length)})` },
+        ];
 
     const renderQuizCard = (quiz: Quiz) => {
       const best = stats.bestByQuiz.get(quiz.id);
       const count = stats.countByQuiz.get(quiz.id) ?? 0;
       const chips = quizSkillChips(quiz);
       const tone = best !== undefined ? scoreTone(best) : null;
-      const isFinal = quiz.id === 'final-review';
+      const isFinal = quiz.id === 'final-review' || quiz.id.endsWith('-final-test');
       const isLesson = quiz.kind === 'lesson';
+      const isBook5Card = !quiz.bookNumber || quiz.bookNumber === 5;
+      const lessonNumMatch = /lesson-(\d+)$/.exec(quiz.id);
+      const lessonNum = lessonNumMatch ? lessonNumMatch[1] : '';
 
       return (
         <article
@@ -835,12 +911,20 @@ export function QuizPage({
                   isFinal
                     ? 'bg-[var(--seal-fill)] text-white'
                     : isLesson
-                      ? 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                      ? ''
                       : 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                 }`}
+                style={
+                  !isFinal && isLesson
+                    ? {
+                        backgroundColor: `var(--book-${quiz.bookNumber ?? 5}-soft)`,
+                        color: `var(--book-${quiz.bookNumber ?? 5}-text)`,
+                      }
+                    : undefined
+                }
               >
                 {isLesson
-                  ? `第 ${quiz.id.replace('lesson-', '')} 课 · Lesson ${quiz.id.replace('lesson-', '')}`
+                  ? `${!isBook5Card ? `Book ${quiz.bookNumber} · ` : ''}第 ${lessonNum} 课 · Lesson ${lessonNum}`
                   : isFinal
                     ? '总练习 · Final Review'
                     : `Unit ${quiz.unitNumber} Review 综合练习`}
@@ -898,7 +982,7 @@ export function QuizPage({
                 {count > 0 ? 'Retake quiz' : 'Start quiz'}
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
-              {isLesson && onOpenReader && quiz.lessonId && (
+              {isBook5Card && isLesson && onOpenReader && quiz.lessonId && (
                 <button
                   type="button"
                   onClick={() => onOpenReader(quiz.lessonId!)}
@@ -909,7 +993,7 @@ export function QuizPage({
                   课文
                 </button>
               )}
-              {!isLesson && onOpenReview && quiz.reviewId && (
+              {isBook5Card && !isLesson && onOpenReview && quiz.reviewId && (
                 <button
                   type="button"
                   onClick={() => onOpenReview(quiz.reviewId as UnitReviewData['id'])}
@@ -931,6 +1015,7 @@ export function QuizPage({
       const count = stats.countByQuiz.get(quiz.id) ?? 0;
       const tone = best !== undefined ? scoreTone(best) : null;
       const isCapstone = quiz.id === 'hsk-book5-full';
+      const isBook14Test = Boolean(quiz.bookNumber && quiz.bookNumber !== 5);
       const mins = Math.round((quiz.timeLimitSec ?? 0) / 60);
       const sectionCounts: Record<HskSection, number> = { listening: 0, reading: 0, writing: 0 };
       for (const q of quiz.questions) {
@@ -941,7 +1026,7 @@ export function QuizPage({
         <article
           key={quiz.id}
           className={`rounded-2xl border bg-[var(--surface)] p-4 sm:p-5 flex flex-col justify-between gap-4 hover-lift transition-colors ${
-            isCapstone
+            isCapstone || isBook14Test
               ? 'sm:col-span-2 border-[var(--seal)] ring-1 ring-[var(--seal-soft)]'
               : 'border-[var(--border)]'
           }`}
@@ -950,14 +1035,16 @@ export function QuizPage({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
                 className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold ${
-                  isCapstone
+                  isCapstone || isBook14Test
                     ? 'bg-[var(--seal-fill)] text-white'
                     : 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
                 }`}
               >
                 {isCapstone
                   ? 'HSK Capstone · 综合模拟'
-                  : `HSK Mock · Unit ${quiz.unitNumber} 模拟考试`}
+                  : isBook14Test
+                    ? `Book ${quiz.bookNumber} Mastery Test · 总练习`
+                    : `HSK Mock · Unit ${quiz.unitNumber} 模拟考试`}
               </span>
               {best !== undefined && tone ? (
                 <span
@@ -1015,7 +1102,13 @@ export function QuizPage({
                 className="flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95"
               >
                 <Timer className="w-3.5 h-3.5" />
-                {count > 0 ? 'Retake Exam Mode' : 'Start Exam Mode'}
+                {isBook14Test
+                  ? count > 0
+                    ? 'Retake Timed Test'
+                    : 'Start Timed Test'
+                  : count > 0
+                    ? 'Retake Exam Mode'
+                    : 'Start Exam Mode'}
               </button>
               <button
                 type="button"
@@ -1036,6 +1129,43 @@ export function QuizPage({
       );
     };
 
+    const selectedBookMeta = getBookVolumeMeta(selectedBook);
+    const bookAttempts = attempts.filter((a) => bookQuizIdSet.has(a.quizId));
+    const bookAvg =
+      bookAttempts.length > 0
+        ? Math.round(bookAttempts.reduce((sum, a) => sum + a.scorePct, 0) / bookAttempts.length)
+        : null;
+    const nextUnpracticedQuiz =
+      bookLessonQuizzes.find((q) => !stats.countByQuiz.has(q.id)) ??
+      bookReviewQuizzes.find((q) => !stats.countByQuiz.has(q.id)) ??
+      bookMasteryQuizzes[0];
+    const nextQuizLabel = (() => {
+      if (!nextUnpracticedQuiz) return 'Start Quiz';
+      if (nextUnpracticedQuiz.kind === 'lesson') {
+        const m = /lesson-(\d+)$/.exec(nextUnpracticedQuiz.id);
+        const lessonLabel = m ? `Lesson ${m[1]}` : nextUnpracticedQuiz.title;
+        return practicedInBook > 0 ? `Continue: ${lessonLabel}` : `Start ${lessonLabel} Quiz`;
+      }
+      if (nextUnpracticedQuiz.kind === 'hsk-mock') {
+        return isBook5 ? 'Start HSK Capstone' : `Start Book ${selectedBook} Mastery Test`;
+      }
+      return `Start ${nextUnpracticedQuiz.title}`;
+    })();
+    const progressByBook: Partial<Record<ZhongwenBookNumber, BookShelfProgress>> = {};
+    for (const vol of ZHONGWEN_BOOK_VOLUMES) {
+      const volQuizzes =
+        vol.book === 5
+          ? [...HSK_MOCK_EXAMS, ...LESSON_QUIZZES, ...REVIEW_QUIZZES]
+          : ALL_BOOKS1TO4_QUIZZES.filter((q) => q.bookNumber === vol.book);
+      const done = volQuizzes.filter((q) => stats.countByQuiz.has(q.id)).length;
+      progressByBook[vol.book] = {
+        completed: done,
+        total: volQuizzes.length,
+        metricLabel: `${done}/${volQuizzes.length} done`,
+        footnote: vol.book === 5 ? 'Full + HSK' : '12L · 4R · 1T',
+      };
+    }
+
     return (
       <div className="space-y-6">
         {/* Header */}
@@ -1048,46 +1178,113 @@ export function QuizPage({
               Scored Quizzes &amp; HSK-Pattern Mock Exams
             </h1>
             <p className="text-sm text-[var(--ink-muted)] mt-1">
-              {formatCount(LESSON_QUIZZES.length)} lesson quizzes + {formatCount(REVIEW_QUIZZES.length)} unit &amp; final
-              reviews + {formatCount(HSK_MOCK_EXAMS.length)} HSK-pattern mock exams · listening, reading &amp;
-              writing sections, instant feedback, explanations, skill breakdown &amp; saved history.
-              Retakes rotate between {QUIZ_VARIANT_COUNT} item/distractor variants.
+              {formatCount(TOTAL_QUIZ_COUNT)} scored assessments across Books 1-5: Book 5 ({formatCount(BOOK5_QUIZ_COUNT)})
+              plus {formatCount(ALL_BOOKS1TO4_QUIZZES.length)} Books 1-4 lesson quizzes, unit reviews &amp;
+              mastery tests. Retakes rotate between {QUIZ_VARIANT_COUNT} item/distractor variants.
             </p>
           </div>
         </div>
 
-        {/* Stats strip */}
-        <div className="grid grid-cols-3 gap-3">
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
-              <Target className="w-3.5 h-3.5 text-[var(--seal-text)]" />
-              Practiced
+        {/* Book 1-5 volume shelf */}
+        <BookSeriesShelf
+          variant="tabs"
+          selectedBook={selectedBook}
+          progressByBook={progressByBook}
+          onSelectBook={(b) => {
+            setSelectedBook(b);
+            setFilter('all');
+            onBookChange?.(b);
+          }}
+          ariaLabel="Choose Zhongwen textbook"
+        />
+
+        {/* Editorial Active Volume Banner Card */}
+        <section className="relative overflow-hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 sm:p-5 pl-6 space-y-4">
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-0 left-0 w-1.5"
+            style={{ backgroundColor: `var(${selectedBookMeta.accentVar})` }}
+          />
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-songti text-lg sm:text-xl font-bold text-[var(--ink)] leading-tight">
+                  《中文》{selectedBookMeta.titleZh} · {selectedBookMeta.titleEn}
+                </h2>
+                <span
+                  className="px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold"
+                  style={{
+                    backgroundColor: `var(${selectedBookMeta.softVar})`,
+                    color: `var(${selectedBookMeta.textVar})`,
+                  }}
+                >
+                  {selectedBookMeta.tierLabel}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[var(--ink-muted)] text-[0.6875rem] font-medium">
+                  {selectedBookMeta.hskBadge}
+                </span>
+              </div>
+              <p className="text-xs text-[var(--ink-muted)]">
+                {selectedBookMeta.quizSummary}
+              </p>
             </div>
-            <div className="mt-1.5 font-mono text-2xl font-bold">
-              {formatCount(stats.practiced)}
-              <span className="text-sm font-normal text-[var(--ink-muted)]">
-                {' '}
-                / {formatCount(TOTAL_QUIZ_COUNT)}
-              </span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {nextUnpracticedQuiz && (
+                <button
+                  type="button"
+                  onClick={() => startQuiz(nextUnpracticedQuiz.id)}
+                  style={{ backgroundColor: `var(${selectedBookMeta.fillVar})` }}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl text-white text-xs font-semibold hover:opacity-95 transition-opacity"
+                >
+                  <span>{nextQuizLabel}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => startQuiz(selectedBookMeta.masteryQuizId, undefined, true, 'exam')}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+              >
+                <Timer className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                <span>{isBook5 ? 'HSK Capstone' : 'Mastery Test 总练习'}</span>
+              </button>
             </div>
           </div>
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
-              <ListChecks className="w-3.5 h-3.5 text-[var(--jade-text)]" />
-              Attempts
+
+          <div className="grid grid-cols-3 divide-x divide-[var(--border)] border-t border-[var(--border)] pt-3">
+            <div className="pr-3">
+              <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
+                <Target className="w-3.5 h-3.5" style={{ color: `var(${selectedBookMeta.textVar})` }} />
+                Practiced
+              </div>
+              <div className="mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums">
+                {formatCount(practicedInBook)}
+                <span className="text-xs font-normal text-[var(--ink-muted)]">
+                  {' '}
+                  / {formatCount(bookAllQuizzes.length)}
+                </span>
+              </div>
             </div>
-            <div className="mt-1.5 font-mono text-2xl font-bold">{formatCount(stats.totalAttempts)}</div>
+            <div className="px-3">
+              <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
+                <ListChecks className="w-3.5 h-3.5 text-[var(--jade-text)]" />
+                B{selectedBook} Attempts
+              </div>
+              <div className="mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums">
+                {formatCount(bookAttempts.length)}
+              </div>
+            </div>
+            <div className="pl-3">
+              <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
+                <TrendingUp className="w-3.5 h-3.5 text-[var(--amber-text)]" />
+                B{selectedBook} Avg Score
+              </div>
+              <div className="mt-1 font-mono text-lg sm:text-xl font-bold tabular-nums">
+                {bookAvg !== null ? `${bookAvg}%` : '-'}
+              </div>
+            </div>
           </div>
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-muted)]">
-              <TrendingUp className="w-3.5 h-3.5 text-[var(--amber-text)]" />
-              Avg Score
-            </div>
-            <div className="mt-1.5 font-mono text-2xl font-bold">
-              {stats.totalAttempts > 0 ? `${stats.avg}%` : '-'}
-            </div>
-          </div>
-        </div>
+        </section>
 
         {/* Filter tabs */}
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1108,16 +1305,19 @@ export function QuizPage({
           ))}
         </div>
 
-        {/* HSK-pattern mock exams */}
+        {/* HSK-pattern mock exams / Book 1-4 Mastery Tests */}
         {hskQuizzes.length > 0 && (
           <section className="space-y-3">
             <div>
-              <h2 className="text-base font-semibold">HSK-Pattern Mock Exams · HSK 模拟考试</h2>
+              <h2 className="text-base font-semibold">
+                {isBook5
+                  ? 'HSK-Pattern Mock Exams · HSK 模拟考试'
+                  : `Book ${selectedBook} Mastery Test · 总练习`}
+              </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                Four 24-question unit exams (8 listening + 8 reading + 8 writing, 25 min) and a
-                36-question Book 5 capstone (12 + 12 + 12, 45 min). Each exam is scored on the HSK
-                300-point scale (Listening /100, Reading /100, Writing /100, pass ≥180) with
-                twice-only audio replays and no instant feedback in Exam Mode.
+                {isBook5
+                  ? 'Four 24-question unit exams (8 listening + 8 reading + 8 writing, 25 min) and a 36-question Book 5 capstone (12 + 12 + 12, 45 min). Each exam is scored on the HSK 300-point scale (Listening /100, Reading /100, Writing /100, pass ≥180) with twice-only audio replays and no instant feedback in Exam Mode.'
+                  : `20-question comprehensive test drawn directly from 《中文》 Book ${selectedBook} 总练习 (6 listening + 8 reading + 6 writing, 20 min) with timed Exam Mode and untimed Study Mode.`}
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -1130,33 +1330,68 @@ export function QuizPage({
         {lessonQuizzes.length > 0 && (
           <section className="space-y-4">
             <div>
-              <h2 className="text-base font-semibold">Per-Lesson Quizzes · 每课测验</h2>
+              <h2 className="text-base font-semibold">
+                {isBook5
+                  ? 'Per-Lesson Quizzes · 每课测验'
+                  : `Book ${selectedBook} Lesson Quizzes · 每课测验`}
+              </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                22 questions per lesson across Listening (5), Reading (9) &amp; Writing (8):
-                vocabulary meaning, Pinyin &amp; tones, radicals (偏旁部首) with matching, word
-                matching, strict 看拼音写汉字 dictation, stroke writing, contextual spelling,
-                sentence scrambles (连词成句), and linter-checked 造句.
+                {isBook5
+                  ? '22 questions per lesson across Listening (5), Reading (9) & Writing (8): vocabulary meaning, Pinyin & tones, radicals (偏旁部首) with matching, word matching, strict 看拼音写汉字 dictation, stroke writing, contextual spelling, sentence scrambles (连词成句), and linter-checked 造句.'
+                  : `10 questions per lesson across Listening (3), Reading (4) & Writing (3): audio recognition, Pinyin & tones, character matching, context compounds, strict 看拼音写汉字 dictation, stroke recall, and sentence scrambles (连词成句).`}
               </p>
             </div>
-            {BOOK5_UNITS.map((unit) => {
-              const unitQuizzes = lessonQuizzes.filter((q) => q.unitNumber === unit.number);
-              if (unitQuizzes.length === 0) return null;
-              return (
-                <div key={unit.id} className="space-y-2.5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="text-sm font-semibold">
-                      <span className="text-[var(--seal-text)]">{unit.titleZh}</span>
-                      <span className="text-[var(--ink-muted)] font-normal ml-2">
-                        {unit.title}: {unit.subtitle}
-                      </span>
-                    </h3>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {unitQuizzes.map(renderQuizCard)}
-                  </div>
-                </div>
-              );
-            })}
+            {isBook5
+              ? BOOK5_UNITS.map((unit) => {
+                  const unitQuizzes = lessonQuizzes.filter((q) => q.unitNumber === unit.number);
+                  if (unitQuizzes.length === 0) return null;
+                  const unitDone = unitQuizzes.filter((q) => stats.countByQuiz.has(q.id)).length;
+                  return (
+                    <div key={unit.id} className="space-y-2.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h3 className="text-sm font-semibold">
+                          <span className="text-[var(--seal-text)]">{unit.titleZh}</span>
+                          <span className="text-[var(--ink-muted)] font-normal ml-2">
+                            {unit.title}: {unit.subtitle}
+                          </span>
+                        </h3>
+                        <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
+                          {unitDone}/{unitQuizzes.length} practiced
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        {unitQuizzes.map(renderQuizCard)}
+                      </div>
+                    </div>
+                  );
+                })
+              : ([1, 2, 3, 4] as const).map((unitNum) => {
+                  const unitQuizzes = lessonQuizzes.filter((q) => q.unitNumber === unitNum);
+                  if (unitQuizzes.length === 0) return null;
+                  const startL = (unitNum - 1) * 3 + 1;
+                  const endL = unitNum * 3;
+                  const unitDone = unitQuizzes.filter((q) => stats.countByQuiz.has(q.id)).length;
+                  return (
+                    <div key={`b${selectedBook}-u${unitNum}`} className="space-y-2.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h3 className="text-sm font-semibold">
+                          <span style={{ color: `var(--book-${selectedBook}-text)` }}>
+                            第{['一', '二', '三', '四'][unitNum - 1]}单元
+                          </span>
+                          <span className="text-[var(--ink-muted)] font-normal ml-2">
+                            Unit {unitNum} · Lessons {startL}–{endL}
+                          </span>
+                        </h3>
+                        <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">
+                          {unitDone}/{unitQuizzes.length} practiced
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        {unitQuizzes.map(renderQuizCard)}
+                      </div>
+                    </div>
+                  );
+                })}
           </section>
         )}
 
@@ -1196,7 +1431,7 @@ export function QuizPage({
                 .sort((a, b) => a.pValue - b.pValue)
                 .slice(0, 5)
                 .map((s) => {
-                  const meta = ALL_QUESTION_PROMPTS.get(s.questionId);
+                  const meta = findQuestionPrompt(s.questionId);
                   const isFlagged = flags.some((f) => f.questionId === s.questionId);
                   return (
                     <li key={s.questionId} className="py-2 flex flex-wrap items-center justify-between gap-2">
@@ -1281,7 +1516,7 @@ export function QuizPage({
     const tone = scoreTone(result.scorePct);
     const attemptNumber = activeQuizAttempts.length;
     const bestScore = stats.bestByQuiz.get(activeQuiz.id) ?? result.scorePct;
-    const isHskMock = activeQuiz.kind === 'hsk-mock';
+    const isHskMock = Boolean(activeQuiz.timeLimitSec);
     const reviewQuestions = reviewScope === 'all' ? activeQuiz.questions : missedQuestions;
 
     return (
@@ -1978,7 +2213,7 @@ export function QuizPage({
               )}
               <span>Focus</span>
             </button>
-            {activeQuiz.kind === 'hsk-mock' && (
+            {Boolean(activeQuiz.timeLimitSec) && (
               <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono text-xs font-semibold border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]">
                 <Timer className="w-3.5 h-3.5" />
                 Study Mode

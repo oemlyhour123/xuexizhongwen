@@ -16,6 +16,7 @@ export interface AppRouteState {
   bookId: string;
   lessonId?: string;
   quizId?: string;
+  quizBook?: 1 | 2 | 3 | 4 | 5;
   char?: string;
   hanziMode?: 'lesson' | 'contrast';
   hanziContrastSubTab?: 'lookalikes' | 'polyphones';
@@ -132,10 +133,14 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
   }
 
   if (section === 'quiz') {
+    const rawBook = Number.parseInt(params.get('book') ?? '', 10);
+    const quizBook = rawBook >= 1 && rawBook <= 5 ? (rawBook as 1 | 2 | 3 | 4 | 5) : undefined;
+    const quizId = safeDecode(rest[1]) || undefined;
     return {
       tab: 'quiz',
       bookId,
-      quizId: safeDecode(rest[1]) || undefined,
+      ...(quizId ? { quizId } : {}),
+      ...(quizBook ? { quizBook } : {}),
     };
   }
 
@@ -198,7 +203,9 @@ export function buildAppPath(state: AppRouteState): string {
       return qs ? `${base}?${qs}` : base;
     }
     case 'quiz':
-      return state.quizId ? `/${book}/quiz/${encodeURIComponent(state.quizId)}` : `/${book}/quiz`;
+      if (state.quizId) return `/${book}/quiz/${encodeURIComponent(state.quizId)}`;
+      if (state.quizBook && state.quizBook !== 5) return `/${book}/quiz?book=${state.quizBook}`;
+      return `/${book}/quiz`;
     case 'workshop': {
       const sub = state.workshopTab ?? 'zaoju';
       const params = new URLSearchParams();

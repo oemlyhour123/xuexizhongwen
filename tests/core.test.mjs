@@ -107,6 +107,15 @@ import {
   LESSON_CURRICULUM_BRIDGES,
 } from '../src/data/zhongwenBridge.ts';
 import {
+  ALL_BOOKS1TO4_QUIZZES,
+  BOOKS1TO4_BOOK_TESTS,
+  BOOKS1TO4_LESSON_QUIZZES,
+  BOOKS1TO4_QUIZ_BY_ID,
+  BOOKS1TO4_UNIT_REVIEWS,
+  getBook1To4QuizVariant,
+} from '../src/data/books1to4QuizBank.ts';
+import { getBookVolumeMeta, ZHONGWEN_BOOK_VOLUMES } from '../src/data/bookCatalog.ts';
+import {
   buildPlacementTest,
   buildPlacementUpdates,
   scorePlacementTest,
@@ -2579,4 +2588,147 @@ test('Z1-Z5 bridge: /diagnostic?lesson=N route parses and round-trips cleanly', 
   const plain = parseAppRoute('/diagnostic', '');
   assert.deepEqual(plain, { tab: 'diagnostic', bookId: 'b5' });
   assert.equal(buildAppPath(plain), '/diagnostic');
+});
+
+test('Books 1-4 quiz bank: exact counts for 48 lesson quizzes, 16 reviews & 4 mastery tests', () => {
+  assert.equal(BOOKS1TO4_LESSON_QUIZZES.length, 48);
+  assert.equal(BOOKS1TO4_UNIT_REVIEWS.length, 16);
+  assert.equal(BOOKS1TO4_BOOK_TESTS.length, 4);
+  assert.equal(ALL_BOOKS1TO4_QUIZZES.length, 68);
+  assert.equal(BOOKS1TO4_QUIZ_BY_ID.size, 68);
+
+  for (const book of [1, 2, 3, 4]) {
+    assert.equal(BOOKS1TO4_LESSON_QUIZZES.filter((q) => q.bookNumber === book).length, 12);
+    assert.equal(BOOKS1TO4_UNIT_REVIEWS.filter((q) => q.bookNumber === book).length, 4);
+    assert.equal(BOOKS1TO4_BOOK_TESTS.filter((q) => q.bookNumber === book).length, 1);
+  }
+});
+
+test('Books 1-4 quiz bank: all 68 quizzes x 3 variants are valid, leak-free & score 100%', () => {
+  const stripPunct = (s) =>
+    [...s].filter((ch) => !/[\s，。！？、；：,.!?]/.test(ch)).sort().join('');
+  const hanziDataExists = (ch) =>
+    existsSync(
+      new URL(`../public/hanzi-data/u${ch.codePointAt(0).toString(16)}.json`, import.meta.url)
+    );
+
+  for (const baseQuiz of ALL_BOOKS1TO4_QUIZZES) {
+    for (let v = 0; v < QUIZ_VARIANT_COUNT; v++) {
+      const quiz = v === 0 ? baseQuiz : getBook1To4QuizVariant(baseQuiz.id, v);
+      assert.ok(quiz, `${baseQuiz.id} variant ${v} must exist`);
+      const qIds = new Set(quiz.questions.map((q) => q.id));
+      assert.equal(qIds.size, quiz.questions.length, `${quiz.id} v${v} duplicate question IDs`);
+
+      for (const q of quiz.questions) {
+        assert.ok(q.skill && q.prompt && q.explanation && q.answer, `${quiz.id} v${v} / ${q.id} missing fields`);
+        assert.equal(q.visualCueWord, undefined, `${quiz.id} v${v} / ${q.id} must not leak visualCueWord`);
+
+        if (q.kind === 'mcq') {
+          const opts = q.options ?? [];
+          assert.ok(opts.length >= 4, `${quiz.id} v${v} / ${q.id} needs >= 4 options`);
+          assert.equal(new Set(opts).size, opts.length, `${quiz.id} v${v} / ${q.id} options must be unique`);
+          assert.ok(opts.includes(q.answer), `${quiz.id} v${v} / ${q.id} answer must be in options`);
+        } else if (q.kind === 'matching') {
+          const pairs = q.pairs ?? [];
+          assert.equal(pairs.length, 4, `${quiz.id} v${v} / ${q.id} needs 4 pairs`);
+          assert.equal(new Set(pairs.map((p) => p.id)).size, 4, `${quiz.id} v${v} / ${q.id} pair IDs unique`);
+          assert.equal(new Set(pairs.map((p) => p.left)).size, 4, `${quiz.id} v${v} / ${q.id} left unique`);
+          assert.equal(new Set(pairs.map((p) => p.right)).size, 4, `${quiz.id} v${v} / ${q.id} right unique`);
+          assert.equal(isAnswerCorrect(q, serializeMatchingAnswer(pairs)), true);
+          const shifted = Object.fromEntries(pairs.map((p, i) => [p.id, pairs[(i + 1) % 4].right]));
+          assert.equal(isAnswerCorrect(q, serializeMatchingAnswer(shifted)), false);
+        } else if (q.kind === 'scramble') {
+          const chunks = q.chunks ?? [];
+          assert.ok(chunks.length >= 2, `${quiz.id} v${v} / ${q.id} needs >= 2 chunks`);
+          assert.equal(
+            stripPunct(chunks.join('')),
+            stripPunct(q.answer),
+            `${quiz.id} v${v} / ${q.id} chunks mismatch answer`
+          );
+        } else if (q.kind === 'pinyin-to-hanzi') {
+          assert.ok(/\p{Script=Han}/u.test(q.answer));
+          assert.ok(!q.acceptedPinyin || q.acceptedPinyin.length === 0);
+          assert.equal(isAnswerCorrect(q, 'pinyin'), false);
+        } else if (q.kind === 'stroke') {
+          const target = q.strokeTarget ?? q.answer;
+          assert.equal(isAnswerCorrect(q, '__stroke_failed__'), false);
+          for (const ch of extractHanziChars(target)) {
+            assert.ok(hanziDataExists(ch), `${quiz.id} v${v} / ${q.id} missing stroke JSON for ${ch}`);
+          }
+        } else if (q.kind === 'true-false') {
+          assert.ok(q.answer === 'true' || q.answer === 'false');
+        }
+        assert.equal(isAnswerCorrect(q, q.answer), true, `${quiz.id} v${v} / ${q.id} canonical answer failed`);
+      }
+
+      const perfect = computeQuizResult(
+        quiz.questions,
+        Object.fromEntries(quiz.questions.map((q) => [q.id, q.answer]))
+      );
+      assert.equal(perfect.scorePct, 100, `${quiz.id} v${v} canonical score must be 100%`);
+    }
+  }
+});
+
+test('Books 1-4 Mastery Tests have 6/8/6 balance, 20-min timer & authentic exercises', () => {
+  for (const testQuiz of BOOKS1TO4_BOOK_TESTS) {
+    assert.equal(testQuiz.questions.length, 20);
+    assert.equal(testQuiz.timeLimitSec, 1200);
+    const sections = { listening: 0, reading: 0, writing: 0 };
+    for (const q of testQuiz.questions) {
+      assert.ok(q.hskSection);
+      sections[q.hskSection] += 1;
+      if (q.hskSection === 'listening') assert.equal(q.maxAudioPlays, 2);
+    }
+    assert.deepEqual(sections, { listening: 6, reading: 8, writing: 6 });
+  }
+
+  const b3Final = BOOKS1TO4_QUIZ_BY_ID.get('b3-final-test');
+  assert.ok(b3Final.questions.some((q) => q.kind === 'true-false'));
+  const b4Final = BOOKS1TO4_QUIZ_BY_ID.get('b4-final-test');
+  assert.ok(b4Final.questions.some((q) => q.skill.includes('改错别字')));
+  assert.ok(b4Final.questions.some((q) => q.kind === 'scramble'));
+});
+
+test('Router round-trips Book 1-4 quiz IDs cleanly', () => {
+  const parsed = parseAppRoute('/b5/quiz/b2-lesson-5', '');
+  assert.deepEqual(parsed, { tab: 'quiz', bookId: 'b5', quizId: 'b2-lesson-5' });
+  assert.equal(buildAppPath(parsed), '/b5/quiz/b2-lesson-5');
+
+  const testRoute = parseAppRoute('/b5/quiz/b4-final-test', '');
+  assert.deepEqual(testRoute, { tab: 'quiz', bookId: 'b5', quizId: 'b4-final-test' });
+  assert.equal(buildAppPath(testRoute), '/b5/quiz/b4-final-test');
+});
+
+test('ZHONGWEN_BOOK_VOLUMES catalog covers Books 1-5 with unique accents and valid mastery IDs', () => {
+  assert.equal(ZHONGWEN_BOOK_VOLUMES.length, 5);
+  assert.deepEqual(
+    ZHONGWEN_BOOK_VOLUMES.map((v) => v.book),
+    [1, 2, 3, 4, 5]
+  );
+
+  const accents = new Set(ZHONGWEN_BOOK_VOLUMES.map((v) => v.accentVar));
+  const fills = new Set(ZHONGWEN_BOOK_VOLUMES.map((v) => v.fillVar));
+  assert.equal(accents.size, 5);
+  assert.equal(fills.size, 5);
+
+  for (const vol of ZHONGWEN_BOOK_VOLUMES) {
+    assert.deepEqual(getBookVolumeMeta(vol.book), vol);
+    assert.equal(vol.lessonCount, 12);
+    assert.equal(vol.quizCount, vol.book === 5 ? 22 : 17);
+    const resolved = QUIZ_BY_ID.get(vol.masteryQuizId) ?? BOOKS1TO4_QUIZ_BY_ID.get(vol.masteryQuizId);
+    assert.ok(resolved, `masteryQuizId ${vol.masteryQuizId} must exist`);
+  }
+});
+
+test('URL router parses and round-trips book-scoped quiz query parameter', () => {
+  const b2 = parseAppRoute('/b5/quiz', '?book=2');
+  assert.deepEqual(b2, { tab: 'quiz', bookId: 'b5', quizBook: 2 });
+  assert.equal(buildAppPath(b2), '/b5/quiz?book=2');
+
+  assert.equal(buildAppPath({ tab: 'quiz', bookId: 'b5', quizBook: 5 }), '/b5/quiz');
+
+  const invalid = parseAppRoute('/b5/quiz', '?book=9');
+  assert.equal(invalid.quizBook, undefined);
+  assert.equal(buildAppPath(invalid), '/b5/quiz');
 });

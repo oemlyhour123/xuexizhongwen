@@ -105,6 +105,7 @@ export interface Quiz {
   /** Variant index used for retakes (0 = canonical item set). */
   variant?: number;
   kind: 'lesson' | 'review' | 'hsk-mock';
+  bookNumber?: 1 | 2 | 3 | 4 | 5;
   title: string;
   subtitle: string;
   lessonId?: string;

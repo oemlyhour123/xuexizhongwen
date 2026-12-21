@@ -1,8 +1,10 @@
 import { ArrowRight, Check, ChevronRight, ListChecks, Volume2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { BookSeriesShelf, type BookShelfProgress } from '../components/BookSeriesShelf.tsx';
 import type { NavTab } from '../components/Layout.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
+import type { ZhongwenBookNumber } from '../data/bookCatalog.ts';
 import {
   BOOK5_UNITS,
   getHanziLexemeId,
@@ -42,6 +44,7 @@ interface DashboardProps {
       workshopTab?: 'grammar' | 'zaoju' | 'reviews';
       reviewId?: UnitReviewData['id'];
       quizId?: string;
+      quizBook?: ZhongwenBookNumber;
       hanziMode?: 'lesson' | 'contrast';
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
       diagnosticLessonId?: string;
@@ -111,6 +114,28 @@ export function Dashboard({
     (r) => r.fsrsCard.stability >= 2 && BOOK5_LEXEME_IDS.has(r.lexemeId)
   ).length;
   const totalLexemes = BOOK5_LEXEME_IDS.size;
+
+  const seriesProgress = useMemo<Partial<Record<ZhongwenBookNumber, BookShelfProgress>>>(() => {
+    const out: Partial<Record<ZhongwenBookNumber, BookShelfProgress>> = {};
+    for (const b of [1, 2, 3, 4] as const) {
+      const items = UNIQUE_PREREQ_CATALOG.filter((p) => p.book === b);
+      const known = items.filter((p) => prereqMap.get(p.char) === 'known').length;
+      const pct = items.length ? Math.round((known / items.length) * 100) : 0;
+      out[b] = {
+        completed: known,
+        total: items.length,
+        metricLabel: `${pct}% ready`,
+        footnote: '17 quizzes',
+      };
+    }
+    out[5] = {
+      completed: masteredCount,
+      total: totalLexemes,
+      metricLabel: `${formatCount(masteredCount)}/${formatCount(totalLexemes)}`,
+      footnote: 'Active',
+    };
+    return out;
+  }, [prereqMap, masteredCount, totalLexemes]);
 
   const writingDueCount = useMemo(() => {
     const now = new Date();
@@ -530,8 +555,56 @@ export function Dashboard({
         </section>
       </div>
 
+      {/* Zhongwen Series · Books 1-5 */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-end justify-between gap-2 px-1">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--ink)]">
+              <span className="font-songti">《中文》</span> Series · Books 1–5
+            </h2>
+            <p className="text-xs text-[var(--ink-muted)] mt-0.5">
+              Foundation quizzes (Books 1–4) → Full studio (Book 5)
+            </p>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('diagnostic')}
+              className="min-h-[44px] px-2.5 rounded-lg text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+            >
+              Bridge Diagnostic
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('quiz', { quizBook: 5 })}
+              className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-[var(--accent-text)] hover:underline"
+            >
+              All 90 Quizzes
+            </button>
+          </div>
+        </div>
+        <BookSeriesShelf
+          variant="cards"
+          selectedBook={5}
+          progressByBook={seriesProgress}
+          onSelectBook={(b) => {
+            if (b === 5) {
+              document.getElementById('book5-curriculum')?.scrollIntoView({
+                behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                  ? 'auto'
+                  : 'smooth',
+                block: 'start',
+              });
+            } else {
+              onNavigate('quiz', { quizBook: b });
+            }
+          }}
+          ariaLabel="Zhongwen Books 1 to 5 series"
+        />
+      </section>
+
       {/* Curriculum list */}
-      <div className="space-y-2">
+      <div id="book5-curriculum" className="space-y-2 scroll-mt-4">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="text-xs font-semibold text-[var(--ink-muted)] min-w-0">
             Unit {selectedUnit.number} · {selectedUnit.titleZh}

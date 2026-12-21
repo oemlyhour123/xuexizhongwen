@@ -26,6 +26,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ToneColoredWord } from '../components/ToneText.tsx';
+import { ZHONGWEN_BOOK_VOLUMES } from '../data/bookCatalog.ts';
 import {
   ALL_LESSONS,
   PREREQS_CATALOG,
@@ -133,6 +134,8 @@ interface DiagnosticPageProps {
   settings: AppSettings;
   onRefreshData: () => void;
   initialLessonFilter?: string;
+  onOpenQuiz?: (quizId: string) => void;
+  onOpenQuizBook?: (book: 1 | 2 | 3 | 4) => void;
 }
 
 export function DiagnosticPage({
@@ -140,6 +143,8 @@ export function DiagnosticPage({
   settings,
   onRefreshData,
   initialLessonFilter,
+  onOpenQuiz,
+  onOpenQuizBook,
 }: DiagnosticPageProps) {
   // ---------------- shared ----------------
   const [viewMode, setViewMode] = useState<DiagnosticMode>(
@@ -532,6 +537,111 @@ export function DiagnosticPage({
         </div>
       </div>
 
+      {/* Books 1-4 Volume Readiness Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {ZHONGWEN_BOOK_VOLUMES.slice(0, 4).map((vol) => {
+          const chars = BOOK_CHARS[vol.book] ?? [];
+          const known = chars.filter((ch) => statusMap.get(ch) === 'known').length;
+          const flagged = chars.filter((ch) => statusMap.get(ch) === 'needs-review').length;
+          const pct = chars.length ? Math.round((known / chars.length) * 100) : 0;
+          const isFiltered = viewMode !== 'placement' && filter === `book${vol.book}`;
+          return (
+            <article
+              key={vol.book}
+              style={
+                isFiltered
+                  ? {
+                      borderColor: `var(${vol.accentVar})`,
+                      boxShadow: `0 0 0 1px var(${vol.accentVar}), var(--shadow-subtle)`,
+                    }
+                  : undefined
+              }
+              className="relative overflow-hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3.5 pl-5 flex flex-col justify-between gap-3 book-volume-card"
+            >
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 left-0 w-1.5"
+                style={{ backgroundColor: `var(${vol.accentVar})` }}
+              />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-1.5 min-w-0">
+                    <span
+                      className="font-songti text-base font-bold leading-none"
+                      style={{ color: `var(${vol.textVar})` }}
+                    >
+                      {vol.titleZh}
+                    </span>
+                    <span className="text-xs font-semibold text-[var(--ink)]">{vol.titleEn}</span>
+                  </div>
+                  {flagged > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.625rem] font-semibold tabular-nums whitespace-nowrap">
+                      {flagged} flagged
+                    </span>
+                  )}
+                </div>
+                <p
+                  className="text-[0.6875rem] text-[var(--ink-muted)] truncate"
+                  title={vol.theme}
+                >
+                  {vol.theme}
+                </p>
+                <div className="h-[4px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                  <div
+                    className="h-full w-full origin-left rounded-full transition-transform duration-300"
+                    style={{
+                      transform: `scaleX(${Math.min(1, Math.max(0, pct / 100))})`,
+                      backgroundColor: `var(${vol.accentVar})`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[0.6875rem] font-mono tabular-nums text-[var(--ink-muted)]">
+                  <span>
+                    {formatCount(known)}/{formatCount(chars.length)} known
+                  </span>
+                  <span className="font-semibold text-[var(--ink)]">{pct}%</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter(`book${vol.book}` as FilterMode);
+                    setFlashIndex(0);
+                    if (viewMode === 'placement') setViewMode('grid');
+                  }}
+                  className="flex-1 min-h-[44px] px-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink)] transition-colors"
+                >
+                  Chars
+                </button>
+                {onOpenQuizBook && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenQuizBook(vol.book as 1 | 2 | 3 | 4)}
+                    style={{
+                      backgroundColor: `var(${vol.softVar})`,
+                      color: `var(${vol.textVar})`,
+                    }}
+                    className="flex-1 min-h-[44px] px-2 rounded-xl text-[0.6875rem] font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
+                  >
+                    Quizzes (17)
+                  </button>
+                )}
+                {onOpenQuiz && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenQuiz(vol.masteryQuizId)}
+                    className="min-h-[44px] px-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
+                  >
+                    Test
+                  </button>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
       {/* Mode Switcher (3-way) + legacy filters */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div
@@ -678,7 +788,8 @@ export function DiagnosticPage({
                   return (
                     <div
                       key={b.book}
-                      className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center gap-3 ${
+                      style={{ borderLeftColor: `var(--book-${b.book})` }}
+                      className={`rounded-xl border border-l-4 p-3 flex flex-col sm:flex-row sm:items-center gap-3 ${
                         b.recommendedKnown
                           ? 'border-[var(--jade)] bg-[var(--jade-soft)]/40'
                           : 'border-[var(--border)] bg-[var(--surface)]'
@@ -720,6 +831,32 @@ export function DiagnosticPage({
                       <div className="font-mono text-xs font-semibold tabular-nums sm:w-28 sm:text-right">
                         {b.correct}/{b.total} · {b.pct}%
                       </div>
+                      {(onOpenQuizBook || onOpenQuiz) && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onOpenQuizBook && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenQuizBook(b.book)}
+                              style={{
+                                backgroundColor: `var(--book-${b.book}-soft)`,
+                                color: `var(--book-${b.book}-text)`,
+                              }}
+                              className="inline-flex items-center justify-center min-h-[44px] px-3 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity"
+                            >
+                              Quizzes
+                            </button>
+                          )}
+                          {onOpenQuiz && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenQuiz(`b${b.book}-final-test`)}
+                              className="inline-flex items-center justify-center min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] hover:bg-[var(--surface-muted)] text-xs font-semibold text-[var(--ink)] transition-colors"
+                            >
+                              Mastery Test
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

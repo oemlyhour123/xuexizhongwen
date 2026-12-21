@@ -54,6 +54,28 @@
   --tone-3: #286B58;
   --tone-4: #2A567E;
   --tone-5: #6A655D;
+
+  /* Zhongwen Books 1-5 volume spine & badge accents (WCAG AA >= 4.5:1) */
+  --book-1: #2E6F5E;
+  --book-1-fill: #2E6F5E;
+  --book-1-text: #225849;
+  --book-1-soft: rgba(46, 111, 94, 0.10);
+  --book-2: #9E6319;
+  --book-2-fill: #9E6319;
+  --book-2-text: #804E10;
+  --book-2-soft: rgba(158, 99, 25, 0.10);
+  --book-3: #2A567E;
+  --book-3-fill: #2A567E;
+  --book-3-text: #214566;
+  --book-3-soft: rgba(42, 86, 126, 0.10);
+  --book-4: #7A4465;
+  --book-4-fill: #7A4465;
+  --book-4-text: #633451;
+  --book-4-soft: rgba(122, 68, 101, 0.10);
+  --book-5: #B83B28;
+  --book-5-fill: #B83B28;
+  --book-5-text: #9E2F1E;
+  --book-5-soft: rgba(184, 59, 40, 0.09);
 }
 
 .dark {
@@ -90,6 +112,26 @@
   --tone-3: #6FD1AE;
   --tone-4: #81B6E8;
   --tone-5: #ABA396;
+  --book-1: #66C4A8;
+  --book-1-fill: #2E6F5E;
+  --book-1-text: #7CD6BA;
+  --book-1-soft: rgba(102, 196, 168, 0.16);
+  --book-2: #E8B968;
+  --book-2-fill: #9E6319;
+  --book-2-text: #F0C67B;
+  --book-2-soft: rgba(232, 185, 104, 0.16);
+  --book-3: #7BB1E3;
+  --book-3-fill: #2A567E;
+  --book-3-text: #94C3EE;
+  --book-3-soft: rgba(123, 177, 227, 0.16);
+  --book-4: #D493BA;
+  --book-4-fill: #7A4465;
+  --book-4-text: #E2A9CB;
+  --book-4-soft: rgba(212, 147, 186, 0.16);
+  --book-5: #E27D6B;
+  --book-5-fill: #B83B28;
+  --book-5-text: #F09080;
+  --book-5-soft: rgba(226, 125, 107, 0.16);
 }
 
 html {
@@ -181,6 +223,25 @@ textarea {
   .hover-lift:hover {
     border-color: var(--seal);
   }
+  .book-volume-card:hover {
+    transform: translateY(-2px);
+  }
+}
+
+.book-volume-card {
+  transition:
+    transform 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    background-color 160ms var(--ease-out);
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
 
 /* Hanzi writing canvas: stop scroll hijacking and text selection while drawing */
@@ -337,5 +398,9 @@ textarea {
   .seal-stamp-animate,
   .reader-page-enter {
     animation: none;
+  }
+  .book-volume-card {
+    transition: none;
+    transform: none;
   }
 }
