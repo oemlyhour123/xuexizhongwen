@@ -23,8 +23,14 @@ import {
   getLessonById,
   HANZI_BY_CHAR,
 } from '../data/curriculum.ts';
+import { getHanziComponentOrigins, getPolyphoneEvolution } from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
-import { logStudyActivity, recordStrokePracticeResult, type AppSettings } from '../lib/db.ts';
+import {
+  logStudyActivity,
+  recordStrokePracticeResult,
+  type AppSettings,
+  type PrereqStatusRecord,
+} from '../lib/db.ts';
 import type { StudyRecord } from '../lib/fsrs.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
@@ -91,6 +97,7 @@ interface HanziLabPageProps {
   initialMode?: 'lesson' | 'contrast';
   initialContrastSubTab?: ContrastSubTab;
   records: StudyRecord[];
+  prereqs?: PrereqStatusRecord[];
   settings: AppSettings;
   onRefreshData: () => void;
   onStateChange?: (next: {
@@ -107,6 +114,7 @@ export function HanziLabPage({
   initialMode = 'lesson',
   initialContrastSubTab = 'lookalikes',
   records,
+  prereqs,
   settings,
   onRefreshData,
   onStateChange,
@@ -208,6 +216,15 @@ export function HanziLabPage({
   }, [selectedChar, activeLesson]);
 
   const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
+  const prereqStatusMap = useMemo(
+    () => new Map((prereqs ?? []).map((p) => [p.char, p.status])),
+    [prereqs]
+  );
+  const componentOrigins = useMemo(() => getHanziComponentOrigins(activeItem), [activeItem]);
+  const activePolyEvolution = useMemo(
+    () => getPolyphoneEvolution(activeItem.char),
+    [activeItem.char]
+  );
   const activeLexemeId = getHanziLexemeId(activeItem);
   const activeRecord = recordMap.get(activeLexemeId);
   const activeCharIndex = allLessonHanzi.findIndex((h) => h.char === activeItem.char);
@@ -1181,6 +1198,7 @@ export function HanziLabPage({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {filteredPolyphones.map((poly) => {
                   const inCanvas = HANZI_BY_CHAR.has(poly.char);
+                  const evo = getPolyphoneEvolution(poly.char);
                   return (
                     <div
                       key={poly.id}
@@ -1210,10 +1228,20 @@ export function HanziLabPage({
                                 {formatUnitLabel(u)}
                               </span>
                             ))}
+                            {evo && evo.priorEntries.length > 0 && (
+                              <span className="px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-semibold">
+                                From B{evo.priorEntries[0].book}·L{evo.priorEntries[0].lesson}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-[var(--ink-muted)] mt-1.5 leading-snug">
                             {poly.summaryHint}
                           </p>
+                          {evo && (
+                            <p className="text-[0.6875rem] text-[var(--amber-text)] mt-1 leading-snug">
+                              Z1-Z4 Bridge: {evo.summary}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -1787,15 +1815,34 @@ export function HanziLabPage({
                   </div>
                 )}
 
+                {activePolyEvolution && (
+                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2 text-xs text-[var(--ink-muted)]">
+                    <strong className="text-[var(--amber-text)]">Books 1-4 -&gt; Book 5:</strong>{' '}
+                    {activePolyEvolution.summary}
+                  </div>
+                )}
+
                 {/* Functional Component Breakdown */}
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-[var(--ink-muted)]">
                     Functional Components
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {activeItem.components.map((c, idx) => {
+                    {componentOrigins.map((c, idx) => {
                       const isActive = activeComponentIdx === idx;
                       const isPinned = pinnedComponentIdx === idx;
+                      const originStatus = c.origin
+                        ? prereqStatusMap.get(c.origin.char)
+                        : undefined;
+                      const originBadgeClass =
+                        originStatus === 'known'
+                          ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                          : originStatus === 'needs-review'
+                            ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
+                            : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]';
+                      const componentTitle = c.origin
+                        ? `Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas · Learned in Book ${c.origin.book} · L${c.origin.lesson} 《${c.origin.lessonTitle}》 (${c.origin.pinyin}: ${c.origin.gloss})`
+                        : "Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas";
                       return (
                         <button
                           key={idx}
@@ -1812,7 +1859,7 @@ export function HanziLabPage({
                             setPinnedComponentIdx((prev) => (prev === idx ? null : idx))
                           }
                           aria-pressed={isPinned}
-                          title="Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas"
+                          title={componentTitle}
                           className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 transition-colors ${
                             isActive
                               ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)] shadow-[var(--shadow-subtle)]'
@@ -1832,6 +1879,13 @@ export function HanziLabPage({
                             {formatRoleLabel(c.role)}
                           </span>
                           <span className="text-[var(--ink-muted)]">{c.hint}</span>
+                          {c.origin && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono font-semibold ${originBadgeClass}`}
+                            >
+                              B{c.origin.book}·L{c.origin.lesson}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1839,6 +1893,11 @@ export function HanziLabPage({
                   <p className="text-[0.6875rem] text-[var(--ink-muted)]">
                     Hover or tap a component to highlight its strokes on the 米字格 canvas
                   </p>
+                  {componentOrigins.some((c) => Boolean(c.origin)) && (
+                    <p className="text-[0.6875rem] text-[var(--ink-muted)]">
+                      Badges like B1·L6 mark components you already learned in Books 1-4.
+                    </p>
+                  )}
                   <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
                     {activeItem.etymologyNote}
                   </p>

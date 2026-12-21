@@ -10,6 +10,7 @@ import {
   LEXEME_MAP,
   UNIQUE_PREREQ_CATALOG,
 } from '../data/curriculum.ts';
+import { getLessonBridgeStats } from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import type { AppSettings, PrereqStatusRecord } from '../lib/db.ts';
 import {
@@ -43,6 +44,7 @@ interface DashboardProps {
       quizId?: string;
       hanziMode?: 'lesson' | 'contrast';
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
+      diagnosticLessonId?: string;
     }
   ) => void;
   onEnrollLesson: (lessonId: string) => void;
@@ -92,7 +94,10 @@ export function Dashboard({
   onEnrollUnit,
 }: DashboardProps) {
   const recordMap = new Map(records.map((r) => [r.lexemeId, r]));
-  const prereqMap = new Map(prereqs.map((p) => [p.char, p.status]));
+  const prereqMap = useMemo(
+    () => new Map(prereqs.map((p) => [p.char, p.status])),
+    [prereqs]
+  );
   const strands = computeFourStrands(logs);
 
   const book5Prereqs = UNIQUE_PREREQ_CATALOG.filter((p) => p.inBook5);
@@ -134,6 +139,10 @@ export function Dashboard({
 
   const focusLesson = latestEnrolled?.lesson ?? BOOK5_UNITS[0].lessons[0];
   const activeUnitNumber = latestEnrolled?.unitNumber ?? 1;
+  const focusBridge = useMemo(
+    () => getLessonBridgeStats(focusLesson.id, prereqMap),
+    [focusLesson.id, prereqMap]
+  );
 
   const [selectedUnitNumber, setSelectedUnitNumber] = useState(activeUnitNumber);
 
@@ -233,9 +242,15 @@ export function Dashboard({
     {
       key: 'readiness',
       label: '1. Readiness',
-      sub: `${formatCount(book5Cleared)}/${formatCount(book5Total)} Bk 1–4`,
+      sub:
+        focusBridge.flaggedCount > 0
+          ? `L${focusLesson.number}: ${formatCount(focusBridge.flaggedCount)} B1-4 flagged`
+          : `${formatCount(book5Cleared)}/${formatCount(book5Total)} Bk 1–4`,
       completed: book5Cleared > 0 && book5FlaggedCount === 0,
-      onClick: () => onNavigate('diagnostic'),
+      onClick: () =>
+        focusBridge.flaggedCount > 0
+          ? onNavigate('diagnostic', { diagnosticLessonId: focusLesson.id })
+          : onNavigate('diagnostic'),
     },
     {
       key: 'read',
@@ -317,6 +332,16 @@ export function Dashboard({
               第{focusLesson.number}课 {focusLesson.title}
             </h2>
             <div className="text-sm text-[var(--ink-muted)]">{focusLesson.titleEn}</div>
+            {focusBridge.predecessors.length > 0 && (
+              <div className="text-xs text-[var(--ink-muted)] mt-1">
+                Builds on{' '}
+                {focusBridge.predecessors
+                  .slice(0, 2)
+                  .map((p) => `B${p.book}·L${p.lesson} 《${p.lessonMeta?.title ?? ''}》`)
+                  .join(' · ')}{' '}
+                · {focusBridge.b14SharePct}% Books 1-4 foundation
+              </div>
+            )}
           </div>
 
           <div className="sm:text-right shrink-0">

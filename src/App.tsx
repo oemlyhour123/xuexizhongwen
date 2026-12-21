@@ -73,6 +73,9 @@ export function App() {
   const [reviewId, setReviewId] = useState<UnitReviewData['id']>(
     initialRoute.reviewId ?? 'review-1'
   );
+  const [diagnosticLessonFilter, setDiagnosticLessonFilter] = useState<string | undefined>(
+    initialRoute.tab === 'diagnostic' ? initialRoute.lessonId : undefined
+  );
   const [studyFocusMode, setStudyFocusMode] = useState(false);
 
   const [records, setRecords] = useState<StudyRecord[]>([]);
@@ -210,6 +213,7 @@ export function App() {
       if (parsed.hanziContrastSubTab) setHanziContrastSubTab(parsed.hanziContrastSubTab);
       if (parsed.workshopTab) setWorkshopTab(parsed.workshopTab);
       if (parsed.reviewId) setReviewId(parsed.reviewId);
+      setDiagnosticLessonFilter(parsed.tab === 'diagnostic' ? parsed.lessonId : undefined);
       setStudyFocusMode(false);
     };
     window.addEventListener('popstate', onPopState);
@@ -286,6 +290,7 @@ export function App() {
       quizId?: string;
       hanziMode?: 'lesson' | 'contrast';
       hanziContrastSubTab?: 'lookalikes' | 'polyphones';
+      diagnosticLessonId?: string;
       scrollToId?: string;
     }
   ) => {
@@ -310,13 +315,14 @@ export function App() {
     setWorkshopTab(nextWorkshopTab);
     setReviewId(nextReviewId);
     setQuizId(tab === 'quiz' ? nextQuizId : undefined);
+    if (tab === 'diagnostic') setDiagnosticLessonFilter(opts?.diagnosticLessonId);
     setActiveTab(tab);
     setStudyFocusMode(false);
 
     pushRouteUrl({
       tab,
       bookId,
-      lessonId: nextLessonId,
+      lessonId: tab === 'diagnostic' ? opts?.diagnosticLessonId : nextLessonId,
       char: nextChar,
       hanziMode: nextHanziMode,
       hanziContrastSubTab: nextContrastSub,
@@ -423,6 +429,9 @@ export function App() {
               handleNavigate('hanzi', { lessonId: lId, char: ch, hanziMode: 'lesson' });
             }}
             onOpenQuiz={(lId) => handleNavigate('quiz', { quizId: lId, lessonId: lId })}
+            onOpenDiagnostic={(lId) =>
+              handleNavigate('diagnostic', { diagnosticLessonId: lId })
+            }
           />
         )}
 
@@ -433,6 +442,7 @@ export function App() {
             initialMode={hanziMode}
             initialContrastSubTab={hanziContrastSubTab}
             records={records}
+            prereqs={prereqs}
             settings={settings}
             onRefreshData={refreshData}
             onStateChange={(next) => {
@@ -519,6 +529,7 @@ export function App() {
             prereqs={prereqs}
             settings={settings}
             onRefreshData={refreshData}
+            initialLessonFilter={diagnosticLessonFilter}
           />
         )}
       </Suspense>

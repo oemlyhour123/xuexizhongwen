@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Check,
@@ -32,6 +33,13 @@ import {
   getLessonIllustrations,
   type LessonIllustration,
 } from '../data/lessonIllustrations.ts';
+import {
+  buildTextbookVisibilityState,
+  getLessonBridgeStats,
+  getPolyphoneEvolution,
+  getTokenProvenance,
+  type TokenProvenanceKind,
+} from '../data/zhongwenBridge.ts';
 import {
   createShadowingRecorder,
   playMandarinAudio,
@@ -80,10 +88,25 @@ interface ReaderPageProps {
   onRefreshData: () => void;
   onOpenInHanziLab: (char: string, lessonId: string) => void;
   onOpenQuiz?: (lessonId: string) => void;
+  onOpenDiagnostic?: (lessonId: string) => void;
   onLessonChange?: (lessonId: string) => void;
 }
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
+function provenanceBadgeClass(kind: TokenProvenanceKind): string {
+  switch (kind) {
+    case 'book1-4':
+      return 'bg-[var(--jade-soft)] text-[var(--jade-text)]';
+    case 'book5-current':
+      return 'bg-[var(--seal-soft)] text-[var(--seal-text)]';
+    case 'book5-upcoming':
+    case 'extension':
+      return 'bg-[var(--amber-soft)] text-[var(--amber-text)]';
+    default:
+      return 'bg-[var(--surface-muted)] text-[var(--ink-muted)]';
+  }
+}
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.15] as const;
 
@@ -229,6 +252,7 @@ export function ReaderPage({
   onRefreshData,
   onOpenInHanziLab,
   onOpenQuiz,
+  onOpenDiagnostic,
   onLessonChange,
 }: ReaderPageProps) {
   const [lessonId, setLessonId] = useState(initialLessonId);
@@ -240,7 +264,7 @@ export function ReaderPage({
   const [aaOpen, setAaOpen] = useState(false);
   const [forceProseOnLesson7, setForceProseOnLesson7] = useState(false);
   const [activeSentenceId, setActiveSentenceId] = useState<string | null>(null);
-  const [refTab, setRefTab] = useState<'hanzi' | 'vocab' | 'sentences'>('hanzi');
+  const [refTab, setRefTab] = useState<'hanzi' | 'vocab' | 'sentences' | 'bridge'>('hanzi');
   const [isLessonRead, setIsLessonRead] = useState(false);
   const [justMarkedRead, setJustMarkedRead] = useState(false);
   const [enrollingLesson, setEnrollingLesson] = useState(false);
@@ -426,8 +450,23 @@ export function ReaderPage({
         masteredLexemeIds.add(r.lexemeId);
       }
     }
-    return { prereqKnownChars, prereqNeedsReviewChars, masteredLexemeIds };
-  }, [prereqs, records]);
+    return buildTextbookVisibilityState(
+      prereqKnownChars,
+      prereqNeedsReviewChars,
+      masteredLexemeIds,
+      lesson.number
+    );
+  }, [prereqs, records, lesson.number]);
+
+  const prereqStatusMap = useMemo(
+    () => new Map(prereqs.map((p) => [p.char, p.status])),
+    [prereqs]
+  );
+
+  const lessonBridge = useMemo(
+    () => getLessonBridgeStats(lesson.id, prereqStatusMap),
+    [lesson.id, prereqStatusMap]
+  );
 
   const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
 
@@ -2079,8 +2118,20 @@ export function ReaderPage({
                   {formatScript('课后生字 · 词语 · 句子', scriptMode)}
                 </h3>
               </div>
-              <p className="text-xs text-[var(--ink-muted)]">
-                End-of-lesson reference sheet · Lesson {lesson.number}
+              <p className="text-xs text-[var(--ink-muted)] flex flex-wrap items-center gap-2">
+                <span>End-of-lesson reference sheet · Lesson {lesson.number}</span>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade-text)] text-[0.6875rem] font-semibold">
+                  {lessonBridge.b14SharePct}% Books 1-4 foundation
+                </span>
+                {lessonBridge.flaggedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRefTab('bridge')}
+                    className="px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-semibold hover:opacity-90 transition-opacity"
+                  >
+                    {formatCount(lessonBridge.flaggedCount)} flagged
+                  </button>
+                )}
               </p>
             </div>
 
@@ -2127,7 +2178,7 @@ export function ReaderPage({
             <p className="text-xs text-[var(--jade-text)]">{enrollNotice}</p>
           )}
 
-          {/* 3 Reference Tabs */}
+          {/* 4 Reference Tabs */}
           <div
             role="tablist"
             aria-label="Lesson reference tabs"
@@ -2149,6 +2200,11 @@ export function ReaderPage({
                   id: 'sentences' as const,
                   label: `${formatScript('句子', scriptMode)} Key Sentences`,
                   count: lesson.keySentences.length,
+                },
+                {
+                  id: 'bridge' as const,
+                  label: `${formatScript('温故', scriptMode)} Z1–Z4`,
+                  count: lessonBridge.uniqueB14Chars.length,
                 },
               ]
             ).map((tab) => {
@@ -2461,6 +2517,153 @@ export function ReaderPage({
               })}
             </div>
           )}
+
+          {/* Tab Panel: 温故 Z1–Z4 Bridge */}
+          {refTab === 'bridge' && (
+            <div className="space-y-4">
+              {/* Foundation Mix & Readiness Card */}
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="text-sm font-semibold text-[var(--ink)]">
+                    Books 1-4 Foundation: {lessonBridge.b14SharePct}%
+                  </div>
+                  <div className="text-xs font-mono tabular-nums text-[var(--ink-muted)]">
+                    {formatCount(lessonBridge.b14Occurrences)} /{' '}
+                    {formatCount(lessonBridge.totalHanziOccurrences)} character occurrences
+                  </div>
+                </div>
+
+                <div
+                  className="h-2 rounded-full bg-[var(--seal-soft)] overflow-hidden"
+                  role="progressbar"
+                  aria-label="Books 1-4 character share in this lesson"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={lessonBridge.b14SharePct}
+                >
+                  <div
+                    className="h-full w-full origin-left rounded-full bg-[var(--jade-fill)] transition-transform duration-300"
+                    style={{
+                      transform: `scaleX(${Math.max(0, Math.min(1, lessonBridge.b14SharePct / 100))})`,
+                    }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {([1, 2, 3, 4] as const).map((bookNum) => (
+                    <span
+                      key={bookNum}
+                      className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[0.6875rem] font-medium tabular-nums text-[var(--ink-muted)]"
+                    >
+                      Book {bookNum}: {formatCount(lessonBridge.b14ByBook[bookNum])}
+                    </span>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-xs text-[var(--ink-muted)] tabular-nums">
+                    {formatCount(lessonBridge.clearedCount)} known ·{' '}
+                    {formatCount(lessonBridge.flaggedCount)} flagged ·{' '}
+                    {formatCount(lessonBridge.unassessedCount)} unassessed
+                  </span>
+                  {onOpenDiagnostic && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDiagnostic(lesson.id)}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] hover:bg-[var(--surface-muted)] text-xs font-semibold text-[var(--accent-text)] transition-colors"
+                    >
+                      <span>Check L{lesson.number} B1-4 Prereqs</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {lessonBridge.flaggedChars.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
+                    <div className="text-[0.6875rem] font-semibold text-[var(--amber-text)]">
+                      Flagged Books 1-4 characters in this lesson (tap to listen):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {lessonBridge.flaggedChars.map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => void playMandarinAudio({ text: ch, voice, rate })}
+                          className="min-h-[44px] px-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)]/40 text-sm font-hanzi font-semibold text-[var(--amber-text)] inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity"
+                          aria-label={`Hear pronunciation of ${ch}`}
+                        >
+                          <span>{formatScript(ch, scriptMode)}</span>
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Thematic Predecessors */}
+              {lessonBridge.predecessors.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-[var(--ink-muted)]">
+                    Builds on Books 1-4
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {lessonBridge.predecessors.map((p) => (
+                      <div
+                        key={`${p.book}-${p.lesson}`}
+                        className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)] shrink-0">
+                            Book {p.book} · L{p.lesson}
+                          </span>
+                          <span className="font-songti text-sm font-semibold text-[var(--ink)]">
+                            《{formatScript(p.lessonMeta?.title ?? '', scriptMode)}》
+                          </span>
+                          {p.lessonMeta?.titleEn && (
+                            <span className="text-xs text-[var(--ink-muted)]">
+                              {p.lessonMeta.titleEn}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                          {p.connection}
+                        </p>
+                        {p.lessonMeta?.keySentence && (
+                          <div className="rounded-lg bg-[var(--surface)] border border-[var(--border)] px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-hanzi text-sm text-[var(--ink)]">
+                                {formatScript(p.lessonMeta.keySentence, scriptMode)}
+                              </div>
+                              {p.lessonMeta.keySentenceEn && (
+                                <div className="text-[0.6875rem] text-[var(--ink-muted)]">
+                                  {p.lessonMeta.keySentenceEn}
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void playMandarinAudio({
+                                  text: p.lessonMeta!.keySentence!,
+                                  voice,
+                                  rate,
+                                })
+                              }
+                              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] text-[var(--accent-text)] shrink-0 transition-colors"
+                              aria-label={`Listen to ${p.lessonMeta.keySentence}`}
+                            >
+                              <Volume2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1 text-[0.6875rem] text-[var(--ink-muted)]">
@@ -2577,7 +2780,14 @@ export function ReaderPage({
       )}
 
       {/* 1-Tap Floating Word Popover */}
-      {selectedToken && (
+      {selectedToken && (() => {
+        const tokenProvenance = getTokenProvenance(selectedToken.token, lesson.number);
+        const tokenPolyEvolution =
+          Array.from(selectedToken.token.text)
+            .map((ch) => getPolyphoneEvolution(ch))
+            .find((e): e is NonNullable<typeof e> => Boolean(e)) ?? null;
+
+        return (
         <div
           role="dialog"
           aria-label="Word details"
@@ -2611,8 +2821,12 @@ export function ReaderPage({
                 {selectedToken.token.gloss}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
-                  {selectedToken.token.source}
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold ${provenanceBadgeClass(
+                    tokenProvenance.kind
+                  )}`}
+                >
+                  {tokenProvenance.badgeLabel || selectedToken.token.source}
                 </span>
                 {selectedToken.tapNotice && (
                   <span className="text-[0.6875rem] text-[var(--amber-text)] font-medium">
@@ -2631,6 +2845,47 @@ export function ReaderPage({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Books 1-4 Origin & Glossary Words */}
+          {tokenProvenance.kind === 'book1-4' &&
+            (tokenProvenance.charOrigins.length > 1 ||
+              tokenProvenance.glossaryWords.length > 0) && (
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] space-y-1.5">
+                {tokenProvenance.charOrigins.length > 1 && (
+                  <div className="flex flex-wrap gap-1">
+                    {tokenProvenance.charOrigins.map((o) => (
+                      <span
+                        key={o.char}
+                        title={`Book ${o.book} · L${o.lesson} 《${o.lessonTitle}》 (${o.pinyin}: ${o.gloss})`}
+                        className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] font-hanzi"
+                      >
+                        {formatScript(o.char, scriptMode)} B{o.book}·L{o.lesson}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {tokenProvenance.glossaryWords.length > 0 && (
+                  <div className="text-[var(--ink-muted)]">
+                    Books 1-4 例词:{' '}
+                    <span className="font-hanzi text-[var(--ink)]">
+                      {tokenProvenance.glossaryWords
+                        .map((w) => formatScript(w, scriptMode))
+                        .join(' · ')}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+          {/* Polyphone Evolution Callout */}
+          {tokenPolyEvolution && (
+            <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] text-[var(--amber-text)] flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                <strong>多音字 Evolution:</strong> {tokenPolyEvolution.summary}
+              </span>
+            </div>
+          )}
 
           {/* Radical & Component Breakdown */}
           {tokenHanziInfos.length > 0 && (
@@ -2731,7 +2986,8 @@ export function ReaderPage({
             </button>
           )}
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

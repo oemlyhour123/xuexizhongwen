@@ -112,6 +112,16 @@ export interface AdaptiveVisibilityState {
   prereqKnownChars: Set<string>;
   prereqNeedsReviewChars: Set<string>;
   masteredLexemeIds: Set<string>;
+  /**
+   * All unique Books 1–4 prerequisite characters. When provided, `textbook` mode
+   * uses provenance-aware visibility so tokens tagged `book1-4` that actually
+   * contain Book 5 or untaught extension characters still show Pinyin.
+   */
+  knownB14Charset?: Set<string>;
+  /** Earliest Book 5 lesson number in which each Book 5 生字 is introduced. */
+  book5FirstLessonByChar?: Map<string, number>;
+  /** Lesson currently being read (1–12), used to detect same/upcoming Book 5 生字. */
+  currentLessonNumber?: number;
 }
 
 /**
@@ -137,7 +147,28 @@ export function shouldShowPinyin(
     }
     const chars = Array.from(token.text).filter((ch) => /\p{Script=Han}/u.test(ch));
     if (chars.length === 0) return false;
-    return chars.some((ch) => state.prereqNeedsReviewChars.has(ch));
+    if (chars.some((ch) => state.prereqNeedsReviewChars.has(ch))) return true;
+
+    // Provenance-aware textbook mode: a token tagged `book1-4` may still contain
+    // Book 5 生字 or untaught extension characters (e.g. placed into an earlier
+    // lesson than where they are formally taught). The printed textbook prints
+    // Pinyin for those, so surface it here rather than silently hiding it.
+    if (token.source === 'book1-4' && state.knownB14Charset) {
+      for (const ch of chars) {
+        if (!state.knownB14Charset.has(ch)) {
+          const b5Lesson = state.book5FirstLessonByChar?.get(ch);
+          if (b5Lesson === undefined) return true; // extension char outside B1–5 生字表
+          if (
+            state.currentLessonNumber !== undefined &&
+            b5Lesson >= state.currentLessonNumber &&
+            !state.masteredLexemeIds.has(`c-${ch}`)
+          ) {
+            return true; // same/upcoming Book 5 生字 not yet mastered
+          }
+        }
+      }
+    }
+    return false;
   }
 
   // Adaptive mode: show Pinyin for unmastered Book 5 words AND any unmastered/flagged Book 1-4 prerequisites

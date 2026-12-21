@@ -81,7 +81,16 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
 
   // Top-level book-agnostic destinations
   if (segments[0] === 'review') return { tab: 'review', bookId: DEFAULT_BOOK_ID };
-  if (segments[0] === 'diagnostic') return { tab: 'diagnostic', bookId: DEFAULT_BOOK_ID };
+  if (segments[0] === 'diagnostic') {
+    const lessonParam = params.get('lesson')
+      ? parseLessonIdSegment(params.get('lesson') ?? undefined, DEFAULT_BOOK_ID)
+      : undefined;
+    return {
+      tab: 'diagnostic',
+      bookId: DEFAULT_BOOK_ID,
+      ...(lessonParam ? { lessonId: lessonParam } : {}),
+    };
+  }
 
   // Detect optional /:bookId prefix (e.g. /b5/... or /b6/...); bare section aliases map to b5
   let bookId = DEFAULT_BOOK_ID;
@@ -168,7 +177,7 @@ export function buildAppPath(state: AppRouteState): string {
     case 'review':
       return '/review';
     case 'diagnostic':
-      return '/diagnostic';
+      return state.lessonId ? `/diagnostic?lesson=${lessonNumberFromId(state.lessonId)}` : '/diagnostic';
     case 'reader': {
       const n = lessonNumberFromId(state.lessonId);
       return `/${book}/lesson/${n}`;

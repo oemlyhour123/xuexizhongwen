@@ -23,6 +23,7 @@ import { SpeakingWorkshop } from '../components/SpeakingWorkshop.tsx';
 import { BOOK5_MEASURE_WORD_REFERENCE, BOOK5_REVIEWS } from '../data/book5Reviews.ts';
 import { pinyinSyllables } from '../data/quizBank.ts';
 import { getLessonById, LEXEME_MAP, resolveLexemeId } from '../data/curriculum.ts';
+import { getGrammarBridge } from '../data/zhongwenBridge.ts';
 import { requestAiZaojuCoach } from '../lib/aiCoach.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import {
@@ -481,6 +482,46 @@ export function WorkshopPage({
           <div className="border-l-2 border-[var(--amber)] pl-3 py-0.5 text-xs text-[var(--ink-muted)] leading-relaxed">
             <strong className="text-[var(--amber-text)]">Common pitfall:</strong> {g.l1Pitfall}
           </div>
+
+          {(() => {
+            const grammarBridge = getGrammarBridge(g.id);
+            if (!grammarBridge) return null;
+            return (
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
+                    Built on Book {grammarBridge.book} · L{grammarBridge.lesson}
+                    {grammarBridge.lessonMeta ? ` 《${grammarBridge.lessonMeta.title}》` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void playMandarinAudio({
+                        text: grammarBridge.keySentence,
+                        voice: settings.voiceGender,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--accent-text)] transition-colors shrink-0"
+                    aria-label={`Listen to ${grammarBridge.keySentence}`}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>Listen</span>
+                  </button>
+                </div>
+                <div className="space-y-0.5">
+                  <div className="font-hanzi text-sm font-medium text-[var(--ink)]">
+                    {grammarBridge.keySentence}
+                  </div>
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    {grammarBridge.keySentenceEn}
+                  </div>
+                </div>
+                <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                  {grammarBridge.bridgeNote}
+                </p>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Centered Examples hairline divider */}

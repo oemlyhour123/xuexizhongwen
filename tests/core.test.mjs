@@ -93,6 +93,19 @@ import {
   VISUAL_CUE_COUNT,
 } from '../src/data/wordVisuals.ts';
 import { getPrereqContext } from '../src/lib/prereqContext.ts';
+import { PREREQS_BOOKS_1_TO_4 } from '../src/data/prereqsBooks1to4.ts';
+import {
+  BOOK1_TO_4_GLOSSARY,
+  BOOK1_TO_4_LESSONS,
+  buildTextbookVisibilityState,
+  getBook1To4Lesson,
+  getGrammarBridge,
+  getHanziComponentOrigins,
+  getLessonBridgeStats,
+  getPolyphoneEvolution,
+  getTokenProvenance,
+  LESSON_CURRICULUM_BRIDGES,
+} from '../src/data/zhongwenBridge.ts';
 import {
   buildPlacementTest,
   buildPlacementUpdates,
@@ -2422,4 +2435,148 @@ test('4C: 3-minute placement test builds 28 deterministic items, scores & recomm
     assert.ok(!wrongChars.includes(ch), `${ch} was missed and cannot be marked known`);
   }
   assert.equal(wrongChars.some((ch) => updates.knownChars.includes(ch)), false);
+});
+
+test('Z1-Z5 bridge: BOOK1_TO_4_LESSONS covers all 48 lessons with key sentences', () => {
+  assert.equal(BOOK1_TO_4_LESSONS.length, 48);
+  const seen = new Set();
+  for (const meta of BOOK1_TO_4_LESSONS) {
+    assert.ok([1, 2, 3, 4].includes(meta.book));
+    assert.ok(meta.lesson >= 1 && meta.lesson <= 12);
+    const key = `${meta.book}-${meta.lesson}`;
+    assert.ok(!seen.has(key), `Duplicate lesson metadata key ${key}`);
+    seen.add(key);
+    assert.ok(meta.title && meta.title.trim().length > 0, `${key} needs title`);
+    assert.ok(meta.titleEn && meta.titleEn.trim().length > 0, `${key} needs titleEn`);
+    assert.equal(getBook1To4Lesson(meta.book, meta.lesson)?.title, meta.title);
+    if (meta.book >= 2 || meta.lesson >= 7) {
+      assert.ok(
+        meta.keySentence && meta.keySentence.trim().length > 0,
+        `${key} needs keySentence`
+      );
+    }
+  }
+});
+
+test('Z1-Z5 bridge: BOOK1_TO_4_GLOSSARY and prereqContext give 100% compound coverage', () => {
+  assert.ok(BOOK1_TO_4_GLOSSARY.length >= 243);
+  for (const entry of BOOK1_TO_4_GLOSSARY) {
+    assert.ok([1, 2, 3, 4].includes(entry.book), `${entry.word} invalid book`);
+    assert.ok(entry.lesson >= 1 && entry.lesson <= 12, `${entry.word} invalid lesson`);
+    assert.ok(/^[\u3400-\u4dbf\u4e00-\u9fff]{2,5}$/.test(entry.word), `${entry.word} Hanzi only`);
+  }
+
+  const uniquePrereqChars = [...new Set(PREREQS_BOOKS_1_TO_4.map((p) => p.char))];
+  assert.equal(uniquePrereqChars.length, 590);
+  const missing = uniquePrereqChars.filter((ch) => getPrereqContext(ch).compounds.length === 0);
+  assert.deepEqual(missing, [], `Expected 0 zero-compound prereqs, found: ${missing.join('')}`);
+});
+
+test('Z1-Z5 bridge: all 12 lesson bridges and 24 grammar bridges resolve cleanly', () => {
+  for (const lesson of ALL_LESSONS) {
+    const bridge = LESSON_CURRICULUM_BRIDGES[lesson.id];
+    assert.ok(bridge, `${lesson.id} missing curriculum bridge`);
+    assert.ok(bridge.predecessors.length >= 2, `${lesson.id} needs >= 2 predecessors`);
+    const stats = getLessonBridgeStats(lesson.id, new Map());
+    assert.equal(stats.predecessors.length, bridge.predecessors.length);
+    for (const pred of stats.predecessors) {
+      assert.ok(pred.lessonMeta, `${lesson.id} predecessor B${pred.book}L${pred.lesson} missing meta`);
+    }
+    assert.ok(stats.b14SharePct >= 70 && stats.b14SharePct <= 95, `${lesson.id} sharePct out of range`);
+  }
+
+  const allGrammar = ALL_LESSONS.flatMap((l) => l.grammar);
+  assert.equal(allGrammar.length, 24);
+  for (const g of allGrammar) {
+    const gb = getGrammarBridge(g.id);
+    assert.ok(gb, `Grammar ${g.id} missing Z1-Z4 bridge`);
+    assert.ok(gb.lessonMeta, `Grammar ${g.id} bridge missing lessonMeta`);
+    assert.ok(gb.keySentence.length > 0 && gb.keySentenceEn.length > 0 && gb.bridgeNote.length > 0);
+  }
+});
+
+test('Z1-Z5 bridge: component genealogy traces >= 80 main Book 5 hanzi back to Books 1-4', () => {
+  const mainHanzi = ALL_LESSONS.flatMap((l) => l.hanzi);
+  const withOrigin = mainHanzi.filter((h) => getHanziComponentOrigins(h).some((c) => Boolean(c.origin)));
+  assert.ok(withOrigin.length >= 80, `Expected >= 80 main hanzi with B1-4 origins, got ${withOrigin.length}`);
+
+  const findOrigins = (ch) => {
+    const item = mainHanzi.find((h) => h.char === ch);
+    assert.ok(item, `Missing main hanzi ${ch}`);
+    return new Map(
+      getHanziComponentOrigins(item)
+        .filter((c) => c.origin)
+        .map((c) => [c.origin.char, `${c.origin.book}-${c.origin.lesson}`])
+    );
+  };
+
+  const xian = findOrigins('鲜');
+  assert.equal(xian.get('鱼'), '1-6');
+  assert.equal(xian.get('羊'), '1-6');
+
+  const chao = findOrigins('炒');
+  assert.equal(chao.get('火'), '1-3');
+  assert.equal(chao.get('少'), '1-2');
+
+  const liang = findOrigins('辆');
+  assert.equal(liang.get('车'), '1-8');
+  assert.equal(liang.get('两'), '2-7');
+
+  const nin = findOrigins('您');
+  assert.equal(nin.get('你'), '1-8');
+  assert.equal(nin.get('心'), '2-3');
+});
+
+test('Z1-Z5 bridge: polyphone evolution identifies 14 rooted polyphones and 5 Z5 upgrades', () => {
+  const rooted = BOOK5_POLYPHONES.filter((p) => getPolyphoneEvolution(p.char) !== null);
+  assert.equal(rooted.length, 14);
+  for (const ch of ['空', '数', '得', '着', '为']) {
+    const evo = getPolyphoneEvolution(ch);
+    assert.ok(evo, `${ch} should have polyphone evolution`);
+    assert.ok(evo.priorEntries.length >= 1);
+    assert.ok(evo.newInBook5Readings.length >= 1, `${ch} should introduce a new Book 5 reading`);
+  }
+  assert.equal(getPolyphoneEvolution('行'), null);
+});
+
+test('Z1-Z5 bridge: token provenance and textbook Pinyin guard catch mis-tagged tokens', () => {
+  const visL2 = buildTextbookVisibilityState(new Set(), new Set(), new Set(), 2);
+  const visL3 = buildTextbookVisibilityState(new Set(), new Set(), new Set(), 3);
+  const visL12 = buildTextbookVisibilityState(new Set(), new Set(), new Set(), 12);
+
+  // Genuine B1-4 unassessed -> book1-4, Pinyin hidden
+  const genuine = { text: '今天天气', source: 'book1-4' };
+  assert.equal(getTokenProvenance(genuine, 2).kind, 'book1-4');
+  assert.equal(shouldShowPinyin('textbook', genuine, visL2), false);
+
+  // Upcoming Book 5 生字 mis-tagged as book1-4 -> book5-upcoming, Pinyin shown
+  const zuoke = { text: '做客', source: 'book1-4' };
+  assert.equal(getTokenProvenance(zuoke, 2).kind, 'book5-upcoming');
+  assert.equal(shouldShowPinyin('textbook', zuoke, visL2), true);
+
+  const danshi = { text: '但是', source: 'book1-4' };
+  assert.equal(getTokenProvenance(danshi, 3).kind, 'book5-upcoming');
+  assert.equal(shouldShowPinyin('textbook', danshi, visL3), true);
+
+  // Untaught extension chars mis-tagged as book1-4 -> extension, Pinyin shown
+  for (const text of ['孤舟', '遨游', '先生']) {
+    const ext = { text, source: 'book1-4' };
+    assert.equal(getTokenProvenance(ext, 3).kind, 'extension', `${text} should be extension`);
+    assert.equal(shouldShowPinyin('textbook', ext, visL3), true, `${text} should show Pinyin`);
+  }
+
+  // Earlier Book 5 recycled word -> book5-earlier
+  const kaishi = { text: '开始', source: 'book1-4' };
+  assert.equal(getTokenProvenance(kaishi, 12).kind, 'book5-earlier');
+  assert.equal(shouldShowPinyin('textbook', kaishi, visL12), false);
+});
+
+test('Z1-Z5 bridge: /diagnostic?lesson=N route parses and round-trips cleanly', () => {
+  const parsed = parseAppRoute('/diagnostic', '?lesson=9');
+  assert.deepEqual(parsed, { tab: 'diagnostic', bookId: 'b5', lessonId: 'lesson-9' });
+  assert.equal(buildAppPath(parsed), '/diagnostic?lesson=9');
+
+  const plain = parseAppRoute('/diagnostic', '');
+  assert.deepEqual(plain, { tab: 'diagnostic', bookId: 'b5' });
+  assert.equal(buildAppPath(plain), '/diagnostic');
 });

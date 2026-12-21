@@ -31,6 +31,10 @@ import {
   PREREQS_CATALOG,
   UNIQUE_PREREQ_CATALOG,
 } from '../data/curriculum.ts';
+import {
+  getBook1To4Lesson,
+  LESSON_CURRICULUM_BRIDGES,
+} from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import {
   db,
@@ -128,11 +132,19 @@ interface DiagnosticPageProps {
   prereqs: PrereqStatusRecord[];
   settings: AppSettings;
   onRefreshData: () => void;
+  initialLessonFilter?: string;
 }
 
-export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticPageProps) {
+export function DiagnosticPage({
+  prereqs,
+  settings,
+  onRefreshData,
+  initialLessonFilter,
+}: DiagnosticPageProps) {
   // ---------------- shared ----------------
-  const [viewMode, setViewMode] = useState<DiagnosticMode>('placement');
+  const [viewMode, setViewMode] = useState<DiagnosticMode>(
+    initialLessonFilter ? 'grid' : 'placement'
+  );
   const [filter, setFilter] = useState<FilterMode>('book5');
   const [undoState, setUndoState] = useState<UndoBulkState | null>(null);
 
@@ -152,7 +164,15 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
   const [applyingPlacement, setApplyingPlacement] = useState(false);
 
   // ---------------- catalog grid ----------------
-  const [lessonFilter, setLessonFilter] = useState<string>('all');
+  const [lessonFilter, setLessonFilter] = useState<string>(initialLessonFilter || 'all');
+
+  useEffect(() => {
+    if (initialLessonFilter) {
+      setViewMode('grid');
+      setFilter('book5');
+      setLessonFilter(initialLessonFilter);
+    }
+  }, [initialLessonFilter]);
   const [brushMode, setBrushMode] = useState<BrushMode>('click');
   const [draftChars, setDraftChars] = useState<Set<string>>(() => new Set());
   const brushDownRef = useRef(false);
@@ -762,7 +782,15 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
           >
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <span>
-                Book {activePlacementItem.book} · Lesson {activePlacementItem.lesson}
+                {(() => {
+                  const placementMeta = getBook1To4Lesson(
+                    activePlacementItem.book,
+                    activePlacementItem.lesson
+                  );
+                  return `Book ${activePlacementItem.book} · L${activePlacementItem.lesson}${
+                    placementMeta ? ` 《${placementMeta.title}》` : ''
+                  }`;
+                })()}
               </span>
               <span className="font-mono font-semibold tabular-nums" data-placement-progress>
                 {placementIndex + 1} / {placementItems.length}
@@ -857,11 +885,14 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
 
       {/* ============================ RAPID FLASH-CHECK ============================ */}
       {viewMode === 'flash' &&
-        (activeFlashCard ? (
+        (activeFlashCard ? (() => {
+          const flashMeta = getBook1To4Lesson(activeFlashCard.book, activeFlashCard.lesson);
+          return (
           <div className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 text-center space-y-4 shadow-xs">
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <span>
                 Book {activeFlashCard.book} · L{activeFlashCard.lesson}
+                {flashMeta ? ` 《${flashMeta.title}》` : ''}
                 {activeFlashCard.inUnits && activeFlashCard.inUnits.length > 0 && (
                   <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold">
                     In Book 5 ({activeFlashCard.inUnits.map((u) => `U${u}`).join(', ')})
@@ -962,6 +993,11 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
                   )}
                 </div>
                 <div className="text-sm text-[var(--ink-muted)]">{activeFlashCard.gloss}</div>
+                {flashMeta?.keySentence && (
+                  <div className="text-xs text-[var(--ink-muted)] pt-1 font-hanzi">
+                    From 《{flashMeta.title}》: {flashMeta.keySentence}
+                  </div>
+                )}
               </div>
             ) : (
               <button
@@ -996,7 +1032,8 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               </button>
             </div>
           </div>
-        ) : (
+          );
+        })() : (
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-2">
             <CheckCircle2 className="w-7 h-7 text-[var(--jade-text)] mx-auto" />
             <p className="text-sm font-semibold">No matching characters in this filter.</p>
@@ -1037,6 +1074,30 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               </select>
             </label>
           </div>
+
+          {lessonFilter !== 'all' && (() => {
+            const preds = LESSON_CURRICULUM_BRIDGES[lessonFilter]?.predecessors ?? [];
+            const predSummary = preds
+              .map((p) => {
+                const meta = getBook1To4Lesson(p.book, p.lesson);
+                return `B${p.book}·L${p.lesson}${meta ? ` 《${meta.title}》` : ''}`;
+              })
+              .join(' · ');
+            return (
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--ink-muted)]">
+                  {predSummary ? `Builds on ${predSummary}` : `Filtered to ${lessonFilter}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLessonFilter('all')}
+                  className="inline-flex items-center min-h-[44px] px-2.5 rounded-lg text-[var(--accent-text)] font-semibold hover:bg-[var(--surface-muted)] transition-colors"
+                >
+                  Clear lesson filter
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Quick Bulk-Mark Bar + Brush Mode */}
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3 space-y-2.5">
@@ -1124,11 +1185,16 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               const st = statusMap.get(item.char) ?? 'unknown';
               const isDraft = draftChars.has(item.char);
               const painting = brushMode !== 'click';
+              const tileMeta = getBook1To4Lesson(item.book, item.lesson);
+              const tileTooltip = `Book ${item.book} · L${item.lesson}${
+                tileMeta ? ` 《${tileMeta.title}》` : ''
+              } — ${item.pinyin} (${item.gloss})`;
               return (
                 <div
                   key={item.char}
                   data-prereq-char={item.char}
                   data-status={st}
+                  title={tileTooltip}
                   onPointerDown={painting ? (e) => startBrush(item.char, e) : undefined}
                   onPointerEnter={painting ? () => draftEnter(item.char) : undefined}
                   className={`rounded-xl border p-3 flex flex-col justify-between gap-2 transition-shadow ${

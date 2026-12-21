@@ -368,7 +368,7 @@ export const LESSON_03: LessonData = {
         t('汽车', 'qìchē', [4, 1], 'car', 'book1-4', 'w-qiche'),
         t('玻璃', 'bōli', [1, 5], 'glass', 'book5-new'),
         t('不', 'bù', [4], 'not', 'book1-4'),
-        t('干净', 'gānjìng', [1, 4], 'clean', 'book1-4', 'w-ganjing'),
+        t('干净', 'gānjìng', [1, 4], 'clean', 'book5-new', 'w-ganjing'),
         p('，'),
         t('可以', 'kěyǐ', [3, 3], 'can', 'book1-4'),
         t('用', 'yòng', [4], 'use', 'book1-4'),

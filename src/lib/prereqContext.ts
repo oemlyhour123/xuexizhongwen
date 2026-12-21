@@ -4,6 +4,10 @@ import {
   ALL_VOCAB,
 } from '../data/curriculum.ts';
 import { BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
+import {
+  BOOK1_TO_4_GLOSSARY,
+  EXTRA_BOOK1_TO_4_COMPOUNDS,
+} from '../data/zhongwenBridge.ts';
 
 export interface PrereqContextInfo {
   /** Up to 3 deduplicated example compounds that contain this character. */
@@ -202,12 +206,20 @@ const contextIndex: {
   polyphones: Map<string, Array<{ pinyin: string; sample: string }>>;
   polyphoneWords: Map<string, string[][]>;
 } = (() => {
-  // 1. Curated fallback compounds (common Books 1–4 characters).
+  // 1. Official Z1–Z4 音序生词表 compounds (243 verified multi-char entries).
+  for (const entry of BOOK1_TO_4_GLOSSARY) addWord(entry.word);
+
+  // 2. Curated everyday compounds for remaining Z1–Z4 characters (590/590 coverage).
+  for (const [char, words] of Object.entries(EXTRA_BOOK1_TO_4_COMPOUNDS)) {
+    for (const word of words) addCompound(char, word);
+  }
+
+  // 3. Curated fallback compounds (common Books 1–4 characters).
   for (const [char, words] of Object.entries(FALLBACK_COMPOUNDS)) {
     for (const word of words) addCompound(char, word);
   }
 
-  // 2. Book 5 polyphones: expose contrasting readings + example words.
+  // 4. Book 5 polyphones: expose contrasting readings + example words.
   for (const poly of BOOK5_POLYPHONES) {
     const readings: Array<{ pinyin: string; sample: string }> = [];
     const wordsByReading: string[][] = [];
@@ -224,13 +236,13 @@ const contextIndex: {
     }
   }
 
-  // 3. ALL_VOCAB words + ALL_HANZI single characters and compounds.
+  // 5. ALL_VOCAB words + ALL_HANZI single characters and compounds.
   for (const v of ALL_VOCAB) addWord(v.word);
   for (const h of ALL_HANZI) {
     for (const comp of h.compounds ?? []) addWord(comp.word);
   }
 
-  // 4. Multi-character Hanzi tokens (2–4 chars) across ALL_LESSONS texts.
+  // 6. Multi-character Hanzi tokens (2–4 chars) across ALL_LESSONS texts.
   for (const lesson of ALL_LESSONS) {
     const sentenceGroups = [
       lesson.mainText,
