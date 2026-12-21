@@ -163,6 +163,10 @@ function answerDisplay(question: QuizQuestion, raw: string | undefined): string 
   if (question.kind === 'stroke' && raw === '__stroke_failed__') {
     return 'Stroke attempt exceeded the mistake budget';
   }
+  if (question.kind === 'mcq') {
+    const visual = question.optionVisuals?.[raw];
+    if (visual) return `${visual.glyph} ${raw}`;
+  }
   return raw;
 }
 
@@ -180,6 +184,10 @@ function correctAnswerDisplay(question: QuizQuestion): string {
   if (question.kind === 'zaoju') {
     const models = question.zaojuModels ?? [];
     return models.length > 0 ? models.join(' / ') : question.answer;
+  }
+  if (question.kind === 'mcq') {
+    const visual = question.optionVisuals?.[question.answer];
+    if (visual) return `${visual.glyph} ${question.answer}`;
   }
   return question.answer;
 }
@@ -250,6 +258,7 @@ export function QuizPage({
   const [hintOpen, setHintOpen] = useState<Record<string, boolean>>({});
   const [audioPlays, setAudioPlays] = useState<Record<string, number>>({});
   const [timeLeftSec, setTimeLeftSec] = useState<number | null>(null);
+  const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [saving, setSaving] = useState(false);
   const submittingRef = useRef(false);
@@ -309,6 +318,7 @@ export function QuizPage({
     setHintOpen({});
     setAudioPlays({});
     setTimeLeftSec(null);
+    setConfirmSubmit(false);
     setSessionMode('study');
     setManualFocus(false);
     setSpeaking(false);
@@ -355,6 +365,11 @@ export function QuizPage({
       setScreen('list');
     }
   }, [initialQuizId, startQuiz, resetSession, stopAudio]);
+
+  // Clear any pending inline submit confirmation when navigating to another question.
+  useEffect(() => {
+    setConfirmSubmit(false);
+  }, [questionIndex]);
 
   useEffect(() => {
     if (screen === 'list') return;
@@ -717,6 +732,19 @@ export function QuizPage({
       return;
     }
     await finishQuiz();
+  };
+
+  // Direct "Submit Exam" action (header + bottom bar): ask inline confirmation
+  // when unanswered questions remain before calling the existing finish handler.
+  const requestExamSubmit = () => {
+    if (saving) return;
+    const unanswered = totalQuestions - examAnsweredCount;
+    if (unanswered > 0 && !confirmSubmit) {
+      setConfirmSubmit(true);
+      return;
+    }
+    setConfirmSubmit(false);
+    void finishQuiz();
   };
 
   const handleBackToList = () => {
@@ -1303,7 +1331,7 @@ export function QuizPage({
             <div
               className="w-28 h-28 rounded-full shrink-0 flex items-center justify-center mx-auto sm:mx-0"
               style={{
-                background: `conic-gradient(${tone.color} ${Math.round(result.scorePct * 360)}deg, var(--surface-muted) 0deg)`,
+                background: `conic-gradient(${tone.color} ${Math.round((Math.max(0, Math.min(100, result.scorePct)) / 100) * 360)}deg, var(--surface-muted) 0deg)`,
               }}
               role="img"
               aria-label={`Score ${result.scorePct} percent`}
@@ -1811,49 +1839,39 @@ export function QuizPage({
   return (
     <div className="max-w-[640px] mx-auto space-y-5">
       {/* Top navigation + progress */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={handleBackToList}
-            aria-label="Close quiz"
-            className="w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center shrink-0 transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold truncate">{activeQuiz.title}</div>
-            <div className="text-xs text-[var(--ink-muted)] tabular-nums">
-              Question {formatCount(questionIndex + 1)} of {formatCount(totalQuestions)}
+      {examMode ? (
+        <div
+          data-exam-bar
+          className="sticky top-0 z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--border)] shadow-[var(--shadow-subtle)] px-4 py-3 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleBackToList}
+                aria-label="Exit exam"
+                className="w-10 h-10 rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center shrink-0 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold truncate">{activeQuiz.title}</div>
+                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                  {sectionMeta && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[0.6875rem] font-bold ${sectionMeta.badgeClass}`}
+                    >
+                      {sectionMeta.zh} {sectionMeta.label}
+                    </span>
+                  )}
+                  <span className="text-[0.6875rem] font-mono text-[var(--ink-muted)] tabular-nums">
+                    Q {formatCount(questionIndex + 1)} / {formatCount(totalQuestions)} ·{' '}
+                    {formatCount(examAnsweredCount)} answered
+                  </span>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {!examMode ? (
-            <button
-              type="button"
-              onClick={() => setManualFocus((v) => !v)}
-              aria-pressed={manualFocus}
-              className={`md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-xl border text-xs font-semibold transition-colors ${
-                manualFocus
-                  ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--bg)]'
-                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
-              }`}
-            >
-              {manualFocus ? (
-                <Minimize2 className="w-3.5 h-3.5" />
-              ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
-              )}
-              <span>Focus</span>
-            </button>
-          ) : (
-            <span className="md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-              Focus active
-            </span>
-          )}
-          {activeQuiz.kind === 'hsk-mock' &&
-            (examMode ? (
+            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
               <span
                 role="timer"
                 aria-label={`Time remaining ${formatClock(timeLeftSec ?? 0)}`}
@@ -1866,30 +1884,123 @@ export function QuizPage({
                 <Timer className="w-3.5 h-3.5" />
                 {formatClock(timeLeftSec ?? 0)}
               </span>
-            ) : (
+              {confirmSubmit ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] px-2.5 py-1.5"
+                >
+                  <span className="text-[0.6875rem] font-semibold text-[var(--seal-text)]">
+                    {formatCount(totalQuestions - examAnsweredCount)} unanswered — submit anyway?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmSubmit(false);
+                      void finishQuiz();
+                    }}
+                    disabled={saving}
+                    data-quiz-submit="exam-confirm"
+                    className="px-2.5 py-1 rounded-lg bg-[var(--seal-fill)] text-white text-[0.6875rem] font-semibold disabled:opacity-60"
+                  >
+                    {saving ? 'Scoring…' : 'Yes, submit'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSubmit(false)}
+                    className="px-2.5 py-1 rounded-lg border border-[var(--seal)] text-[0.6875rem] font-semibold text-[var(--seal-text)] hover:bg-[var(--surface)]"
+                  >
+                    Keep working
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={requestExamSubmit}
+                  disabled={saving}
+                  data-quiz-submit="header"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-10 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  {saving ? 'Scoring…' : 'Submit Exam'}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="h-[2px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+            <div
+              className={`h-full w-full rounded-full origin-left transition-transform duration-300 ${
+                timeLeftSec !== null && timeLeftSec <= 120
+                  ? 'bg-[var(--seal-fill)]'
+                  : 'bg-[var(--accent-fill)]'
+              }`}
+              style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
+              role="progressbar"
+              aria-label="Quiz progress"
+              aria-valuemin={0}
+              aria-valuemax={totalQuestions}
+              aria-valuenow={answeredCount}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={handleBackToList}
+              aria-label="Close quiz"
+              className="w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center shrink-0 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold truncate">{activeQuiz.title}</div>
+              <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+                Question {formatCount(questionIndex + 1)} of {formatCount(totalQuestions)}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setManualFocus((v) => !v)}
+              aria-pressed={manualFocus}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-xl border text-xs font-semibold transition-colors ${
+                manualFocus
+                  ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--bg)]'
+                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              {manualFocus ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+              <span>Focus</span>
+            </button>
+            {activeQuiz.kind === 'hsk-mock' && (
               <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono text-xs font-semibold border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]">
                 <Timer className="w-3.5 h-3.5" />
                 Study Mode
               </span>
-            ))}
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="h-[2px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
-        <div
-          className={`h-full w-full rounded-full origin-left transition-transform duration-300 ${
-            examMode && timeLeftSec !== null && timeLeftSec <= 120
-              ? 'bg-[var(--seal-fill)]'
-              : 'bg-[var(--accent-fill)]'
-          }`}
-          style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
-          role="progressbar"
-          aria-label="Quiz progress"
-          aria-valuemin={0}
-          aria-valuemax={totalQuestions}
-          aria-valuenow={answeredCount}
-        />
-      </div>
+      {!examMode && (
+        <div className="h-[2px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
+          <div
+            className="h-full w-full rounded-full origin-left transition-transform duration-300 bg-[var(--accent-fill)]"
+            style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
+            role="progressbar"
+            aria-label="Quiz progress"
+            aria-valuemin={0}
+            aria-valuemax={totalQuestions}
+            aria-valuenow={answeredCount}
+          />
+        </div>
+      )}
 
           {/* Exam Mode question navigator pills */}
           {examMode && (
@@ -2024,17 +2135,24 @@ export function QuizPage({
           </div>
         )}
 
-        {/* Dual-coding visual cue (never leaks the target Hanzi) */}
-        {question.visualCueWord && (
-          <div className="flex justify-center">
-            <WordVisualCard
-              word={question.visualCueWord}
-              hideWordText
-              compact
-              className="w-full max-w-xs"
-            />
-          </div>
-        )}
+        {/* Dual-coding visual cue (never leaks answers on listening or meaning MCQs) */}
+        {question.visualCueWord &&
+          question.hskSection !== 'listening' &&
+          !(
+            question.kind === 'mcq' &&
+            (question.skill.includes('词义') ||
+              question.skill.includes('辨义') ||
+              question.skill.includes('Vocabulary'))
+          ) && (
+            <div className="flex justify-center">
+              <WordVisualCard
+                word={question.visualCueWord}
+                hideWordText
+                compact
+                className="w-full max-w-xs"
+              />
+            </div>
+          )}
 
         {/* Hint */}
         {showHintButton && (
@@ -2058,58 +2176,130 @@ export function QuizPage({
           </div>
         )}
 
-        {/* Answer area: MCQ */}
-        {question.kind === 'mcq' && (
-          <div className="grid grid-cols-1 gap-2.5" role="group" aria-label="Answer options">
-            {(question.options ?? []).map((opt, idx) => {
-              const selected = currentAnswer === opt;
-              const isRightOption = isChecked && opt === question.answer;
-              const isWrongPick = isChecked && selected && opt !== question.answer;
+        {/* Answer area: MCQ (unlabeled Picture-Match tiles when optionVisuals present) */}
+        {question.kind === 'mcq' &&
+          (() => {
+            const visualMap = question.optionVisuals;
+            const options = question.options ?? [];
+            const isPictureMatch =
+              Boolean(visualMap) &&
+              options.length > 0 &&
+              options.every((opt) => Boolean(visualMap?.[opt]?.glyph));
+            if (!isPictureMatch) {
               return (
-                <button
-                  key={`${opt}-${idx}`}
-                  type="button"
-                  data-quiz-option={idx}
-                  disabled={isChecked}
-                  aria-pressed={selected}
-                  onClick={() => handleSelectOption(opt)}
-                  className={`w-full flex items-center gap-3 text-left px-4 py-3 min-h-11 rounded-xl border transition-colors disabled:cursor-default ${
-                    isRightOption
-                      ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
-                      : isWrongPick
-                        ? 'border-[var(--seal)] bg-[var(--seal-soft)]'
-                        : selected
-                          ? 'border-[var(--ink)] bg-[var(--surface-muted)]'
-                          : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)] hover:bg-[var(--surface-muted)]'
-                  }`}
-                >
-                  <span
-                    className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[0.6875rem] font-mono font-semibold ${
-                      isRightOption
-                        ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
-                        : isWrongPick
-                          ? 'border-[var(--seal-fill)] bg-[var(--seal-fill)] text-white'
-                          : selected
-                            ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--bg)]'
-                            : 'border-[var(--border)] text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    {String.fromCharCode(65 + idx)}
-                  </span>
-                  <span className={hasHanzi(opt) ? 'font-hanzi text-lg leading-snug' : 'text-sm leading-snug'}>
-                    {opt}
-                  </span>
-                  {isRightOption && (
-                    <CheckCircle2 className="w-4 h-4 ml-auto text-[var(--jade-text)] shrink-0" />
-                  )}
-                  {isWrongPick && (
-                    <XCircle className="w-4 h-4 ml-auto text-[var(--seal-text)] shrink-0" />
-                  )}
-                </button>
+                <div className="grid grid-cols-1 gap-2.5" role="group" aria-label="Answer options">
+                  {options.map((opt, idx) => {
+                    const selected = currentAnswer === opt;
+                    const isRightOption = isChecked && opt === question.answer;
+                    const isWrongPick = isChecked && selected && opt !== question.answer;
+                    return (
+                      <button
+                        key={`${opt}-${idx}`}
+                        type="button"
+                        data-quiz-option={idx}
+                        disabled={isChecked}
+                        aria-pressed={selected}
+                        onClick={() => handleSelectOption(opt)}
+                        className={`w-full flex items-center gap-3 text-left px-4 py-3 min-h-11 rounded-xl border transition-colors disabled:cursor-default ${
+                          isRightOption
+                            ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
+                            : isWrongPick
+                              ? 'border-[var(--seal)] bg-[var(--seal-soft)]'
+                              : selected
+                                ? 'border-[var(--ink)] bg-[var(--surface-muted)]'
+                                : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)] hover:bg-[var(--surface-muted)]'
+                        }`}
+                      >
+                        <span
+                          className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-[0.6875rem] font-mono font-semibold ${
+                            isRightOption
+                              ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
+                              : isWrongPick
+                                ? 'border-[var(--seal-fill)] bg-[var(--seal-fill)] text-white'
+                                : selected
+                                  ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--bg)]'
+                                  : 'border-[var(--border)] text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          {String.fromCharCode(65 + idx)}
+                        </span>
+                        <span className={hasHanzi(opt) ? 'font-hanzi text-lg leading-snug' : 'text-sm leading-snug'}>
+                          {opt}
+                        </span>
+                        {isRightOption && (
+                          <CheckCircle2 className="w-4 h-4 ml-auto text-[var(--jade-text)] shrink-0" />
+                        )}
+                        {isWrongPick && (
+                          <XCircle className="w-4 h-4 ml-auto text-[var(--seal-text)] shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               );
-            })}
-          </div>
-        )}
+            }
+            return (
+              <div
+                className="grid grid-cols-2 gap-3"
+                role="group"
+                aria-label="Picture options"
+                data-quiz-picture-match
+              >
+                {options.map((opt, idx) => {
+                  const visual = visualMap?.[opt];
+                  const selected = currentAnswer === opt;
+                  const isRightOption = isChecked && opt === question.answer;
+                  const isWrongPick = isChecked && selected && opt !== question.answer;
+                  return (
+                    <button
+                      key={`${opt}-${idx}`}
+                      type="button"
+                      data-quiz-option={idx}
+                      disabled={isChecked}
+                      aria-pressed={selected}
+                      aria-label={`Picture option ${String.fromCharCode(65 + idx)}`}
+                      onClick={() => handleSelectOption(opt)}
+                      className={`relative flex flex-col items-center justify-center gap-2 px-3 py-4 min-h-[88px] rounded-2xl border-2 transition-colors disabled:cursor-default ${
+                        isRightOption
+                          ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
+                          : isWrongPick
+                            ? 'border-[var(--seal)] bg-[var(--seal-soft)]'
+                            : selected
+                              ? 'border-[var(--ink)] bg-[var(--surface-muted)]'
+                              : 'border-[var(--border)] bg-[var(--surface-muted)] hover:border-[var(--seal)]'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-2.5 left-2.5 w-6 h-6 rounded-full border flex items-center justify-center text-[0.6875rem] font-mono font-semibold ${
+                          isRightOption
+                            ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
+                            : isWrongPick
+                              ? 'border-[var(--seal-fill)] bg-[var(--seal-fill)] text-white'
+                              : selected
+                                ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--bg)]'
+                                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {String.fromCharCode(65 + idx)}
+                      </span>
+                      {isRightOption && (
+                        <CheckCircle2 className="w-4 h-4 absolute top-2.5 right-2.5 text-[var(--jade-text)]" />
+                      )}
+                      {isWrongPick && (
+                        <XCircle className="w-4 h-4 absolute top-2.5 right-2.5 text-[var(--seal-text)]" />
+                      )}
+                      <span className="text-4xl leading-none select-none" aria-hidden="true">
+                        {visual?.glyph}
+                      </span>
+                      {isChecked && (
+                        <span className="font-hanzi text-lg leading-snug font-semibold">{opt}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
         {/* Answer area: True / False */}
         {question.kind === 'true-false' && (
@@ -2705,14 +2895,31 @@ export function QuizPage({
             </button>
             <button
               type="button"
-              onClick={() => void finishQuiz()}
+              onClick={requestExamSubmit}
               disabled={saving}
               data-quiz-submit="exam"
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
+              className={`inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl text-xs font-semibold hover:opacity-95 disabled:opacity-60 ${
+                confirmSubmit
+                  ? 'bg-[var(--seal-fill)] text-white ring-2 ring-[var(--seal)] ring-offset-1 ring-offset-[var(--surface)]'
+                  : 'bg-[var(--seal-fill)] text-white'
+              }`}
             >
               <Award className="w-3.5 h-3.5" />
-              {saving ? 'Scoring exam…' : 'Submit Exam'}
+              {saving
+                ? 'Scoring exam…'
+                : confirmSubmit
+                  ? `Confirm Submit (${formatCount(totalQuestions - examAnsweredCount)} blank)`
+                  : 'Submit Exam'}
             </button>
+            {confirmSubmit && (
+              <button
+                type="button"
+                onClick={() => setConfirmSubmit(false)}
+                className="px-3.5 py-2.5 min-h-11 rounded-xl border border-[var(--border)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
+              >
+                Cancel
+              </button>
+            )}
           </div>
         </div>
       ) : (

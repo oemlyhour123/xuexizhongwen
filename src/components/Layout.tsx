@@ -66,6 +66,8 @@ interface LayoutProps {
   onCloudSignOut?: () => void;
   /** Hide the mobile bottom navigation (e.g. immersive study screens). */
   hideMobileNav?: boolean;
+  /** Distraction-free exam/focus mode: hides desktop sidebar, mobile header & bottom nav. */
+  immersiveMode?: boolean;
   children: ReactNode;
 }
 
@@ -120,6 +122,7 @@ export function Layout({
   onCloudSyncNow,
   onCloudSignOut,
   hideMobileNav = false,
+  immersiveMode = false,
   children,
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -353,13 +356,14 @@ export function Layout({
   return (
     <div className="app-shell flex flex-col md:flex-row bg-[var(--bg)] text-[var(--ink)]">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:sticky md:top-0 md:h-screen border-r border-[var(--border)] bg-[var(--surface)] shrink-0">
+      {!immersiveMode && (
+        <aside className="hidden md:flex md:w-64 md:flex-col md:sticky md:top-0 md:h-screen border-r border-[var(--border)] bg-[var(--surface)] shrink-0">
         <div className="px-5 py-5 border-b border-[var(--border)] flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[var(--seal-fill)] text-white border border-white/30 flex items-center justify-center font-songti text-xl font-bold leading-none shadow-xs">
+          <div className="w-9 h-9 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2">
             文
           </div>
           <div>
-            <div className="font-semibold text-sm tracking-tight">中文·第五册 Studio</div>
+            <div className="font-songti font-bold text-sm tracking-tight">中文·第五册 Studio</div>
             <div className="text-xs text-[var(--ink-muted)]">Book 5 (12 Lessons, FSRS)</div>
           </div>
         </div>
@@ -374,9 +378,9 @@ export function Layout({
                 href={navHref(item.id)}
                 onClick={handleNavClick(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
+                className={`relative w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
                   active
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                    ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold before:content-[""] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-[var(--seal-fill)]'
                     : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -439,15 +443,17 @@ export function Layout({
             <span>Settings</span>
           </button>
         </div>
-      </aside>
+        </aside>
+      )}
 
       {/* Mobile Top Bar */}
-      <header className="md:hidden sticky top-0 z-30 pt-safe bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] px-4 py-2.5 flex items-center justify-between">
+      {!immersiveMode && (
+        <header className="md:hidden sticky top-0 z-30 pt-safe bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] px-4 py-2.5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-md bg-[var(--seal-fill)] text-white border border-white/30 flex items-center justify-center font-songti text-base font-bold leading-none">
+          <div className="w-7 h-7 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-1 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-base font-bold leading-none -rotate-2">
             文
           </div>
-          <span className="font-semibold text-sm">中文·第五册 Studio</span>
+          <span className="font-songti font-bold text-sm">中文·第五册 Studio</span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -468,20 +474,29 @@ export function Layout({
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Content */}
       <main
-        className={`flex-1 min-w-0 md:pb-10 ${
-          hideMobileNav
+        className={`flex-1 min-w-0 ${immersiveMode ? '' : 'md:pb-10'} ${
+          hideMobileNav || immersiveMode
             ? 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'
             : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))]'
         }`}
       >
-        <div className="max-w-[960px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">{children}</div>
+        <div
+          className={
+            immersiveMode
+              ? 'max-w-[760px] mx-auto px-4 sm:px-6 py-4 sm:py-6'
+              : 'max-w-[960px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8'
+          }
+        >
+          {children}
+        </div>
       </main>
 
       {/* Mobile Bottom Nav (4 primary tabs + More sheet) */}
-      {!hideMobileNav && (
+      {!(hideMobileNav || immersiveMode) && (
         <nav
           aria-label="Primary mobile navigation"
           className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/85 backdrop-blur-xl border-t border-[var(--border)] grid grid-cols-5"
@@ -530,7 +545,7 @@ export function Layout({
       )}
 
       {/* Native iOS More Bottom Sheet */}
-      {moreOpen && !hideMobileNav && (
+      {moreOpen && !hideMobileNav && !immersiveMode && (
         <div className="md:hidden fixed inset-0 z-40 flex items-end">
           <button
             type="button"
@@ -1305,7 +1320,7 @@ export function Layout({
                 <p className="text-xs text-[var(--ink-muted)] pt-2">
                   Point to one existing backup file on your own WebDAV server (Nextcloud, ownCloud,
                   etc.). Upload overwrites that file; download replaces local data. The server must
-                  allow browser CORS requests. Credentials stay in this browser’s IndexedDB, are
+                  allow browser CORS requests. Credentials stay in this browser's IndexedDB, are
                   excluded from backups, and are not encrypted at rest. Uploads use the encryption
                   settings above; the passphrase is kept only in memory.
                 </p>

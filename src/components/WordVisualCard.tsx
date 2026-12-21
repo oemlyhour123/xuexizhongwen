@@ -21,6 +21,7 @@ export interface WordVisualCardProps {
   radical?: string;
   radicalName?: string;
   hideWordText?: boolean;
+  hideEnglishLabel?: boolean;
   compact?: boolean;
   className?: string;
 }
@@ -67,6 +68,7 @@ export function WordVisualCard({
   radical,
   radicalName,
   hideWordText = false,
+  hideEnglishLabel = false,
   compact = false,
   className = '',
 }: WordVisualCardProps) {
@@ -74,6 +76,7 @@ export function WordVisualCard({
   const sceneLabel = hideWordText ? stripHanzi(cue.sceneLabel) : cue.sceneLabel;
 
   if (cue.concreteness === 'abstract') {
+    if (hideEnglishLabel) return null;
     const rawFrame = cue.grammarFrame ?? '';
     const frame = hideWordText ? stripHanzi(rawFrame) : rawFrame;
     return (
@@ -112,7 +115,7 @@ export function WordVisualCard({
         compact ? 'p-2.5' : 'p-3'
       } ${className}`}
     >
-      <div className="flex items-center gap-3">
+      <div className={`flex items-center gap-3 ${hideEnglishLabel ? 'justify-center' : ''}`}>
         <span
           className={`shrink-0 inline-flex items-center justify-center rounded-xl ${soft} ${accent} ${
             compact ? 'w-8 h-8' : 'w-9 h-9'
@@ -127,20 +130,22 @@ export function WordVisualCard({
         >
           {cue.glyph}
         </span>
-        <div className="min-w-0">
-          <div
-            className={`font-semibold text-[var(--ink)] ${
-              compact ? 'text-[0.6875rem]' : 'text-xs'
-            }`}
-          >
-            {sceneLabel}
-          </div>
-          {!hideWordText && cue.visualHook && (
-            <div className="text-[0.6875rem] text-[var(--ink-muted)] leading-snug">
-              {cue.visualHook}
+        {!hideEnglishLabel && (
+          <div className="min-w-0">
+            <div
+              className={`font-semibold text-[var(--ink)] ${
+                compact ? 'text-[0.6875rem]' : 'text-xs'
+              }`}
+            >
+              {sceneLabel}
             </div>
-          )}
-        </div>
+            {!hideWordText && cue.visualHook && (
+              <div className="text-[0.6875rem] text-[var(--ink-muted)] leading-snug">
+                {cue.visualHook}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

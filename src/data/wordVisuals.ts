@@ -272,6 +272,29 @@ const CURATED_CUES: Map<string, WordVisualCue> = new Map(
 /** Number of hand-curated entries available for exact lookup. */
 export const VISUAL_CUE_COUNT = CURATED_CUES.size;
 
+/**
+ * Curated concrete picture cues only: entries whose `concreteness` is
+ * `'concrete'` and whose `glyph` is non-empty. Used by Listening
+ * Picture-Match items and never populated by category heuristics.
+ */
+export const CURATED_CONCRETE_CUES: readonly WordVisualCue[] = Object.freeze(
+  CONCRETE_CUES.filter(
+    (cue) => cue.concreteness === 'concrete' && cue.glyph.trim().length > 0
+  )
+);
+
+const CURATED_CONCRETE_BY_WORD: Map<string, WordVisualCue> = new Map(
+  CURATED_CONCRETE_CUES.map((cue) => [cue.word, cue])
+);
+
+/**
+ * Exact-match lookup in the curated concrete cues ONLY — never falls back to
+ * keyword / radical / category heuristics.
+ */
+export function getCuratedConcreteCue(word: string): WordVisualCue | undefined {
+  return CURATED_CONCRETE_BY_WORD.get(word.trim());
+}
+
 const ABSTRACT_POS = [
   'conjunction',
   'adverb',

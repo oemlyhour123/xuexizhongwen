@@ -3,10 +3,16 @@ import {
   ALL_HANZI,
   ALL_LESSONS,
   BOOK5_UNITS,
+  VOCAB_BY_WORD,
   getHanziLexemeId,
   resolveLexemeId,
 } from './curriculum.ts';
 import { BOOK5_LOOK_ALIKES, BOOK5_REVIEWS } from './book5Reviews.ts';
+import {
+  CURATED_CONCRETE_CUES,
+  getCuratedConcreteCue,
+  type WordVisualCue,
+} from './wordVisuals.ts';
 import {
   hashString,
   normalizeQuizAnswer,
@@ -22,6 +28,7 @@ import type {
   HanziItem,
   LessonData,
   LookAlikePair,
+  ReviewClozePassageBlank,
   Sentence,
   UnitReviewData,
   VocabWord,
@@ -975,7 +982,7 @@ function buildLessonQuiz(lesson: LessonData, variant = 0): Quiz {
   // ============================ LISTENING (5) ============================
   const listening: QuizQuestion[] = [];
 
-  // 1-2. Listening vocabulary meaning (smart POS distractors + hidden visual cue)
+  // 1-2. Listening vocabulary meaning (smart POS distractors, no visual cue to prevent answer leaks)
   const listenVocab = shuffleSeeded(allVocab, seedBase + 1101).slice(0, 2);
   listenVocab.forEach((v, i) => {
     listening.push({
@@ -984,7 +991,6 @@ function buildLessonQuiz(lesson: LessonData, variant = 0): Quiz {
       skill: 'Listening · 听力辨词',
       prompt: 'Listen carefully — choose the meaning of the word you hear.',
       audioText: v.word,
-      visualCueWord: v.word,
       hskSection: 'listening',
       hskPart: '听力第一部分 · 听词辨义',
       hint: `Pinyin hint: ${v.pinyin}`,
@@ -1090,7 +1096,6 @@ function buildLessonQuiz(lesson: LessonData, variant = 0): Quiz {
       prompt: 'What does this word mean?',
       promptZh: v.word,
       audioText: v.word,
-      visualCueWord: v.word,
       hskSection: 'reading',
       hskPart: '阅读第一部分 · 词义辨认',
       options: shuffleOptions(
@@ -1346,7 +1351,6 @@ function buildCumulativeQuestions(seedBase: number): QuizQuestion[] {
       prompt: 'Book 5 cumulative check — what does this word mean?',
       promptZh: v.word,
       audioText: v.word,
-      visualCueWord: v.word,
       options: shuffleOptions(v.gloss, distractors, seedBase + 1231 + i),
       answer: v.gloss,
       explanation: `「${v.word}」 (${v.pinyin}) means “${v.gloss}”.`,
@@ -1536,6 +1540,49 @@ function buildReviewQuiz(review: UnitReviewData, variant = 0): Quiz {
     });
   });
 
+  // 6b. Sentence corrections (改病句): rewrite the flawed sentence
+  (review.sentenceCorrections ?? []).slice(0, 3).forEach((item) => {
+    questions.push({
+      id: `${review.id}-correct-${item.id}`,
+      kind: 'fill-blank',
+      skill: 'Error Correction · 改病句',
+      prompt: '修改病句 — rewrite the sentence to fix the grammar or word-order error.',
+      detail: item.wrongSentence,
+      hint: item.trapWord ? `Focus on: ${item.trapWord}` : undefined,
+      answer: item.modelCorrection,
+      acceptedAnswers: [item.modelCorrection],
+      explanation: item.explanation,
+    });
+  });
+
+  // 6c. Cloze passage (短文填空): show one numbered passage and emit one MCQ per blank
+  if (review.clozePassage) {
+    const cp = review.clozePassage;
+    const numberedBlanks = cp.segments
+      .map((seg) => seg.blank)
+      .filter((blank): blank is ReviewClozePassageBlank => Boolean(blank))
+      .map((blank, idx) => ({ blank, number: idx + 1 }));
+    const blankNumber = new Map(numberedBlanks.map((b) => [b.blank.id, b.number]));
+    const passageText = cp.segments
+      .map((seg) =>
+        seg.blank ? `（${blankNumber.get(seg.blank.id) ?? '?'}）____` : seg.text
+      )
+      .join('');
+    numberedBlanks.slice(0, 4).forEach(({ blank, number }) => {
+      questions.push({
+        id: `${review.id}-clozepass-${blank.id}`,
+        kind: 'mcq',
+        skill: 'Cloze Passage · 短文填空',
+        passageTitle: cp.title,
+        passageText,
+        prompt: `短文填空 — choose the best word for blank (${number}).`,
+        options: shuffleSeeded(blank.choices, seedBase + 1570 + number),
+        answer: blank.answer,
+        explanation: blank.explanation,
+      });
+    });
+  }
+
   // 7. Cloze banks
   const clozeQuestions: QuizQuestion[] = [];
   for (const group of review.clozeBanks ?? []) {
@@ -1693,7 +1740,10 @@ interface HskMockCounts {
   vocabListen: number;
   tfListen: number;
   compListen: number;
+  /** Reading Part 2 · 选词填空 (cloze). */
   cloze: number;
+  /** Reading Part 3 · 改病句 / 改错别字 MCQ. */
+  errorFix: number;
   passageTf: number;
   radical: number;
   lookAlike: number;
@@ -1703,11 +1753,13 @@ interface HskMockCounts {
   zaoju: number;
 }
 
+// Reading = matching(1) + cloze(2) + errorFix(1) + passageTf(2) + radical(1) + lookAlike(1) = 8
 const HSK_UNIT_COUNTS: HskMockCounts = {
   vocabListen: 3,
   tfListen: 2,
   compListen: 3,
-  cloze: 3,
+  cloze: 2,
+  errorFix: 1,
   passageTf: 2,
   radical: 1,
   lookAlike: 1,
@@ -1717,11 +1769,13 @@ const HSK_UNIT_COUNTS: HskMockCounts = {
   zaoju: 2,
 };
 
+// Reading = matching(2) + cloze(3) + errorFix(1) + passageTf(3) + radical(2) + lookAlike(1) = 12
 const HSK_FULL_COUNTS: HskMockCounts = {
   vocabListen: 5,
   tfListen: 3,
   compListen: 4,
-  cloze: 4,
+  cloze: 3,
+  errorFix: 1,
   passageTf: 3,
   radical: 2,
   lookAlike: 1,
@@ -1740,15 +1794,141 @@ interface HskMockSpec {
   subtitle: string;
 }
 
-const HSK_LISTEN_P1 = '听力第一部分 · 听词辨义';
+const HSK_LISTEN_P1 = '听力第一部分 · 听音辨词';
+const HSK_LISTEN_P1_PIC = '听力第一部分 · 听词选图';
 const HSK_LISTEN_P2 = '听力第二部分 · 听句判断';
 const HSK_LISTEN_P3 = '听力第三部分 · 句意/对话理解';
+const HSK_LISTEN_P3_DIALOG = '听力第三部分 · 短对话理解';
 const HSK_READ_P1 = '阅读第一部分 · 词语配对';
 const HSK_READ_P2 = '阅读第二部分 · 选词填空';
 const HSK_READ_P3 = '阅读第三部分 · 短文理解与偏旁字形';
+const HSK_READ_P3_FIX = '阅读第三部分 · 改病句/改错别字';
 const HSK_WRITE_P1 = '书写第一部分 · 连词成句';
 const HSK_WRITE_P2 = '书写第二部分 · 看拼音写汉字与笔画手写';
 const HSK_WRITE_P3 = '书写第三部分 · 关键词造句';
+
+interface DialogueExchange {
+  text: string;
+  translation: string;
+  lessonId: string;
+}
+
+/**
+ * Real 2-turn short dialogue exchanges mined from every lesson's dialogue and
+ * adultDialogue (adjacent turns with non-empty text + translation).
+ */
+const DIALOGUE_EXCHANGES: DialogueExchange[] = (() => {
+  const out: DialogueExchange[] = [];
+  const seen = new Set<string>();
+  for (const lesson of ALL_LESSONS) {
+    for (const turns of [lesson.dialogue, lesson.adultDialogue]) {
+      for (let i = 0; i + 1 < (turns?.length ?? 0); i++) {
+        const a = turns[i];
+        const b = turns[i + 1];
+        const aText = sentenceText(a).trim();
+        const bText = sentenceText(b).trim();
+        const aTr = (a.translation ?? '').trim();
+        const bTr = (b.translation ?? '').trim();
+        if (!aText || !bText || !aTr || !bTr) continue;
+        const key = `${aText}|||${bText}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ text: `${aText} ${bText}`, translation: `${aTr} ${bTr}`, lessonId: lesson.id });
+      }
+    }
+  }
+  return out;
+})();
+
+const ALL_SENTENCE_CORRECTIONS = BOOK5_REVIEWS.flatMap((r) => r.sentenceCorrections ?? []);
+
+/**
+ * HSK Reading Part 3 error-correction item: 改错别字 (typoFixes) →
+ * 改病句 (sentenceCorrections) → unavoidable fallback 语序 (wordOrderMcqs,
+ * e.g. Unit 1 whose review has neither typo fixes nor sentence corrections).
+ */
+function buildHskErrorFixQuestion(
+  reviews: readonly UnitReviewData[],
+  id: string,
+  seed: number
+): QuizQuestion | null {
+  const typoItems = reviews.flatMap((r) => r.typoFixes ?? []);
+  const correctionItems = reviews.flatMap((r) => r.sentenceCorrections ?? []);
+  const orderItems = reviews.flatMap((r) => r.wordOrderMcqs ?? []);
+
+  const buildTypo = (): QuizQuestion | null => {
+    if (typoItems.length === 0) return null;
+    const item = shuffleSeeded(typoItems, seed + 11)[0];
+    const wrong = item.wrongChars[0];
+    const right = item.rightChars[0];
+    if (!wrong || !right) return null;
+    const distractors = pickLookAlikeCharDistractors(right, 3, seed + 12, TYPO_CHAR_POOL);
+    if (distractors.length < 3) return null;
+    return {
+      id,
+      kind: 'mcq',
+      skill: 'Reading · 改错别字',
+      prompt: `阅读第三部分 — 改错别字: which character should replace 【${wrong}】?`,
+      detail: item.promptSentence,
+      options: shuffleOptions(right, distractors, seed + 13),
+      answer: right,
+      hskSection: 'reading',
+      hskPart: HSK_READ_P3_FIX,
+      explanation: `${item.hint} Full correction: ${item.rightChars.join(' / ')}`,
+    };
+  };
+
+  const buildCorrection = (): QuizQuestion | null => {
+    if (correctionItems.length === 0) return null;
+    const item = shuffleSeeded(correctionItems, seed + 21)[0];
+    const pool = ALL_SENTENCE_CORRECTIONS.map((c) => c.modelCorrection);
+    const distractors = pickDistractors(item.modelCorrection, pool, 3, seed + 22);
+    if (distractors.length < 3) return null;
+    return {
+      id,
+      kind: 'mcq',
+      skill: 'Reading · 改病句',
+      prompt:
+        '阅读第三部分 — 改病句: choose the sentence that correctly rewrites the flawed sentence above.',
+      promptZh: item.wrongSentence,
+      options: shuffleOptions(item.modelCorrection, distractors, seed + 23),
+      answer: item.modelCorrection,
+      hskSection: 'reading',
+      hskPart: HSK_READ_P3_FIX,
+      explanation: item.explanation,
+    };
+  };
+
+  const buildWordOrder = (): QuizQuestion | null => {
+    if (orderItems.length === 0) return null;
+    const item = shuffleSeeded(orderItems, seed + 31)[0];
+    const correctText = item.options.find((o) => o.key === item.correct)?.text ?? '';
+    if (!correctText) return null;
+    return {
+      id,
+      kind: 'mcq',
+      skill: 'Reading · 语序',
+      prompt: `阅读第三部分 — 语序: ${item.prompt}`,
+      options: item.options.map((o) => o.text),
+      answer: correctText,
+      hskSection: 'reading',
+      hskPart: HSK_READ_P3_FIX,
+      explanation: item.ruleNote,
+    };
+  };
+
+  const preferTypo =
+    typoItems.length > 0 &&
+    (correctionItems.length === 0 || Math.abs(Math.trunc(seed)) % 2 === 0);
+  const builders = preferTypo
+    ? [buildTypo, buildCorrection, buildWordOrder]
+    : [buildCorrection, buildTypo, buildWordOrder];
+  for (const build of builders) {
+    const built = build();
+    if (built) return built;
+  }
+  return null;
+}
 
 function buildHskMockExam(spec: HskMockSpec, variant = 0): Quiz {
   const { id, lessons, full } = spec;
@@ -1769,26 +1949,94 @@ function buildHskMockExam(spec: HskMockSpec, variant = 0): Quiz {
   // ============================ LISTENING ============================
   const listening: QuizQuestion[] = [];
 
-  // Part 1 — 听词辨义 (audio vocab meaning MCQ, hidden visual cue)
+  // Part 1a — 听词选图: unlabeled Picture-Match using ONLY curated concrete cues.
+  // Words come from vocabPool first, then unit hanzi (chars + compounds) if needed.
+  const vocabBank = dedupeVocab([...vocabPool, ...ALL_VOCAB_ITEMS]);
+  const pictureTarget = Math.min(counts.vocabListen, full ? 3 : 2);
+  const pictureCandidates: Array<{ word: string; lexemeId?: string }> = [];
+  const seenPictureWords = new Set<string>();
+  const addPictureCandidate = (word: string, lexemeId?: string) => {
+    if (seenPictureWords.has(word)) return;
+    if (!getCuratedConcreteCue(word)) return;
+    seenPictureWords.add(word);
+    pictureCandidates.push({ word, lexemeId });
+  };
+  for (const v of shuffleSeeded(vocabPool, seedBase + 1001)) {
+    addPictureCandidate(v.word, v.id);
+  }
+  if (pictureCandidates.length < pictureTarget) {
+    for (const h of shuffleSeeded(hanziPool, seedBase + 1002)) {
+      addPictureCandidate(h.char);
+      for (const comp of h.compounds ?? []) addPictureCandidate(comp.word);
+    }
+  }
+  const picturePicks = pictureCandidates.slice(0, pictureTarget);
+  const usedPart1Words = new Set<string>(picturePicks.map((p) => p.word));
+
+  picturePicks.forEach((pick, i) => {
+    const cue = getCuratedConcreteCue(pick.word);
+    if (!cue) return;
+    const distractorCues: WordVisualCue[] = [];
+    const usedGlyphs = new Set<string>([cue.glyph]);
+    const usedWords = new Set<string>([pick.word]);
+    for (const cand of shuffleSeeded(CURATED_CONCRETE_CUES, seedBase + 1050 + i)) {
+      if (distractorCues.length >= 3) break;
+      if (usedGlyphs.has(cand.glyph) || usedWords.has(cand.word)) continue;
+      usedGlyphs.add(cand.glyph);
+      usedWords.add(cand.word);
+      distractorCues.push(cand);
+    }
+    if (distractorCues.length < 3) return;
+    const options = shuffleOptions(
+      pick.word,
+      distractorCues.map((c) => c.word),
+      seedBase + 1080 + i
+    );
+    const optionVisuals: Record<string, { glyph: string; category: string }> = {};
+    for (const opt of options) {
+      const optCue = getCuratedConcreteCue(opt);
+      if (optCue) optionVisuals[opt] = { glyph: optCue.glyph, category: optCue.category };
+    }
+    const vocabInfo = VOCAB_BY_WORD.get(pick.word);
+    const lexemeId = pick.lexemeId ?? vocabInfo?.id ?? resolveLexemeId(pick.word);
+    listening.push({
+      id: `${id}-l1-pic-${i + 1}`,
+      kind: 'mcq',
+      skill: 'Listening · 听词选图',
+      prompt: '听力第一部分 — Listen to the word and choose the matching picture.',
+      audioText: pick.word,
+      maxAudioPlays: 2,
+      hskSection: 'listening',
+      hskPart: HSK_LISTEN_P1_PIC,
+      options,
+      optionVisuals,
+      answer: pick.word,
+      explanation: `You heard 「${pick.word}」 (${vocabInfo?.pinyin ?? pinyin(pick.word)}) — picture: ${
+        vocabInfo?.gloss ?? cue.sceneLabel
+      }.`,
+      ...(lexemeId ? { lexemeId } : {}),
+    });
+  });
+
+  // Part 1b — 听音辨词: Chinese Word Recognition (4 Hanzi options, ZERO English).
+  const pictureBuiltCount = listening.filter((q) => q.hskPart === HSK_LISTEN_P1_PIC).length;
+  const wordRecognitionCount = Math.max(0, counts.vocabListen - pictureBuiltCount);
   shuffleSeeded(vocabPool, seedBase + 1001)
-    .slice(0, counts.vocabListen)
+    .filter((v) => !usedPart1Words.has(v.word))
+    .slice(0, wordRecognitionCount)
     .forEach((v, i) => {
+      const wordDistractors = pickVocabWordDistractors(v, vocabBank, 3, seedBase + 1100 + i);
       listening.push({
         id: `${id}-l1-${v.id}`,
         kind: 'mcq',
-        skill: 'Listening · 听词辨义',
-        prompt: '听力第一部分 — Listen to the word and choose its meaning.',
+        skill: 'Listening · 听音辨词',
+        prompt: '听力第一部分 — Listen and choose the word you hear.',
         audioText: v.word,
-        visualCueWord: v.word,
         maxAudioPlays: 2,
         hskSection: 'listening',
         hskPart: HSK_LISTEN_P1,
-        options: shuffleOptions(
-          v.gloss,
-          pickVocabDistractors(v, ALL_VOCAB_ITEMS, 3, seedBase + 1100 + i),
-          seedBase + 1200 + i
-        ),
-        answer: v.gloss,
+        options: shuffleOptions(v.word, wordDistractors, seedBase + 1200 + i),
+        answer: v.word,
         explanation: `You heard 「${v.word}」 (${v.pinyin}) — “${v.gloss}”.`,
         lexemeId: v.id,
       });
@@ -1837,9 +2085,48 @@ function buildHskMockExam(spec: HskMockSpec, variant = 0): Quiz {
     }
   });
 
-  // Part 3 — 句意/对话理解 (audio sentence → choose the meaning)
+  // Part 3a — 短对话理解: real 2-turn dialogue exchanges (up to 2 per exam)
+  const lessonIdSet = new Set(lessons.map((l) => l.id));
+  const unitExchanges = DIALOGUE_EXCHANGES.filter((ex) => lessonIdSet.has(ex.lessonId));
+  const exchangeDistractorPool = Array.from(
+    new Set([
+      ...DIALOGUE_EXCHANGES.map((ex) => ex.translation),
+      ...unitExchanges.map((ex) => ex.translation),
+    ])
+  );
+  const dialoguePicks = shuffleSeeded(unitExchanges, seedBase + 1381).slice(
+    0,
+    Math.min(2, counts.compListen)
+  );
+  let dialogueBuiltCount = 0;
+  dialoguePicks.forEach((ex, i) => {
+    const distractors = pickDistractors(
+      ex.translation,
+      exchangeDistractorPool,
+      3,
+      seedBase + 1390 + i
+    );
+    if (distractors.length < 3) return;
+    dialogueBuiltCount += 1;
+    listening.push({
+      id: `${id}-l3-dialog-${i + 1}`,
+      kind: 'mcq',
+      skill: 'Listening · 短对话理解',
+      prompt: '听力第三部分 — Listen to the short dialogue and choose the best summary.',
+      audioText: ex.text,
+      maxAudioPlays: 2,
+      hskSection: 'listening',
+      hskPart: HSK_LISTEN_P3_DIALOG,
+      options: shuffleOptions(ex.translation, distractors, seedBase + 1430 + i),
+      answer: ex.translation,
+      explanation: `「${ex.text}」 — ${ex.translation}`,
+    });
+  });
+
+  // Part 3b — Single-sentence comprehension for any remaining Part 3 slots
+  const singleCompCount = Math.max(0, counts.compListen - dialogueBuiltCount);
   shuffleSeeded(sentences, seedBase + 1401)
-    .slice(0, counts.compListen)
+    .slice(0, singleCompCount)
     .forEach((s, i) => {
       const key = normalizeQuizAnswer(s.translation);
       const distractorPool = ALL_SENTENCES.filter(
@@ -1953,7 +2240,7 @@ function buildHskMockExam(spec: HskMockSpec, variant = 0): Quiz {
       kind: 'mcq',
       skill: 'Cloze · 选词填空',
       prompt: '阅读第二部分 — 选词填空: choose the best word for the blank.',
-      detail: `${masked} — ${v.exampleEnglish}`,
+      detail: masked,
       audioText: v.exampleSentence,
       hskSection: 'reading',
       hskPart: HSK_READ_P2,
@@ -1963,6 +2250,21 @@ function buildHskMockExam(spec: HskMockSpec, variant = 0): Quiz {
       lexemeId: v.id,
     });
   });
+
+  // Part 3a — 改病句 / 改错别字: sourced from the matching unit's BOOK5_REVIEWS
+  // (typoFixes → sentenceCorrections → wordOrderMcqs fallback), keeping the
+  // exact Reading section totals via counts.errorFix.
+  const reviewScopes: UnitReviewData[] = spec.unitNumber
+    ? BOOK5_REVIEWS.filter((r) => r.unitNumber === spec.unitNumber)
+    : BOOK5_REVIEWS;
+  for (let i = 0; i < counts.errorFix; i++) {
+    const fixQuestion = buildHskErrorFixQuestion(
+      reviewScopes,
+      `${id}-r3-errorfix-${i + 1}`,
+      seedBase + 2270 + i * 37
+    );
+    if (fixQuestion) reading.push(fixQuestion);
+  }
 
   // Part 3 — 短文理解 (passage true/false) + 偏旁/形近字 MCQ
   const passageSentences = shuffleSeeded(sentences, seedBase + 2201).slice(0, full ? 5 : 3);

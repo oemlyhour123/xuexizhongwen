@@ -13,9 +13,21 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,webmanifest}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//, /^\/illustrations\//],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         runtimeCaching: [
+          {
+            urlPattern: /\/illustrations\/.*\.webp$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'illustrations-cache-v1',
+              expiration: {
+                maxEntries: 60,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
           {
             urlPattern: /\/hanzi-data\/u[0-9a-f]+\.json$/i,
             handler: 'CacheFirst',

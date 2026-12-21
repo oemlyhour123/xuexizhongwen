@@ -1,17 +1,23 @@
 import {
   AlertCircle,
   AlertTriangle,
+  Bookmark,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Eye,
   ListChecks,
   MessageSquare,
+  Pencil,
+  RefreshCw,
   RotateCcw,
   Send,
+  Trash2,
+  Undo2,
   Volume2,
+  X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { SpeakingWorkshop } from '../components/SpeakingWorkshop.tsx';
 import { BOOK5_MEASURE_WORD_REFERENCE, BOOK5_REVIEWS } from '../data/book5Reviews.ts';
@@ -21,8 +27,12 @@ import { requestAiZaojuCoach } from '../lib/aiCoach.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import {
   db,
+  deleteZaojuEntry,
   logStudyActivity,
   makeClientId,
+  restoreZaojuEntry,
+  toggleZaojuPinToFsrs,
+  updateZaojuEntry,
   type AppSettings,
   type ZaojuEntry,
 } from '../lib/db.ts';
@@ -152,6 +162,34 @@ export function WorkshopPage({
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [showAllZaoju, setShowAllZaoju] = useState(false);
   const [activeIssueIdx, setActiveIssueIdx] = useState<number | null>(null);
+  const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
+  const [editingOriginalInput, setEditingOriginalInput] = useState<string>('');
+  const [expandedRecheckIds, setExpandedRecheckIds] = useState<Record<number, boolean>>({});
+  const [undoToast, setUndoToast] = useState<{ id: number; targetWord: string } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zaojuTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) {
+        clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const activeZaojuEntries = useMemo(
+    () => zaojuEntries.filter((entry) => !entry.deletedAt),
+    [zaojuEntries]
+  );
+
+  const editingEntry = useMemo(
+    () =>
+      editingEntryId !== null
+        ? activeZaojuEntries.find((entry) => entry.id === editingEntryId) ?? null
+        : null,
+    [activeZaojuEntries, editingEntryId]
+  );
 
   // Reviews interactive states
   const [dictInputs, setDictInputs] = useState<Record<string, string>>({});
@@ -189,10 +227,11 @@ export function WorkshopPage({
   }, [initialReviewId]);
 
   const activePrompt = lesson.zaojuPrompts[selectedPromptIdx] ?? lesson.zaojuPrompts[0];
+  const activeTargetWord = editingEntry ? editingEntry.targetWord : activePrompt?.word ?? '';
 
   const liveIssues: LintIssue[] = useMemo(
-    () => lintZaojuSentence(sentenceInput, activePrompt?.word),
-    [sentenceInput, activePrompt?.word]
+    () => lintZaojuSentence(sentenceInput, activeTargetWord),
+    [sentenceInput, activeTargetWord]
   );
 
   const diagnosticSegments = useMemo(
@@ -224,13 +263,74 @@ export function WorkshopPage({
     [activeReviewId]
   );
 
+  const handleCancelEdit = () => {
+    setEditingEntryId(null);
+    setEditingOriginalInput('');
+    setSentenceInput('');
+    setAiResult(null);
+    setActiveIssueIdx(null);
+  };
+
+  const handleStartEditZaoju = (entry: ZaojuEntry) => {
+    if (entry.id === undefined) return;
+    const targetLesson = getLessonById(entry.lessonId);
+    const matchIdx = targetLesson.zaojuPrompts.findIndex(
+      (p) => p.word === entry.targetWord || p.word.includes(entry.targetWord) || entry.targetWord.includes(p.word)
+    );
+    if (targetLesson.id !== lessonId) {
+      setLessonId(targetLesson.id);
+    }
+    setSelectedPromptIdx(matchIdx >= 0 ? matchIdx : 0);
+    setSentenceInput(entry.input);
+    setAiResult(
+      entry.aiFeedback
+        ? { corrected: entry.aiFeedback.corrected, explanation: entry.aiFeedback.explanation }
+        : null
+    );
+    setEditingEntryId(entry.id);
+    setEditingOriginalInput(entry.previousInput ?? entry.input);
+    setSavedMsg(null);
+    setActiveIssueIdx(null);
+    requestAnimationFrame(() => {
+      zaojuTextareaRef.current?.focus();
+    });
+  };
+
   const handleSaveZaoju = async () => {
-    if (!sentenceInput.trim()) return;
+    const trimmed = sentenceInput.trim();
+    if (!trimmed) return;
+    const targetWord = activeTargetWord;
+    const lexemeId = resolveLexemeId(targetWord);
+
+    if (editingEntryId !== null && editingEntry) {
+      const original = editingOriginalInput || editingEntry.input;
+      await updateZaojuEntry(editingEntryId, {
+        lessonId: editingEntry.lessonId,
+        targetWord: editingEntry.targetWord,
+        input: trimmed,
+        previousInput: trimmed !== original ? original : editingEntry.previousInput,
+        lintIssues: liveIssues,
+        aiFeedback: aiResult
+          ? { corrected: aiResult.corrected, explanation: aiResult.explanation }
+          : undefined,
+        ...(lexemeId ? { lexemeId } : {}),
+      });
+      setEditingEntryId(null);
+      setEditingOriginalInput('');
+      setSentenceInput('');
+      setAiResult(null);
+      setActiveIssueIdx(null);
+      setSavedMsg('Updated saved 造句!');
+      onRefreshData();
+      return;
+    }
+
     await db.zaojuEntries.add({
       clientId: makeClientId(),
       lessonId: lesson.id,
-      targetWord: activePrompt?.word ?? '',
-      input: sentenceInput.trim(),
+      targetWord,
+      ...(lexemeId ? { lexemeId } : {}),
+      input: trimmed,
       lintIssues: liveIssues,
       aiFeedback: aiResult
         ? { corrected: aiResult.corrected, explanation: aiResult.explanation }
@@ -242,12 +342,53 @@ export function WorkshopPage({
     onRefreshData();
   };
 
+  const handleRecheckZaoju = async (entry: ZaojuEntry) => {
+    if (entry.id === undefined) return;
+    const updatedIssues = lintZaojuSentence(entry.input, entry.targetWord);
+    await updateZaojuEntry(entry.id, { lintIssues: updatedIssues });
+    setExpandedRecheckIds((prev) => ({ ...prev, [entry.id!]: true }));
+    onRefreshData();
+  };
+
+  const handleDeleteZaoju = async (entry: ZaojuEntry) => {
+    if (entry.id === undefined) return;
+    if (editingEntryId === entry.id) {
+      handleCancelEdit();
+    }
+    await deleteZaojuEntry(entry.id);
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast({ id: entry.id, targetWord: entry.targetWord });
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 6000);
+    onRefreshData();
+  };
+
+  const handleUndoDeleteZaoju = async () => {
+    if (!undoToast) return;
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const id = undoToast.id;
+    setUndoToast(null);
+    await restoreZaojuEntry(id);
+    onRefreshData();
+  };
+
+  const handleTogglePinZaoju = async (entry: ZaojuEntry) => {
+    if (entry.id === undefined) return;
+    await toggleZaojuPinToFsrs(entry.id, !entry.pinnedToFsrs);
+    onRefreshData();
+  };
+
   const handleAskAiCoach = async () => {
     if (!sentenceInput.trim()) return;
     setAiLoading(true);
     setAiError(null);
     try {
-      const res = await requestAiZaojuCoach(sentenceInput.trim(), activePrompt?.word ?? '', {
+      const res = await requestAiZaojuCoach(sentenceInput.trim(), activeTargetWord, {
         endpoint: settings.aiEndpoint ?? '',
         apiKey: settings.aiApiKey ?? '',
         model: settings.aiModel ?? 'gpt-4o-mini',
@@ -613,6 +754,10 @@ export function WorkshopPage({
           <LessonPicker
             selectedLessonId={lessonId}
             onSelectLesson={(id) => {
+              if (editingEntryId !== null) {
+                setEditingEntryId(null);
+                setEditingOriginalInput('');
+              }
               setLessonId(id);
               setSelectedPromptIdx(0);
               setGrammarIndex(0);
@@ -799,6 +944,10 @@ export function WorkshopPage({
                       key={pr.word}
                       type="button"
                       onClick={() => {
+                        if (editingEntryId !== null) {
+                          setEditingEntryId(null);
+                          setEditingOriginalInput('');
+                        }
                         setSelectedPromptIdx(idx);
                         setSavedMsg(null);
                         setAiResult(null);
@@ -829,6 +978,21 @@ export function WorkshopPage({
               )}
 
               <div className="space-y-2.5">
+                {editingEntryId !== null && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--amber)]/40 bg-[var(--amber-soft)] px-3.5 py-2 text-xs">
+                    <span className="font-semibold text-[var(--amber-text)]">
+                      Editing saved 造句
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelEdit}
+                      className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[var(--amber)]/40 bg-[var(--surface)] text-[var(--ink)] font-semibold hover:bg-[var(--surface-muted)] transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Cancel
+                    </button>
+                  </div>
+                )}
                 <label
                   htmlFor="workshop-zaoju-input"
                   className="block text-xs font-semibold text-[var(--ink-muted)]"
@@ -836,6 +1000,7 @@ export function WorkshopPage({
                   Write your sentence
                 </label>
                 <textarea
+                  ref={zaojuTextareaRef}
                   id="workshop-zaoju-input"
                   rows={3}
                   value={sentenceInput}
@@ -843,7 +1008,7 @@ export function WorkshopPage({
                     setSentenceInput(e.target.value);
                     setSavedMsg(null);
                   }}
-                  placeholder={`Write a Chinese sentence using “${activePrompt?.word ?? ''}”...`}
+                  placeholder={`Write a Chinese sentence using “${activeTargetWord}”...`}
                   className="w-full font-hanzi text-lg leading-relaxed bg-transparent border-0 border-b border-[var(--border)] focus:border-[var(--accent)] focus:outline-none rounded-none px-0 py-2 resize-y text-[var(--ink)] placeholder:text-[var(--ink-muted)]"
                 />
 
@@ -979,7 +1144,7 @@ export function WorkshopPage({
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[44px] rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      Save 造句
+                      {editingEntryId !== null ? 'Save Changes' : 'Save 造句'}
                     </button>
                   </div>
                 </div>
@@ -1020,44 +1185,198 @@ export function WorkshopPage({
 
           {/* Right: Saved 造句 Notebook */}
           <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-3">
-            <h3 className="text-sm font-semibold">Saved 造句 Notebook ({formatCount(zaojuEntries.length)})</h3>
-            {zaojuEntries.length === 0 ? (
+            <h3 className="text-sm font-semibold">
+              Saved 造句 Notebook ({formatCount(activeZaojuEntries.length)})
+            </h3>
+
+            {undoToast && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--ink)] text-[var(--bg)] px-3.5 py-2 text-xs shadow-[var(--shadow-popover)]"
+              >
+                <span className="truncate">
+                  Deleted 造句 for “{undoToast.targetWord}”.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleUndoDeleteZaoju}
+                  className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg bg-[var(--surface)] text-[var(--ink)] font-semibold shrink-0 hover:opacity-90 transition-opacity"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Undo
+                </button>
+              </div>
+            )}
+
+            {activeZaojuEntries.length === 0 ? (
               <p className="text-xs text-[var(--ink-muted)]">
                 Your saved sentences and linter corrections appear here.
               </p>
             ) : (
               <>
-                <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
-                  {(showAllZaoju ? zaojuEntries : zaojuEntries.slice(0, 20)).map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-1 text-xs"
-                    >
-                      <div className="flex items-center justify-between text-[var(--ink-muted)]">
-                        <span className="font-semibold text-[var(--seal-text)]">{entry.targetWord}</span>
-                        <span>{new Date(entry.createdAt).toLocaleDateString()}</span>
-                      </div>
-                      <div className="text-sm font-medium">{entry.input}</div>
-                      {entry.aiFeedback && (
-                        <div className="text-[var(--jade-text)]">⇒ {entry.aiFeedback.corrected}</div>
-                      )}
-                      {entry.lintIssues.length > 0 && (
-                        <div className="text-[var(--amber-text)]">
-                          {formatCount(entry.lintIssues.length)} linter{' '}
-                          {entry.lintIssues.length === 1 ? 'note' : 'notes'}
+                <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
+                  {(showAllZaoju ? activeZaojuEntries : activeZaojuEntries.slice(0, 20)).map((entry) => {
+                    const isExpanded = entry.id !== undefined && Boolean(expandedRecheckIds[entry.id]);
+                    const isEditing = entry.id !== undefined && editingEntryId === entry.id;
+                    const hasRevision = Boolean(entry.previousInput && entry.previousInput !== entry.input);
+                    return (
+                      <div
+                        key={entry.id ?? entry.clientId ?? `${entry.createdAt}-${entry.targetWord}`}
+                        className={`rounded-xl bg-[var(--bg)] border p-3 space-y-2 text-xs transition-colors ${
+                          isEditing
+                            ? 'border-[var(--amber)] bg-[var(--amber-soft)]/40'
+                            : entry.pinnedToFsrs
+                              ? 'border-[var(--jade)]/60'
+                              : 'border-[var(--border)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[var(--ink-muted)]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold text-[var(--seal-text)] truncate">
+                              {entry.targetWord}
+                            </span>
+                            {entry.pinnedToFsrs && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade-text)] text-[0.6875rem] font-semibold shrink-0">
+                                <Bookmark className="w-3 h-3" aria-hidden="true" />
+                                FSRS
+                              </span>
+                            )}
+                          </div>
+                          <span className="shrink-0 tabular-nums">
+                            {new Date(entry.updatedAt ?? entry.createdAt).toLocaleDateString()}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  ))}
+
+                        {hasRevision && (
+                          <div className="text-[0.6875rem] text-[var(--ink-muted)] leading-snug rounded-lg bg-[var(--surface-muted)]/70 px-2.5 py-1.5">
+                            <span className="font-semibold">Original → Revised:</span>{' '}
+                            <span className="font-hanzi line-through opacity-70">
+                              {entry.previousInput}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="font-hanzi text-sm font-medium text-[var(--ink)] leading-relaxed">
+                          {entry.input}
+                        </div>
+
+                        {entry.aiFeedback && (
+                          <div className="text-[var(--jade-text)]">⇒ {entry.aiFeedback.corrected}</div>
+                        )}
+
+                        {!isExpanded && entry.lintIssues.length > 0 && (
+                          <div className="text-[var(--amber-text)]">
+                            {formatCount(entry.lintIssues.length)} linter{' '}
+                            {entry.lintIssues.length === 1 ? 'note' : 'notes'}
+                          </div>
+                        )}
+
+                        {isExpanded && (
+                          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 space-y-1.5">
+                            {entry.lintIssues.length === 0 ? (
+                              <div className="flex items-center gap-1.5 text-[var(--jade-text)] font-medium">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Clean — 0 issues</span>
+                              </div>
+                            ) : (
+                              entry.lintIssues.map((issue, idx) => (
+                                <div key={`${issue.ruleId}-${idx}`} className="space-y-0.5">
+                                  <div
+                                    className={`flex items-start gap-1.5 font-medium ${
+                                      issue.severity === 'error'
+                                        ? 'text-[var(--seal-text)]'
+                                        : 'text-[var(--amber-text)]'
+                                    }`}
+                                  >
+                                    {issue.severity === 'error' ? (
+                                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                    ) : (
+                                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                    )}
+                                    <span>{issue.message}</span>
+                                  </div>
+                                  <div className="text-[var(--jade-text)] pl-5">
+                                    Fix: {issue.suggestion}
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[var(--border)]/60">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              playMandarinAudio({ text: entry.input, voice: settings.voiceGender })
+                            }
+                            aria-label={`Play audio for ${entry.input}`}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>Listen</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditZaoju(entry)}
+                            aria-label={`Edit saved 造句 for ${entry.targetWord}`}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRecheckZaoju(entry)}
+                            aria-label={`Re-check saved 造句 for ${entry.targetWord}`}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Re-check</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleTogglePinZaoju(entry)}
+                            aria-pressed={Boolean(entry.pinnedToFsrs)}
+                            aria-label={
+                              entry.pinnedToFsrs
+                                ? `Unpin 造句 for ${entry.targetWord} from FSRS`
+                                : `Use 造句 for ${entry.targetWord} in FSRS`
+                            }
+                            className={`inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border transition-colors ${
+                              entry.pinnedToFsrs
+                                ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)] font-semibold'
+                                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--jade-text)] hover:bg-[var(--surface-muted)]'
+                            }`}
+                          >
+                            <Bookmark className="w-3.5 h-3.5" />
+                            <span>{entry.pinnedToFsrs ? 'Pinned to FSRS' : 'Use in FSRS'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteZaoju(entry)}
+                            aria-label={`Delete saved 造句 for ${entry.targetWord}`}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--seal-text)] hover:border-[var(--seal)] hover:bg-[var(--seal-soft)] transition-colors ml-auto"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span className="sr-only sm:not-sr-only">Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-                {zaojuEntries.length > 20 && (
+                {activeZaojuEntries.length > 20 && (
                   <button
                     type="button"
                     onClick={() => setShowAllZaoju((v) => !v)}
                     aria-expanded={showAllZaoju}
                     className="w-full min-h-11 inline-flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] transition-colors"
                   >
-                    {showAllZaoju ? 'Show recent 20' : `Show all (${formatCount(zaojuEntries.length)})`}
+                    {showAllZaoju
+                      ? 'Show recent 20'
+                      : `Show all (${formatCount(activeZaojuEntries.length)})`}
                   </button>
                 )}
               </>

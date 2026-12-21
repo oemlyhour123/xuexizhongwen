@@ -1,6 +1,7 @@
 import { ArrowRight, Check, ChevronRight, ListChecks, Volume2 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { NavTab } from '../components/Layout.tsx';
+import { SealStamp } from '../components/SealStamp.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
   BOOK5_UNITS,
@@ -12,12 +13,14 @@ import {
 import { playMandarinAudio } from '../lib/audio.ts';
 import type { AppSettings, PrereqStatusRecord } from '../lib/db.ts';
 import {
+  buildWritingQueue,
   computeFourStrands,
   type DailyQueueResult,
   type LearningStrand,
   type ReviewLogEntry,
   type StudyRecord,
 } from '../lib/fsrs.ts';
+import { extractHanziChars } from '../lib/strokeGrading.ts';
 import type { LessonData, TextToken, UnitReviewData } from '../types/curriculum.ts';
 
 interface DashboardProps {
@@ -103,6 +106,20 @@ export function Dashboard({
     (r) => r.fsrsCard.stability >= 2 && BOOK5_LEXEME_IDS.has(r.lexemeId)
   ).length;
   const totalLexemes = BOOK5_LEXEME_IDS.size;
+
+  const writingDueCount = useMemo(() => {
+    const now = new Date();
+    return buildWritingQueue(
+      records,
+      {
+        newPerDay: settings.newPerDay,
+        maxReviewsPerDay: settings.maxReviewsPerDay,
+        desiredRetention: settings.desiredRetention,
+      },
+      now,
+      (id) => extractHanziChars(LEXEME_MAP.get(id)?.word ?? '').length > 0
+    ).queue.length;
+  }, [records, settings.newPerDay, settings.maxReviewsPerDay, settings.desiredRetention]);
 
   const lowestStrand = STRAND_META.slice().sort(
     (a, b) => strands[a.key].pct - strands[b.key].pct
@@ -249,7 +266,7 @@ export function Dashboard({
       {/* macOS-style header on canvas */}
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-tight">
+          <h1 className="font-songti text-2xl sm:text-[1.75rem] font-bold text-[var(--ink)] leading-tight tracking-wide">
             中文第五册
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] mt-1">
@@ -349,7 +366,7 @@ export function Dashboard({
         {/* Today's FSRS queue */}
         <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-sm font-semibold text-[var(--ink)]">Today’s FSRS Queue</h2>
+            <h2 className="text-sm font-semibold text-[var(--ink)]">Today's FSRS Queue</h2>
             <span className="text-xs text-[var(--ink-muted)] tabular-nums">
               {formatCount(masteredCount)}/{formatCount(totalLexemes)} mastered
             </span>
@@ -363,7 +380,8 @@ export function Dashboard({
               <span className="text-sm text-[var(--ink-muted)]">cards due</span>
             </div>
             <div className="text-xs text-[var(--ink-muted)] mt-1">
-              {formatCount(queueInfo.newTodayCount)} new today
+              {formatCount(queueInfo.newTodayCount)} new today · {formatCount(writingDueCount)}{' '}
+              writing due
             </div>
             {queueInfo.backlogOverflow > 0 && (
               <p className="text-[0.6875rem] text-[var(--amber-text)] mt-2">
@@ -543,16 +561,17 @@ export function Dashboard({
                   )}
 
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline flex-wrap gap-x-1.5">
+                    <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5">
                       <span className="font-mono text-xs text-[var(--ink-muted)] mr-0.5">
                         L{lesson.number}
                       </span>
-                      <span className="font-hanzi text-base font-semibold text-[var(--ink)]">
+                      <span className="font-songti text-base font-semibold text-[var(--ink)]">
                         {lesson.title}
                       </span>
                       <span className="text-xs text-[var(--ink-muted)] hidden sm:inline">
                         {lesson.titleEn}
                       </span>
+                      {ratio >= 0.8 && <SealStamp label="已掌握" size="sm" className="ml-1" />}
                     </div>
                     <div className="flex items-center gap-2 mt-0.5">
                       <span className="text-[0.6875rem] text-[var(--ink-muted)] tabular-nums">

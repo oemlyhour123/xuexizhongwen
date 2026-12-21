@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronUp, RotateCcw, Volume2 } from 'lucide-react';
+import { getLessonIllustrations } from '../data/lessonIllustrations.ts';
 import { LESSON7_POEMS, POETRY_PARAPHRASES, type PoemMeta } from '../data/poetryParaphrases.ts';
 import {
   shouldShowPinyin,
@@ -17,6 +18,7 @@ export interface PoetryRecitationViewProps {
   scriptMode: ScriptMode;
   pinyinMode: PinyinMode;
   toneColors: boolean;
+  toneColorScope?: 'pinyin-only' | 'hanzi';
   visibilityState: AdaptiveVisibilityState;
   playingSentenceId: string | null;
   onPlaySentence: (sentence: Sentence) => void;
@@ -138,6 +140,7 @@ export function PoetryRecitationView({
   scriptMode,
   pinyinMode,
   toneColors,
+  toneColorScope = 'pinyin-only',
   visibilityState,
   playingSentenceId,
   onPlaySentence,
@@ -173,6 +176,13 @@ export function PoetryRecitationView({
     () => LESSON7_POEMS.find((p) => p.id === activePoemId) ?? LESSON7_POEMS[0],
     [activePoemId]
   );
+
+  const activeIllustration = useMemo(() => {
+    const plates = getLessonIllustrations(lesson.id, activePoem.register);
+    const idx =
+      activePoem.id === 'jiangxue' || activePoem.id === 'zashi' ? 1 : 0;
+    return plates[idx] ?? null;
+  }, [lesson.id, activePoem.id, activePoem.register]);
 
   const sentenceMap = useMemo(() => {
     const map = new Map<string, Sentence>();
@@ -295,13 +305,29 @@ export function PoetryRecitationView({
       </div>
 
       {/* Minimalist literary sheet */}
-      <article className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-6 sm:px-10 py-8 sm:py-10">
-        <header className="text-center mb-8">
+      <article className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-6 sm:px-10 py-8 sm:py-10 reader-page-enter" key={activePoem.id}>
+        <header className="text-center mb-6">
           <h2 className="font-songti text-2xl sm:text-3xl font-semibold text-[var(--ink)]">
             {formatScript(activePoem.title, scriptMode)}
           </h2>
           <p className="text-sm text-[var(--ink-muted)] mt-1.5 font-hanzi">{metaLine}</p>
         </header>
+
+        {activeIllustration && (
+          <figure className="max-w-[460px] mx-auto mb-7 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2">
+            <img
+              src={activeIllustration.src}
+              alt={activeIllustration.alt}
+              width={activeIllustration.width}
+              height={activeIllustration.height}
+              loading="lazy"
+              className="w-full h-auto rounded-lg object-contain dark:brightness-90 dark:contrast-105"
+            />
+            <figcaption className="mt-1.5 text-center text-[0.6875rem] text-[var(--ink-muted)] font-hanzi">
+              {formatScript(activeIllustration.captionZh, scriptMode)} · {activeIllustration.captionEn}
+            </figcaption>
+          </figure>
+        )}
 
         <div className="space-y-6">
           {stanzas.map((stanza) => {
@@ -370,7 +396,7 @@ export function PoetryRecitationView({
                             <ToneColoredWord
                               text={displayChar}
                               tones={[entry.tone]}
-                              enabled={toneColors}
+                              enabled={toneColors && toneColorScope === 'hanzi'}
                               className="leading-[1.35]"
                             />
                           </button>

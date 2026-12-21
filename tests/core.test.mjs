@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import test from 'node:test';
 import {
   BOOK5_LOOK_ALIKES,
@@ -13,12 +13,17 @@ import {
   getHanziInLesson,
   HANZI_BY_CHAR,
   LEXEME_MAP,
+  UNIQUE_PREREQ_CATALOG,
 } from '../src/data/curriculum.ts';
 import {
   buildDailyQueue,
+  buildUnifiedQueue,
+  buildWritingQueue,
   computeFourStrands,
   createInitialRecord,
   gradeRecord,
+  gradeWritingRecord,
+  previewWritingSchedules,
   Rating,
   reviveFsrsCard,
   State,
@@ -45,6 +50,7 @@ import {
   mergePrereqStatus,
   mergeStudyRecords,
   mergeSyncedSettings,
+  mergeZaojuEntries,
 } from '../src/lib/syncMerge.ts';
 import {
   matchToneNumberedPinyin,
@@ -80,7 +86,18 @@ import {
 } from '../src/data/quizBank.ts';
 import { lintZaojuSentence } from '../src/lib/zaojuLinter.ts';
 import { extractHanziChars, gradeStrokePerformance } from '../src/lib/strokeGrading.ts';
-import { getWordVisualCue, VISUAL_CUE_COUNT } from '../src/data/wordVisuals.ts';
+import {
+  CURATED_CONCRETE_CUES,
+  getCuratedConcreteCue,
+  getWordVisualCue,
+  VISUAL_CUE_COUNT,
+} from '../src/data/wordVisuals.ts';
+import { getPrereqContext } from '../src/lib/prereqContext.ts';
+import {
+  buildPlacementTest,
+  buildPlacementUpdates,
+  scorePlacementTest,
+} from '../src/lib/placementTest.ts';
 import {
   alignExampleRuby,
   buildPatternRuby,
@@ -106,6 +123,10 @@ import {
 } from '../src/lib/cloudSync.ts';
 import { formatScript, toTraditional } from '../src/lib/scriptConverter.ts';
 import { LESSON7_POEMS, POETRY_PARAPHRASES } from '../src/data/poetryParaphrases.ts';
+import {
+  LESSON_ILLUSTRATIONS,
+  getLessonIllustrations,
+} from '../src/data/lessonIllustrations.ts';
 
 test('zaojuLinter catches real slide errors', () => {
   const s1 = lintZaojuSentence('这个衣服紧的，我热机了');
@@ -1577,4 +1598,828 @@ test('quiz engine tolerates valid erhua (儿) variants without weakening lexical
     explanation: '',
   };
   assert.equal(isAnswerCorrect(fillYidian, '一 点！'), true);
+});
+
+test('no listening question or English-meaning MCQ leaks visualCueWord across all quizzes and variants', () => {
+  const checkedQuizzes = [];
+  for (const canonical of ALL_QUIZZES) {
+    checkedQuizzes.push(canonical);
+    for (let v = 0; v < QUIZ_VARIANT_COUNT; v++) {
+      const variant = getQuizVariant(canonical.id, v);
+      assert.ok(variant, `${canonical.id} variant ${v} should exist`);
+      checkedQuizzes.push(variant);
+    }
+  }
+
+  let listeningChecked = 0;
+  let meaningMcqChecked = 0;
+  let strokeVisualCount = 0;
+
+  for (const quiz of checkedQuizzes) {
+    for (const q of quiz.questions) {
+      const isListening = q.hskSection === 'listening' || q.skill.includes('Listening');
+      const isMeaningMcq =
+        q.kind === 'mcq' &&
+        /mean|meaning/i.test(q.prompt) &&
+        !q.prompt.includes('Which sentence means');
+
+      if (isListening) {
+        listeningChecked += 1;
+        assert.equal(
+          q.visualCueWord,
+          undefined,
+          `${quiz.id} v${quiz.variant ?? 0}/${q.id} (${q.skill}) must not leak visualCueWord`
+        );
+      }
+      if (isMeaningMcq) {
+        meaningMcqChecked += 1;
+        assert.equal(
+          q.visualCueWord,
+          undefined,
+          `${quiz.id} v${quiz.variant ?? 0}/${q.id} (${q.skill}) must not leak visualCueWord`
+        );
+      }
+      if (q.kind === 'stroke' && q.visualCueWord) {
+        strokeVisualCount += 1;
+      }
+    }
+  }
+
+  assert.ok(listeningChecked > 0, 'Expected listening questions to be checked');
+  assert.ok(meaningMcqChecked > 0, 'Expected meaning MCQs to be checked');
+  assert.ok(strokeVisualCount > 0, 'Expected stroke-recall questions to keep visualCueWord');
+});
+
+test('zaoju linter catches redundant stacked frequency adverbs (Rule 23)', () => {
+  const flagged = lintZaojuSentence('你们每天常常在超市里做什么？');
+  const rule = flagged.find((issue) => issue.ruleId === 'redundant-frequency');
+  assert.ok(rule, 'Expected redundant-frequency tip for 每天常常');
+  assert.equal(rule.severity, 'tip');
+  assert.equal(rule.span, '每天常常');
+
+  const reversed = lintZaojuSentence('他经常天天去图书馆看书。');
+  assert.ok(reversed.some((issue) => issue.ruleId === 'redundant-frequency'));
+
+  const clean = lintZaojuSentence('你们每天在超市里做什么？');
+  assert.equal(
+    clean.some((issue) => issue.ruleId === 'redundant-frequency'),
+    false
+  );
+});
+
+test('mergeZaojuEntries performs LWW edit, pin toggle, and soft-delete tombstone sync', () => {
+  const base = {
+    clientId: 'z-1',
+    lessonId: 'lesson-1',
+    targetWord: '超市',
+    input: '我每天常常去超市。',
+    lintIssues: [],
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+  };
+  const edited = {
+    ...base,
+    input: '我常常去超市。',
+    previousInput: '我每天常常去超市。',
+    pinnedToFsrs: true,
+    lexemeId: 'w-chaoshi',
+    updatedAt: '2026-12-02T10:00:00.000Z',
+  };
+
+  // Remote newer edit & pin wins over older local
+  const mergedEdit = mergeZaojuEntries([base], [edited]);
+  assert.equal(mergedEdit.length, 1);
+  assert.equal(mergedEdit[0].input, '我常常去超市。');
+  assert.equal(mergedEdit[0].previousInput, '我每天常常去超市。');
+  assert.equal(mergedEdit[0].pinnedToFsrs, true);
+  assert.equal(mergedEdit[0].lexemeId, 'w-chaoshi');
+
+  // Local newer unpin wins over older remote pin
+  const unpinned = {
+    ...edited,
+    pinnedToFsrs: false,
+    updatedAt: '2026-12-03T10:00:00.000Z',
+  };
+  const mergedUnpin = mergeZaojuEntries([unpinned], [edited]);
+  assert.equal(mergedUnpin[0].pinnedToFsrs, false);
+
+  // Soft-delete tombstone wins on equal timestamp and newer timestamp
+  const tombstoned = {
+    ...edited,
+    pinnedToFsrs: false,
+    deletedAt: '2026-12-02T10:00:00.000Z',
+    updatedAt: '2026-12-02T10:00:00.000Z',
+  };
+  const mergedTombstone = mergeZaojuEntries([edited], [tombstoned]);
+  assert.equal(mergedTombstone.length, 1);
+  assert.equal(mergedTombstone[0].deletedAt, '2026-12-02T10:00:00.000Z');
+  assert.equal(mergedTombstone[0].pinnedToFsrs, false);
+
+  // Legacy fallback key merges by createdAt|lessonId|targetWord even when input changed
+  const legacyOld = {
+    lessonId: 'lesson-2',
+    targetWord: '衣服',
+    input: '旧句子',
+    lintIssues: [],
+    createdAt: '2026-12-01T00:00:00.000Z',
+  };
+  const legacyNew = {
+    lessonId: 'lesson-2',
+    targetWord: '衣服',
+    input: '新句子',
+    previousInput: '旧句子',
+    lintIssues: [],
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-02T00:00:00.000Z',
+  };
+  const mergedLegacy = mergeZaojuEntries([legacyOld], [legacyNew]);
+  assert.equal(mergedLegacy.length, 1);
+  assert.equal(mergedLegacy[0].input, '新句子');
+});
+
+test('textbook Pinyin mode matches Zhongwen Book 5 pedagogy', () => {
+  const state = {
+    prereqKnownChars: new Set(['我', '去']),
+    prereqNeedsReviewChars: new Set(['买']),
+    masteredLexemeIds: new Set(['w-chaoshi']),
+  };
+
+  const b14Known = { text: '我去', source: 'book1-4' };
+  const b14Unassessed = { text: '今天天气', source: 'book1-4' };
+  const b14Flagged = { text: '去买', source: 'book1-4' };
+  const b5Mastered = { text: '超市', source: 'book5-new', lexemeId: 'w-chaoshi' };
+  const b5New = { text: '漂亮', source: 'book5-new', lexemeId: 'w-piaoliang' };
+  const b5Reading = { text: '兔子', source: 'book5-reading', lexemeId: 'w-tuzi' };
+  const proper = { text: '普林斯顿', source: 'proper' };
+  const punct = { text: '。', source: 'punct' };
+
+  assert.equal(shouldShowPinyin('textbook', b14Known, state), false);
+  assert.equal(shouldShowPinyin('textbook', b14Unassessed, state), false);
+  assert.equal(shouldShowPinyin('textbook', b14Flagged, state), true);
+  assert.equal(shouldShowPinyin('textbook', b5Mastered, state), false);
+  assert.equal(shouldShowPinyin('textbook', b5New, state), true);
+  assert.equal(shouldShowPinyin('textbook', b5Reading, state), true);
+  assert.equal(shouldShowPinyin('textbook', proper, state), true);
+  assert.equal(shouldShowPinyin('textbook', punct, state), false);
+});
+
+test('LESSON_ILLUSTRATIONS covers all 12 lessons and resolves to non-empty WebP files', () => {
+  assert.equal(LESSON_ILLUSTRATIONS.length, 27);
+
+  for (let n = 1; n <= 12; n += 1) {
+    const lessonId = `lesson-${n}`;
+    assert.ok(
+      getLessonIllustrations(lessonId, 'main').length >= 1,
+      `${lessonId} must have at least one main illustration`
+    );
+    assert.ok(
+      getLessonIllustrations(lessonId, 'reading').length >= 1,
+      `${lessonId} must have at least one reading illustration`
+    );
+    assert.deepEqual(getLessonIllustrations(lessonId, 'dialogue'), []);
+    assert.deepEqual(getLessonIllustrations(lessonId, 'adult'), []);
+  }
+
+  for (const plate of LESSON_ILLUSTRATIONS) {
+    assert.match(plate.src, /^\/illustrations\/.+\.webp$/);
+    assert.ok(plate.width > 0 && plate.height > 0);
+    assert.ok(plate.orientation === 'portrait' || plate.orientation === 'landscape');
+    assert.ok(plate.captionZh && plate.captionEn && plate.alt);
+
+    const fileUrl = new URL(`../public${plate.src}`, import.meta.url);
+    assert.equal(existsSync(fileUrl), true, `Missing asset for ${plate.id}: ${plate.src}`);
+    assert.ok(statSync(fileUrl).size > 0, `Empty asset for ${plate.id}: ${plate.src}`);
+  }
+});
+
+test('dual-track FSRS: writing grading & previews never touch the recognition track', () => {
+  const t0 = new Date('2026-12-01T08:00:00.000Z');
+  const base = createInitialRecord('c-衣', t0);
+
+  // Recognition review on Dec 1
+  const recog = gradeRecord(base, Rating.Good, t0, 0.88).updated;
+  assert.equal(recog.writingFsrsCard, undefined);
+  assert.ok(recog.fsrsCard.stability > 0);
+
+  const recogSnapshot = {
+    fsrsCard: JSON.parse(JSON.stringify(recog.fsrsCard)),
+    lapses: recog.lapses,
+    lastReviewedAt: recog.lastReviewedAt,
+    skillStage: recog.skillStage,
+  };
+
+  // previewWritingSchedules schedules from an empty writing card without mutating record
+  const preview = previewWritingSchedules(recog, t0, 0.88);
+  assert.ok(preview[Rating.Good].card);
+  assert.equal(recog.writingFsrsCard, undefined);
+
+  // Writing Good on Dec 2 creates writingFsrsCard only
+  const t1 = new Date('2026-12-02T08:00:00.000Z');
+  const goodWrite = gradeWritingRecord(recog, Rating.Good, t1, 0.88).updated;
+  assert.ok(goodWrite.writingFsrsCard);
+  assert.equal(goodWrite.writingLapses, 0);
+  assert.equal(goodWrite.lastWrittenAt, t1.toISOString());
+  assert.equal(goodWrite.updatedAt, t1.toISOString());
+  assert.deepEqual(JSON.parse(JSON.stringify(goodWrite.fsrsCard)), recogSnapshot.fsrsCard);
+  assert.equal(goodWrite.lapses, recogSnapshot.lapses);
+  assert.equal(goodWrite.lastReviewedAt, recogSnapshot.lastReviewedAt);
+  assert.equal(goodWrite.skillStage, recogSnapshot.skillStage);
+
+  // Writing Again on Dec 3 increments only writingLapses
+  const t2 = new Date('2026-12-03T08:00:00.000Z');
+  const againWrite = gradeWritingRecord(goodWrite, Rating.Again, t2, 0.88).updated;
+  assert.equal(againWrite.writingLapses, 1);
+  assert.equal(againWrite.lastWrittenAt, t2.toISOString());
+  assert.equal(againWrite.lapses, recogSnapshot.lapses);
+  assert.deepEqual(JSON.parse(JSON.stringify(againWrite.fsrsCard)), recogSnapshot.fsrsCard);
+  assert.equal(againWrite.lastReviewedAt, recogSnapshot.lastReviewedAt);
+  assert.equal(againWrite.skillStage, recogSnapshot.skillStage);
+
+  // previewWritingSchedules now runs from the persisted writing card
+  const previewAgain = previewWritingSchedules(againWrite, t2, 0.88);
+  assert.ok(previewAgain[Rating.Good].card);
+  assert.ok(againWrite.writingFsrsCard.due instanceof Date);
+  assert.notEqual(againWrite.writingFsrsCard.state, State.New);
+});
+
+test('buildWritingQueue respects sibling burying, isWritable filter, and recognition-first new ordering', () => {
+  const now = new Date(2026, 11, 15, 9, 0, 0);
+  const yesterday = new Date(2026, 11, 14, 9, 0, 0);
+  const tomorrow = new Date(2026, 11, 16, 9, 0, 0);
+  const earlier = new Date(2026, 11, 1, 9, 0, 0);
+  const today08 = new Date(2026, 11, 15, 8, 0, 0);
+
+  const makeWritingCard = (due, stability, state = State.Review, reps = 2) => {
+    const card = createInitialRecord('tmp', earlier).fsrsCard;
+    card.state = state;
+    card.due = due;
+    card.stability = stability;
+    card.reps = reps;
+    return card;
+  };
+
+  // Unseen new-writing item (recognition never studied)
+  const unseen = createInitialRecord('w-unseen', earlier);
+
+  // Recognized item: recognition studied earlier, writing not yet practiced
+  const recognized = gradeRecord(
+    createInitialRecord('w-recognized', earlier),
+    Rating.Good,
+    earlier,
+    0.88
+  ).updated;
+  assert.ok(recognized.fsrsCard.reps > 0);
+  assert.equal(recognized.writingFsrsCard, undefined);
+
+  // Writing buried today (lastWrittenAt is today)
+  const buried = {
+    ...createInitialRecord('w-buried', earlier),
+    writingFsrsCard: makeWritingCard(yesterday, 1.0),
+    lastWrittenAt: today08.toISOString(),
+  };
+
+  // Due writing review with low stability (urgent)
+  const dueUrgent = {
+    ...recognized,
+    lexemeId: 'w-due-urgent',
+    writingFsrsCard: makeWritingCard(yesterday, 1.0),
+    lastWrittenAt: earlier.toISOString(),
+  };
+  // Due writing review with higher stability (less urgent)
+  const dueCalm = {
+    ...recognized,
+    lexemeId: 'w-due-calm',
+    writingFsrsCard: makeWritingCard(yesterday, 5.0),
+    lastWrittenAt: earlier.toISOString(),
+  };
+  // Future writing review: not due yet
+  const future = {
+    ...recognized,
+    lexemeId: 'w-future',
+    writingFsrsCard: makeWritingCard(tomorrow, 8.0),
+    lastWrittenAt: earlier.toISOString(),
+  };
+  // Non-writable item (excluded by isWritable)
+  const notWritable = createInitialRecord('w-readonly', earlier);
+
+  const records = [unseen, recognized, buried, dueCalm, dueUrgent, future, notWritable];
+  const config = { newPerDay: 5, maxReviewsPerDay: 10, desiredRetention: 0.88 };
+  const queue = buildWritingQueue(records, config, now, (id) => id !== 'w-readonly');
+
+  const ids = queue.queue.map((r) => r.lexemeId);
+  assert.ok(!ids.includes('w-buried'), 'Bury sibling written today');
+  assert.ok(!ids.includes('w-readonly'), 'Filter out non-writable items');
+  assert.ok(!ids.includes('w-future'), 'Future writing reviews are not due');
+  assert.equal(queue.totalDueRaw, 2);
+  assert.equal(queue.reviewedTodayCount, 1);
+
+  // Urgent due review (lower stability) comes before calmer one
+  assert.equal(ids[0], 'w-due-urgent');
+  assert.ok(ids.indexOf('w-due-urgent') < ids.indexOf('w-due-calm'));
+  // Recognized-before-unseen for new writing items
+  assert.ok(ids.indexOf('w-recognized') < ids.indexOf('w-unseen'));
+  assert.equal(ids.length, 4);
+});
+
+test('buildUnifiedQueue interleaves 2 recognition : 1 writing without duplicating lexemeIds in a session', () => {
+  const now = new Date(2026, 11, 15, 9, 0, 0);
+  const yesterday = new Date(2026, 11, 14, 9, 0, 0);
+  const tomorrow = new Date(2026, 11, 16, 9, 0, 0);
+  const earlier = new Date(2026, 11, 1, 9, 0, 0);
+  const today08 = new Date(2026, 11, 15, 8, 0, 0);
+
+  const makeCard = (due, stability, state = State.Review, reps = 3) => {
+    const card = createInitialRecord('tmp', earlier).fsrsCard;
+    card.state = state;
+    card.due = due;
+    card.stability = stability;
+    card.reps = reps;
+    return card;
+  };
+
+  // Recognition-only due items: writing card exists but is not due until tomorrow
+  const recOnly = [1, 2, 3, 4].map((n) => ({
+    ...createInitialRecord(`rec-${n}`, earlier),
+    fsrsCard: makeCard(yesterday, n),
+    lastReviewedAt: earlier.toISOString(),
+    writingFsrsCard: makeCard(tomorrow, 5),
+    lastWrittenAt: earlier.toISOString(),
+  }));
+
+  // Writing-only due items: recognition reviewed today (buried), writing due yesterday
+  const writeOnly = [1, 2, 3].map((n) => ({
+    ...createInitialRecord(`write-${n}`, earlier),
+    fsrsCard: makeCard(tomorrow, 5),
+    lastReviewedAt: today08.toISOString(),
+    writingFsrsCard: makeCard(yesterday, n),
+    lastWrittenAt: earlier.toISOString(),
+  }));
+
+  const config = { newPerDay: 12, maxReviewsPerDay: 60, desiredRetention: 0.88 };
+  const unified = buildUnifiedQueue([...recOnly, ...writeOnly], config, now, () => true);
+
+  assert.deepEqual(
+    unified.items.map((it) => it.track),
+    ['recognition', 'recognition', 'writing', 'recognition', 'recognition', 'writing', 'writing']
+  );
+  assert.equal(unified.items.length, 7);
+
+  // Dual-track duplicate in same session appears only once (recognition wins the slot)
+  const dual = {
+    ...createInitialRecord('dual', earlier),
+    fsrsCard: makeCard(yesterday, 0.5),
+    lastReviewedAt: earlier.toISOString(),
+    writingFsrsCard: makeCard(yesterday, 0.5),
+    lastWrittenAt: earlier.toISOString(),
+  };
+  const recA = {
+    ...createInitialRecord('rec-a', earlier),
+    fsrsCard: makeCard(yesterday, 2),
+    lastReviewedAt: earlier.toISOString(),
+    writingFsrsCard: makeCard(tomorrow, 5),
+    lastWrittenAt: earlier.toISOString(),
+  };
+  const writeA = {
+    ...createInitialRecord('write-a', earlier),
+    fsrsCard: makeCard(tomorrow, 5),
+    lastReviewedAt: today08.toISOString(),
+    writingFsrsCard: makeCard(yesterday, 1),
+    lastWrittenAt: earlier.toISOString(),
+  };
+
+  const unifiedDup = buildUnifiedQueue([dual, recA, writeA], config, now, () => true);
+  const ids = unifiedDup.items.map((it) => it.record.lexemeId);
+  assert.equal(new Set(ids).size, ids.length, 'No duplicate lexemeId inside unified session');
+  assert.equal(ids.filter((id) => id === 'dual').length, 1);
+  assert.equal(unifiedDup.items.find((it) => it.record.lexemeId === 'dual').track, 'recognition');
+  // Each track queue still independently contains the dual-track card
+  assert.ok(unifiedDup.recognitionQueue.queue.some((r) => r.lexemeId === 'dual'));
+  assert.ok(unifiedDup.writingQueue.queue.some((r) => r.lexemeId === 'dual'));
+});
+
+test('mergeStudyRecords merges recognition and writing FSRS tracks independently per device', () => {
+  const base = createInitialRecord('c-服', new Date('2026-12-01T08:00:00.000Z'));
+  const t2 = new Date('2026-12-02T10:00:00.000Z');
+  const t3 = new Date('2026-12-03T10:00:00.000Z');
+  const t4 = new Date('2026-12-04T10:00:00.000Z');
+
+  // Device A updates the recognition track on Dec 2
+  const deviceA = {
+    ...gradeRecord(base, Rating.Good, t2, 0.88).updated,
+    tapCount: 3,
+  };
+  // Device B updates the writing track on Dec 3 (its recognition card is still untouched)
+  const deviceB = {
+    ...gradeWritingRecord(base, Rating.Good, t3, 0.88).updated,
+    tapCount: 1,
+  };
+  assert.equal(deviceA.writingFsrsCard, undefined);
+  assert.equal(deviceB.lastReviewedAt, undefined);
+
+  for (const [local, remote] of [
+    [[deviceA], [deviceB]],
+    [[deviceB], [deviceA]],
+  ]) {
+    const merged = mergeStudyRecords(local, remote);
+    assert.equal(merged.length, 1);
+    const m = merged[0];
+    // Recognition track came from Device A
+    assert.equal(m.skillStage, deviceA.skillStage);
+    assert.equal(m.lapses, deviceA.lapses);
+    assert.equal(m.lastReviewedAt, t2.toISOString());
+    assert.ok(m.fsrsCard.stability > 0);
+    assert.equal(m.fsrsCard.stability, deviceA.fsrsCard.stability);
+    // Writing track came from Device B
+    assert.ok(m.writingFsrsCard, 'Writing track preserved after merge');
+    assert.equal(m.writingFsrsCard.stability, deviceB.writingFsrsCard.stability);
+    assert.equal(m.lastWrittenAt, t3.toISOString());
+    assert.equal(m.writingLapses, 0);
+    // Shared fields
+    assert.equal(m.tapCount, 3);
+    assert.equal(m.updatedAt, t3.toISOString());
+  }
+
+  // Device C later updates only recognition (Dec 4); Device B's older writing track survives
+  const deviceC = {
+    ...gradeRecord(deviceA, Rating.Again, t4, 0.88).updated,
+    tapCount: 5,
+  };
+  const mergedCB = mergeStudyRecords([deviceC], [deviceB]);
+  assert.equal(mergedCB.length, 1);
+  assert.equal(mergedCB[0].lapses, deviceC.lapses);
+  assert.equal(mergedCB[0].lastReviewedAt, t4.toISOString());
+  assert.equal(mergedCB[0].skillStage, deviceC.skillStage);
+  assert.ok(mergedCB[0].writingFsrsCard);
+  assert.equal(mergedCB[0].writingFsrsCard.stability, deviceB.writingFsrsCard.stability);
+  assert.equal(mergedCB[0].lastWrittenAt, t3.toISOString());
+  assert.equal(mergedCB[0].tapCount, 5);
+  assert.equal(mergedCB[0].updatedAt, t4.toISOString());
+});
+
+test('4B: Review quizzes add 改病句 and 短文填空 with valid canonical answers', () => {
+  for (const quiz of REVIEW_QUIZZES) {
+    for (const q of quiz.questions) {
+      assert.equal(
+        isAnswerCorrect(q, q.answer),
+        true,
+        `${quiz.id}/${q.id} canonical answer must grade correct`
+      );
+    }
+  }
+
+  for (const id of ['review-3', 'review-4', 'final-review']) {
+    const quiz = REVIEW_QUIZZES.find((x) => x.id === id);
+    assert.ok(quiz, `${id} should exist`);
+    const corrections = quiz.questions.filter((q) => q.skill === 'Error Correction · 改病句');
+    assert.ok(
+      corrections.length >= 1 && corrections.length <= 3,
+      `${id} needs 1–3 改病句 fill-blank items`
+    );
+    for (const q of corrections) {
+      assert.equal(q.kind, 'fill-blank');
+      assert.match(q.prompt, /修改病句/);
+      assert.ok(q.detail && q.detail.length > 0, `${q.id} must show the flawed sentence`);
+      assert.ok(q.hint === undefined || typeof q.hint === 'string');
+      assert.ok(q.explanation && q.explanation.length > 0);
+      assert.deepEqual(q.acceptedAnswers, [q.answer]);
+      assert.equal(isAnswerCorrect(q, q.answer), true);
+    }
+  }
+  for (const id of ['review-1', 'review-2']) {
+    const quiz = REVIEW_QUIZZES.find((x) => x.id === id);
+    assert.equal(
+      quiz.questions.filter((q) => q.skill === 'Error Correction · 改病句').length,
+      0,
+      `${id} should not synthesize 改病句 items`
+    );
+  }
+
+  const finalReview = REVIEW_QUIZZES.find((x) => x.id === 'final-review');
+  const cloze = finalReview.questions.filter((q) => q.skill === 'Cloze Passage · 短文填空');
+  assert.ok(cloze.length >= 1 && cloze.length <= 4, 'final-review needs 1–4 短文填空 items');
+  for (const q of cloze) {
+    assert.equal(q.kind, 'mcq');
+    assert.ok(q.passageTitle && q.passageText);
+    assert.match(q.passageText, /（\d+）____/, 'passageText should render numbered blanks');
+    assert.ok(q.options.length >= 3, '短文填空 should offer at least 3 choices');
+    assert.ok(q.options.includes(q.answer));
+    assert.ok(q.explanation && q.explanation.length > 0);
+    assert.equal(isAnswerCorrect(q, q.answer), true);
+  }
+  const baseChoicesById = new Map(cloze.map((q) => [q.id, [...q.options].sort()]));
+  for (let v = 0; v < QUIZ_VARIANT_COUNT; v++) {
+    const variantQuiz = v === 0 ? finalReview : getQuizVariant('final-review', v);
+    const variantCloze = variantQuiz.questions.filter(
+      (q) => q.skill === 'Cloze Passage · 短文填空'
+    );
+    assert.equal(variantCloze.length, cloze.length, `final-review v${v} cloze count`);
+    assert.ok(
+      variantCloze.some((q) => q.options.indexOf(q.answer) !== 0),
+      `final-review v${v} 短文填空 options should be shuffled so answers are not all at index 0`
+    );
+    for (const q of variantCloze) {
+      assert.deepEqual([...q.options].sort(), baseChoicesById.get(q.id));
+      assert.equal(isAnswerCorrect(q, q.answer), true);
+    }
+  }
+  for (const quiz of REVIEW_QUIZZES.filter((x) => x.id !== 'final-review')) {
+    assert.equal(
+      quiz.questions.filter((q) => q.skill === 'Cloze Passage · 短文填空').length,
+      0,
+      `${quiz.id} has no clozePassage source`
+    );
+  }
+});
+
+test('4B: curated concrete cues are exact-match only and never heuristically filled', () => {
+  assert.ok(CURATED_CONCRETE_CUES.length >= 30, 'expected a rich concrete cue library');
+  for (const cue of CURATED_CONCRETE_CUES) {
+    assert.equal(cue.concreteness, 'concrete');
+    assert.ok(cue.glyph && cue.glyph.trim().length > 0, `${cue.word} glyph must be non-empty`);
+    const lookedUp = getCuratedConcreteCue(cue.word);
+    assert.ok(lookedUp, `${cue.word} must resolve by exact match`);
+    assert.equal(lookedUp.glyph, cue.glyph);
+    assert.equal(lookedUp.category, cue.category);
+  }
+  for (const unknownWord of ['不是词', '爱', '学习', '你好世界']) {
+    if (!CURATED_CONCRETE_CUES.some((c) => c.word === unknownWord)) {
+      assert.equal(
+        getCuratedConcreteCue(unknownWord),
+        undefined,
+        `${unknownWord} must not resolve through heuristics`
+      );
+    }
+  }
+  // A word that only receives a glyph via the heuristic getWordVisualCue must not leak in.
+  const heuristicOnly = ['学习', '朋友', '老师', '学生'].find(
+    (w) => getWordVisualCue(w).glyph && !CURATED_CONCRETE_CUES.some((c) => c.word === w)
+  );
+  if (heuristicOnly) {
+    assert.equal(getCuratedConcreteCue(heuristicOnly), undefined);
+  }
+});
+
+test('4B: HSK mocks use curated picture-match, Chinese word recognition, masked cloze & error-fix', () => {
+  const isHanziOnly = (s) => /^[\u3400-\u4dbf\u4e00-\u9fff]+$/.test(s);
+
+  for (const exam of HSK_MOCK_EXAMS) {
+    const full = exam.id === 'hsk-book5-full';
+    const perSection = full ? 12 : 8;
+    const pictureTarget = full ? 3 : 2;
+    const part1Count = full ? 5 : 3;
+
+    for (let v = 0; v < QUIZ_VARIANT_COUNT; v++) {
+      const quiz = v === 0 ? exam : getQuizVariant(exam.id, v);
+      assert.ok(quiz, `${exam.id} variant ${v} should exist`);
+
+      const sections = { listening: 0, reading: 0, writing: 0 };
+      for (const q of quiz.questions) sections[q.hskSection] += 1;
+      assert.deepEqual(
+        sections,
+        { listening: perSection, reading: perSection, writing: perSection },
+        `${quiz.id} v${v} section balance`
+      );
+
+      const listening = quiz.questions.filter((q) => q.hskSection === 'listening');
+      for (const q of listening) {
+        assert.equal(q.maxAudioPlays, 2, `${quiz.id}/${q.id} must cap audio at 2 plays`);
+        assert.ok(q.audioText && q.audioText.trim().length > 0, `${quiz.id}/${q.id} needs audioText`);
+        assert.equal(q.visualCueWord, undefined, `${quiz.id}/${q.id} must not leak visualCueWord`);
+      }
+
+      // Part 1a — unlabeled Picture-Match tiles come first
+      const pictureItems = listening.filter((q) => q.optionVisuals);
+      assert.equal(pictureItems.length, pictureTarget, `${quiz.id} v${v} picture-match count`);
+      assert.deepEqual(
+        listening.slice(0, pictureTarget),
+        pictureItems,
+        `${quiz.id} v${v} picture-match must lead the listening section`
+      );
+      for (const q of pictureItems) {
+        assert.equal(q.skill, 'Listening · 听词选图');
+        assert.equal(q.prompt, '听力第一部分 — Listen to the word and choose the matching picture.');
+        assert.equal(q.hskPart, '听力第一部分 · 听词选图');
+        assert.equal(q.options.length, 4);
+        assert.equal(new Set(q.options).size, 4);
+        assert.ok(q.options.includes(q.answer));
+        assert.equal(q.audioText, q.answer);
+        assert.equal(q.visualCueWord, undefined);
+        assert.ok(isHanziOnly(q.answer), `${q.id} answer must be a Chinese word`);
+        assert.ok(getCuratedConcreteCue(q.answer), `${q.answer} needs a curated concrete cue`);
+
+        const glyphs = new Set();
+        for (const opt of q.options) {
+          assert.ok(isHanziOnly(opt), `${q.id} option must be Hanzi-only, got ${opt}`);
+          const visual = q.optionVisuals[opt];
+          assert.ok(visual && visual.glyph && visual.category, `${q.id} missing visual for ${opt}`);
+          const cue = getCuratedConcreteCue(opt);
+          assert.ok(cue, `${q.id} option ${opt} must be curated concrete`);
+          assert.equal(visual.glyph, cue.glyph, `${q.id} glyph must match curated cue`);
+          assert.equal(visual.category, cue.category);
+          glyphs.add(visual.glyph);
+        }
+        assert.equal(glyphs.size, 4, `${q.id} needs 4 distinct glyphs`);
+        assert.equal(Object.keys(q.optionVisuals).length, 4);
+        assert.equal(q.answer, q.options.find((o) => o === q.audioText));
+      }
+
+      // Part 1b — Chinese Word Recognition (no English-definition MCQ)
+      const part1 = listening.filter((q) => q.hskPart?.startsWith('听力第一部分'));
+      assert.equal(part1.length, part1Count, `${quiz.id} v${v} Part 1 count`);
+      const recognition = part1.filter((q) => !q.optionVisuals);
+      assert.equal(recognition.length, part1Count - pictureTarget);
+      for (const q of recognition) {
+        assert.equal(q.skill, 'Listening · 听音辨词');
+        assert.equal(q.prompt, '听力第一部分 — Listen and choose the word you hear.');
+        assert.equal(q.hskPart, '听力第一部分 · 听音辨词');
+        assert.equal(q.options.length, 4);
+        assert.equal(new Set(q.options).size, 4);
+        assert.ok(q.options.every(isHanziOnly), `${q.id} options must be Chinese words only`);
+        assert.ok(q.options.includes(q.answer));
+        assert.equal(q.audioText, q.answer);
+        assert.ok(isHanziOnly(q.answer));
+        assert.equal(q.optionVisuals, undefined);
+        assert.equal(q.visualCueWord, undefined);
+      }
+
+      // Part 3 — 2 real 2-turn dialogue exchanges + single-sentence comprehension
+      const dialogues = listening.filter((q) => q.skill === 'Listening · 短对话理解');
+      assert.equal(dialogues.length, 2, `${quiz.id} v${v} needs 2 short dialogue items`);
+      for (const q of dialogues) {
+        assert.ok(q.hskPart.includes('短对话理解'));
+        const text = (q.audioText ?? '').trim();
+        assert.ok(text.length > 0, `${q.id} dialogue needs audioText`);
+        assert.ok(/\s/.test(text), `${q.id} dialogue should combine two turns`);
+        const sentenceEnds = (text.match(/[。！？!?]/g) ?? []).length;
+        assert.ok(sentenceEnds >= 2, `${q.id} dialogue should contain at least two sentences`);
+        assert.equal(q.options.length, 4);
+        assert.ok(q.options.includes(q.answer));
+      }
+
+      // Reading Part 2 — cloze detail is masked Chinese only; translation stays in explanation
+      const clozeItems = quiz.questions.filter(
+        (q) => q.hskSection === 'reading' && q.hskPart === '阅读第二部分 · 选词填空'
+      );
+      assert.equal(clozeItems.length, full ? 3 : 2, `${quiz.id} v${v} cloze count`);
+      for (const q of clozeItems) {
+        assert.ok(q.detail && q.detail.includes('____'), `${q.id} detail should mask the blank`);
+        assert.equal(
+          /[A-Za-z]/.test(q.detail),
+          false,
+          `${q.id} cloze detail must not include English: ${q.detail}`
+        );
+        assert.match(q.explanation, /[A-Za-z]{3,}/, `${q.id} explanation should keep translation`);
+        assert.equal(q.options.length, 4);
+        assert.ok(q.options.includes(q.answer));
+      }
+
+      // Reading Part 3 — exactly 1 error-fix item
+      const errorFix = quiz.questions.filter(
+        (q) => q.hskSection === 'reading' && q.hskPart === '阅读第三部分 · 改病句/改错别字'
+      );
+      assert.equal(errorFix.length, 1, `${quiz.id} v${v} needs 1 Reading Part 3 error-fix item`);
+    }
+  }
+});
+
+test('4C: prereq context returns compounds and contrasting polyphone readings', () => {
+  const ai = getPrereqContext('爱');
+  assert.equal(ai.isPolyphone, false);
+  assert.ok(Array.isArray(ai.compounds) && ai.compounds.length >= 1);
+  assert.ok(ai.compounds.length <= 3, 'compounds capped at 3');
+  assert.equal(new Set(ai.compounds).size, ai.compounds.length);
+  assert.ok(ai.compounds.every((c) => c.includes('爱')), 'compounds must contain the char');
+  assert.ok(ai.compounds.includes('爱好'));
+
+  const xing = getPrereqContext('行');
+  assert.equal(xing.isPolyphone, true);
+  assert.ok(xing.polyphoneReadings && xing.polyphoneReadings.length >= 2);
+  const pinyins = new Set(xing.polyphoneReadings.map((r) => r.pinyin));
+  assert.ok(pinyins.size >= 2, '行 should expose contrasting readings');
+  assert.ok(xing.polyphoneReadings.every((r) => r.sample && r.sample.includes('行')));
+  const samples = new Set(xing.polyphoneReadings.map((r) => r.sample));
+  assert.ok(samples.size >= 2, 'polyphone readings should show contrasting compounds');
+  assert.ok(xing.compounds.length >= 2 && xing.compounds.length <= 3);
+  assert.equal(new Set(xing.compounds).size, xing.compounds.length);
+
+  const empty = getPrereqContext('');
+  assert.deepEqual(empty.compounds, []);
+  assert.equal(empty.isPolyphone, false);
+});
+
+test('4C: 3-minute placement test builds 28 deterministic items, scores & recommends updates', () => {
+  const items = buildPlacementTest();
+  assert.equal(items.length, 28);
+  for (const book of [1, 2, 3, 4]) {
+    assert.equal(
+      items.filter((it) => it.book === book).length,
+      7,
+      `book ${book} should contribute 7 placement items`
+    );
+  }
+  assert.equal(new Set(items.map((it) => it.char)).size, 28, 'placement chars must be unique');
+
+  for (const it of items) {
+    assert.ok(it.char && it.pinyin && it.gloss);
+    assert.ok([1, 2, 3, 4].includes(it.book));
+    assert.ok(Number.isInteger(it.lesson) && it.lesson >= 1);
+    assert.ok(Array.isArray(it.contextWords));
+    assert.equal(it.options.length, 4, `${it.char} needs 4 options`);
+    assert.equal(new Set(it.options).size, 4, `${it.char} options must be unique`);
+    assert.ok(it.options.includes(it.answer), `${it.char} options must include the answer`);
+    assert.equal(it.answer, `${it.pinyin} — ${it.gloss}`);
+    const [answerPinyin, answerGloss] = it.answer.split(' — ');
+    for (const opt of it.options.filter((o) => o !== it.answer)) {
+      const [pinyin, gloss] = opt.split(' — ');
+      assert.ok(pinyin && gloss, `${it.char} option should be formatted pinyin — gloss`);
+      assert.notEqual(pinyin, answerPinyin, `${it.char} distractor pinyin must differ`);
+      assert.notEqual(gloss, answerGloss, `${it.char} distractor gloss must differ`);
+    }
+  }
+
+  // Deterministic return for the same seed
+  assert.deepEqual(buildPlacementTest(), buildPlacementTest());
+  assert.deepEqual(buildPlacementTest(42), buildPlacementTest(42));
+
+  // Lessons spread early → late within each book
+  for (const book of [1, 2, 3, 4]) {
+    const lessons = items
+      .filter((it) => it.book === book)
+      .map((it) => it.lesson)
+      .sort((a, b) => a - b);
+    assert.ok(
+      lessons[0] < lessons[lessons.length - 1],
+      `book ${book} placement should spread across early/mid/late lessons`
+    );
+  }
+
+  // Score: Books 1 & 3 perfect; Book 2 6/7 (86% → recommended); Book 4 5/7 (71% → not)
+  const answers = {};
+  const wrongChars = [];
+  let book2Wrong = 0;
+  let book4Wrong = 0;
+  for (const it of items) {
+    const wrong = it.options.find((o) => o !== it.answer);
+    if (it.book === 1 || it.book === 3) {
+      answers[it.char] = it.answer;
+    } else if (it.book === 2 && book2Wrong === 0) {
+      answers[it.char] = wrong;
+      book2Wrong += 1;
+      wrongChars.push(it.char);
+    } else if (it.book === 4 && book4Wrong < 2) {
+      answers[it.char] = wrong;
+      book4Wrong += 1;
+      wrongChars.push(it.char);
+    } else {
+      answers[it.char] = it.answer;
+    }
+  }
+
+  const result = scorePlacementTest(items, answers);
+  assert.equal(result.totalItems, 28);
+  assert.equal(result.totalCorrect, 7 + 6 + 7 + 5);
+  assert.deepEqual(result.missedChars, wrongChars);
+  const byBook = Object.fromEntries(result.books.map((b) => [b.book, b]));
+  assert.equal(byBook[1].correct, 7);
+  assert.equal(byBook[1].pct, 100);
+  assert.equal(byBook[1].recommendedKnown, true);
+  assert.equal(byBook[2].correct, 6);
+  assert.equal(byBook[2].total, 7);
+  assert.equal(byBook[2].pct, 86);
+  assert.equal(byBook[2].recommendedKnown, true);
+  assert.equal(byBook[3].correct, 7);
+  assert.equal(byBook[3].recommendedKnown, true);
+  assert.equal(byBook[4].correct, 5);
+  assert.equal(byBook[4].pct, 71);
+  assert.equal(byBook[4].recommendedKnown, false);
+  assert.deepEqual(result.recommendedKnownBooks, [1, 2, 3]);
+
+  // Array-form answers produce the same result
+  const asArray = items.map((it) => answers[it.char]);
+  assert.deepEqual(scorePlacementTest(items, asArray), result);
+
+  // Blank test: nothing recommended, all chars missed
+  const blank = scorePlacementTest(items, {});
+  assert.equal(blank.totalCorrect, 0);
+  assert.deepEqual(blank.recommendedKnownBooks, []);
+  assert.equal(blank.missedChars.length, 28);
+
+  // Build updates: selected known books minus missed → known; missed → review
+  const updates = buildPlacementUpdates(result.recommendedKnownBooks, result.missedChars);
+  assert.deepEqual(updates.reviewChars, wrongChars);
+  assert.equal(new Set(updates.knownChars).size, updates.knownChars.length);
+  const missedInKnownBooks = wrongChars.filter((ch) => {
+    const entry = UNIQUE_PREREQ_CATALOG.find((c) => c.char === ch);
+    return entry && [1, 2, 3].includes(entry.book);
+  });
+  const expectedKnown =
+    UNIQUE_PREREQ_CATALOG.filter((c) => [1, 2, 3].includes(c.book)).length - missedInKnownBooks.length;
+  assert.equal(updates.knownChars.length, expectedKnown);
+  for (const ch of updates.knownChars) {
+    const entry = UNIQUE_PREREQ_CATALOG.find((c) => c.char === ch);
+    assert.ok(entry, `${ch} should exist in the catalog`);
+    assert.ok([1, 2, 3].includes(entry.book), `${ch} must come from a selected known book`);
+    assert.ok(!wrongChars.includes(ch), `${ch} was missed and cannot be marked known`);
+  }
+  assert.equal(wrongChars.some((ch) => updates.knownChars.includes(ch)), false);
 });

@@ -1,6 +1,6 @@
 import HanziWriter from 'hanzi-writer';
-import { Eye, EyeOff, Lightbulb, RotateCcw, ShieldAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Eye, EyeOff, Lightbulb, Play, RotateCcw, ShieldAlert } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { extractHanziChars, gradeStrokePerformance } from '../lib/strokeGrading.ts';
 
@@ -21,6 +21,7 @@ export interface StrokeQuizCanvasProps {
   maskTargetChars?: boolean;
   size?: number;
   disabled?: boolean;
+  replaySignal?: number;
   onComplete?: (summary: StrokeQuizSummary) => void;
 }
 
@@ -41,6 +42,7 @@ function StrokeQuizCanvasInner({
   maskTargetChars = false,
   size = 200,
   disabled = false,
+  replaySignal = 0,
   onComplete,
 }: StrokeQuizCanvasProps) {
   const chars = useMemo(() => extractHanziChars(word), [word]);
@@ -75,6 +77,7 @@ function StrokeQuizCanvasInner({
   const outlineRef = useRef(mode === 'guided');
   const completedRef = useRef(false);
   const animateNextRef = useRef(false);
+  const prevReplaySignalRef = useRef(replaySignal);
 
   // Keep the outline default in sync when the quiz mode changes.
   useEffect(() => {
@@ -233,6 +236,7 @@ function StrokeQuizCanvasInner({
     if (animateNextRef.current) {
       animateNextRef.current = false;
       setStatus('Animating stroke order…');
+      void writer.showOutline();
       void writer.animateCharacter({
         onComplete: () => {
           if (runId === runIdRef.current) startQuiz();
@@ -249,6 +253,53 @@ function StrokeQuizCanvasInner({
       if (writerRef.current === writer) writerRef.current = null;
     };
   }, [chars, charIndex, theme, systemDark, mode, size, disabled, quizNonce, word]);
+
+  const handleReplayStrokes = useCallback(() => {
+    if (disabled || chars.length === 0) return;
+    runIdRef.current += 1;
+    writerRef.current?.cancelQuiz();
+    if (mode === 'recall' && !completedRef.current) {
+      hintsRef.current += 1;
+      setHintsUsed(hintsRef.current);
+    }
+    outlineRef.current = true;
+    setOutlineOn(true);
+    animateNextRef.current = true;
+    if (completedRef.current) {
+      completedRef.current = false;
+      setCompleted(false);
+      setStrokeNum(0);
+      setCharIndex(0);
+    }
+    setStatus('Replaying stroke order…');
+    setQuizNonce((n) => n + 1);
+  }, [disabled, chars.length, mode]);
+
+  useEffect(() => {
+    if (replaySignal > 0 && replaySignal !== prevReplaySignalRef.current) {
+      prevReplaySignalRef.current = replaySignal;
+      handleReplayStrokes();
+    } else {
+      prevReplaySignalRef.current = replaySignal;
+    }
+  }, [replaySignal, handleReplayStrokes]);
+
+  const handleJumpToChar = (targetIdx: number) => {
+    if (disabled || targetIdx < 0 || targetIdx >= chars.length) return;
+    if (!(mode === 'guided' || completedRef.current)) return;
+    runIdRef.current += 1;
+    writerRef.current?.cancelQuiz();
+    animateNextRef.current = false;
+    completedRef.current = false;
+    setCompleted(false);
+    setStrokeNum(0);
+    if (targetIdx === charIndex) {
+      setQuizNonce((n) => n + 1);
+    } else {
+      setCharIndex(targetIdx);
+    }
+    setStatus(`Practicing character ${targetIdx + 1}: ${chars[targetIdx]}`);
+  };
 
   const handleHint = () => {
     if (disabled || completedRef.current) return;
@@ -329,17 +380,33 @@ function StrokeQuizCanvasInner({
           const done = completed || index < charIndex;
           const current = !completed && index === charIndex;
           const label = done || !maskTargetChars ? ch : '?';
+          const canJump = mode === 'guided' || completed;
+          const tileCls = `inline-flex items-center justify-center min-w-[40px] h-10 px-2 rounded-xl border font-hanzi text-xl font-bold transition-colors ${
+            done
+              ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
+              : current
+                ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+          } ${canJump ? 'cursor-pointer hover:border-[var(--accent)]' : ''}`;
+          if (canJump) {
+            return (
+              <button
+                key={`${ch}-${index}`}
+                type="button"
+                onClick={() => handleJumpToChar(index)}
+                aria-current={current ? 'true' : undefined}
+                aria-label={`Jump to character ${index + 1}: ${label} (${done ? 'completed' : 'practice'})`}
+                className={tileCls}
+              >
+                {label}
+              </button>
+            );
+          }
           return (
             <span
               key={`${ch}-${index}`}
               aria-label={`Character ${index + 1}: ${done ? 'completed' : 'not yet written'}`}
-              className={`inline-flex items-center justify-center min-w-[40px] h-10 px-2 rounded-xl border font-hanzi text-xl font-bold ${
-                done
-                  ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                  : current
-                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
-              }`}
+              className={tileCls}
             >
               {label}
             </span>
@@ -399,6 +466,12 @@ function StrokeQuizCanvasInner({
       </p>
 
       <div className="flex flex-wrap items-center justify-center gap-2">
+        <ControlButton
+          onClick={handleReplayStrokes}
+          disabled={disabled}
+          icon={Play}
+          label="Replay Strokes"
+        />
         <ControlButton
           onClick={handleHint}
           disabled={disabled || completed}

@@ -387,6 +387,7 @@ export function App() {
         void signOutSupabase();
       }}
       hideMobileNav={studyFocusMode}
+      immersiveMode={studyFocusMode}
     >
       <Suspense fallback={<PageLoadingFallback />}>
         {activeTab === 'dashboard' && (
@@ -476,6 +477,7 @@ export function App() {
           <ReviewPage
             queueInfo={queueInfo}
             records={records}
+            zaojuEntries={zaojuEntries.filter((e) => !e.deletedAt)}
             settings={settings}
             onRefreshData={refreshData}
             onEnrollLesson={handleEnrollLesson}

@@ -418,5 +418,17 @@ export function lintZaojuSentence(input: string, targetWord?: string): LintIssue
     });
   }
 
+  // 23. Redundant stacked frequency adverbs (e.g., 每天常常, 经常天天)
+  const redundantFreqMatch = text.match(/(每天|天天)(常常|经常|总是)|(常常|经常|总是)(每天|天天)/);
+  if (redundantFreqMatch) {
+    issues.push({
+      severity: 'tip',
+      ruleId: 'redundant-frequency',
+      span: redundantFreqMatch[0],
+      message: '“每天/天天” (every day) and “常常/经常/总是” (often/always) overlap in meaning—choose one for natural phrasing.',
+      suggestion: 'Keep either “每天” (daily routine) or “常常/经常” (general habit), not both together.',
+    });
+  }
+
   return issues;
 }

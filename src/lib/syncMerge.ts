@@ -12,8 +12,11 @@ function compareIsoDesc(a?: string, b?: string): number {
 }
 
 /**
- * Last-Write-Wins merge for FSRS StudyRecords keyed by lexemeId.
- * Tie-breaks on higher FSRS reps, then higher tapCount, then incoming.
+ * Independent dual-track Last-Write-Wins merge for FSRS StudyRecords keyed by lexemeId.
+ * Recognition (`fsrsCard`, `skillStage`, `lapses`, `lastReviewedAt`) and writing
+ * (`writingFsrsCard`, `writingLapses`, `lastWrittenAt`) merge independently using
+ * each track's timestamp so flashcard reviews on one device and stroke practice on
+ * another never overwrite each other.
  */
 export function mergeStudyRecords(
   local: readonly StudyRecord[],
@@ -29,20 +32,76 @@ export function mergeStudyRecords(
       byId.set(incoming.lexemeId, incoming);
       continue;
     }
-    const localTs = existing.updatedAt ?? existing.lastReviewedAt;
-    const remoteTs = incoming.updatedAt ?? incoming.lastReviewedAt;
-    const cmp = compareIsoDesc(remoteTs, localTs);
-    if (cmp > 0) {
-      byId.set(incoming.lexemeId, incoming);
-    } else if (cmp === 0) {
-      const localReps = existing.fsrsCard?.reps ?? 0;
-      const remoteReps = incoming.fsrsCard?.reps ?? 0;
-      if (remoteReps > localReps) {
-        byId.set(incoming.lexemeId, incoming);
-      } else if (remoteReps === localReps && (incoming.tapCount ?? 0) > (existing.tapCount ?? 0)) {
-        byId.set(incoming.lexemeId, incoming);
+
+    // --- Recognition track winner ---
+    const existingHasRec = Boolean(existing.lastReviewedAt);
+    const incomingHasRec = Boolean(incoming.lastReviewedAt);
+    let recWinner: StudyRecord = existing;
+    if (incomingHasRec && !existingHasRec) {
+      recWinner = incoming;
+    } else if (incomingHasRec === existingHasRec) {
+      const localRecTs = existing.lastReviewedAt ?? existing.updatedAt;
+      const remoteRecTs = incoming.lastReviewedAt ?? incoming.updatedAt;
+      const recCmp = compareIsoDesc(remoteRecTs, localRecTs);
+      if (recCmp > 0) {
+        recWinner = incoming;
+      } else if (recCmp === 0) {
+        const localReps = existing.fsrsCard?.reps ?? 0;
+        const remoteReps = incoming.fsrsCard?.reps ?? 0;
+        if (remoteReps > localReps) {
+          recWinner = incoming;
+        }
       }
     }
+
+    // --- Writing track winner ---
+    const existingHasWrite = Boolean(existing.writingFsrsCard || existing.lastWrittenAt);
+    const incomingHasWrite = Boolean(incoming.writingFsrsCard || incoming.lastWrittenAt);
+    let writeWinner: StudyRecord | undefined;
+    if (incomingHasWrite && !existingHasWrite) {
+      writeWinner = incoming;
+    } else if (existingHasWrite && !incomingHasWrite) {
+      writeWinner = existing;
+    } else if (existingHasWrite && incomingHasWrite) {
+      const localWriteTs = existing.lastWrittenAt ?? existing.updatedAt;
+      const remoteWriteTs = incoming.lastWrittenAt ?? incoming.updatedAt;
+      const writeCmp = compareIsoDesc(remoteWriteTs, localWriteTs);
+      if (writeCmp > 0) {
+        writeWinner = incoming;
+      } else if (writeCmp === 0) {
+        const localWReps = existing.writingFsrsCard?.reps ?? 0;
+        const remoteWReps = incoming.writingFsrsCard?.reps ?? 0;
+        writeWinner = remoteWReps > localWReps ? incoming : existing;
+      } else {
+        writeWinner = existing;
+      }
+    }
+
+    const latestUpdatedAt =
+      compareIsoDesc(incoming.updatedAt, existing.updatedAt) > 0
+        ? incoming.updatedAt
+        : existing.updatedAt;
+    const mergedUpdatedAt = [latestUpdatedAt, recWinner.lastReviewedAt, writeWinner?.lastWrittenAt]
+      .filter((v): v is string => Boolean(v))
+      .sort((a, b) => compareIsoDesc(b, a))[0];
+
+    const merged: StudyRecord = {
+      lexemeId: existing.lexemeId,
+      fsrsCard: recWinner.fsrsCard,
+      skillStage: recWinner.skillStage,
+      lapses: recWinner.lapses,
+      tapCount: Math.max(existing.tapCount ?? 0, incoming.tapCount ?? 0),
+      ...(recWinner.lastReviewedAt ? { lastReviewedAt: recWinner.lastReviewedAt } : {}),
+      ...(recWinner.lastErrorType ? { lastErrorType: recWinner.lastErrorType } : {}),
+      ...(writeWinner?.writingFsrsCard ? { writingFsrsCard: writeWinner.writingFsrsCard } : {}),
+      ...(writeWinner?.writingLapses !== undefined
+        ? { writingLapses: writeWinner.writingLapses }
+        : {}),
+      ...(writeWinner?.lastWrittenAt ? { lastWrittenAt: writeWinner.lastWrittenAt } : {}),
+      ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
+    };
+
+    byId.set(incoming.lexemeId, merged);
   }
   return Array.from(byId.values());
 }
@@ -65,8 +124,60 @@ export function mergePrereqStatus(
   return Array.from(byChar.values());
 }
 
+function countDefinedFields(obj: object): number {
+  let count = 0;
+  for (const val of Object.values(obj)) {
+    if (val !== undefined && val !== null) count += 1;
+  }
+  return count;
+}
+
 /**
- * Deduplicating union for append-only logs, quiz attempts, zaoju entries, and item flags.
+ * Last-Write-Wins merge for editable 造句 entries keyed by clientId
+ * (fallback `${createdAt}|${lessonId}|${targetWord}`).
+ * Tie-break prefers tombstoned entries (`deletedAt`) or entries with more populated fields.
+ */
+export function mergeZaojuEntries(
+  local: readonly ZaojuEntry[],
+  remote: readonly ZaojuEntry[]
+): ZaojuEntry[] {
+  const byKey = new Map<string, ZaojuEntry>();
+  const keyOf = (z: ZaojuEntry) =>
+    z.clientId && z.clientId.trim()
+      ? z.clientId
+      : `${z.createdAt}|${z.lessonId}|${z.targetWord}`;
+
+  for (const item of local) {
+    byKey.set(keyOf(item), item);
+  }
+  for (const incoming of remote) {
+    const key = keyOf(incoming);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, incoming);
+      continue;
+    }
+    const existingTs = existing.updatedAt ?? existing.createdAt;
+    const incomingTs = incoming.updatedAt ?? incoming.createdAt;
+    const cmp = compareIsoDesc(incomingTs, existingTs);
+    if (cmp > 0) {
+      byKey.set(key, incoming);
+    } else if (cmp === 0) {
+      if (Boolean(incoming.deletedAt) && !existing.deletedAt) {
+        byKey.set(key, incoming);
+      } else if (
+        Boolean(incoming.deletedAt) === Boolean(existing.deletedAt) &&
+        countDefinedFields(incoming) > countDefinedFields(existing)
+      ) {
+        byKey.set(key, incoming);
+      }
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+/**
+ * Deduplicating union for append-only logs, quiz attempts, and item flags.
  * Uses stable `clientId` first, falling back to `fallbackKey(row)` for legacy entries.
  */
 export function mergeAppendOnly<T extends { clientId?: string }>(
@@ -136,11 +247,7 @@ export function mergeSyncSnapshots(local: SyncSnapshot, remote: Partial<SyncSnap
     remote.reviewLogs ?? [],
     (r) => `${r.timestamp}|${r.lexemeId}|${r.strand}|${r.rating}`
   );
-  const zaojuEntries = mergeAppendOnly(
-    local.zaojuEntries,
-    remote.zaojuEntries ?? [],
-    (z) => `${z.createdAt}|${z.lessonId}|${z.input}`
-  );
+  const zaojuEntries = mergeZaojuEntries(local.zaojuEntries, remote.zaojuEntries ?? []);
   const quizAttempts = mergeAppendOnly(
     local.quizAttempts,
     remote.quizAttempts ?? [],

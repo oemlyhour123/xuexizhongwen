@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  BookOpen,
   Check,
   Eye,
   EyeOff,
@@ -17,6 +18,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { PoetryRecitationView } from '../components/PoetryRecitationView.tsx';
+import { SealStamp } from '../components/SealStamp.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
   getHanziInLesson,
@@ -26,6 +28,10 @@ import {
   LEXEME_MAP,
   resolveLexemeId,
 } from '../data/curriculum.ts';
+import {
+  getLessonIllustrations,
+  type LessonIllustration,
+} from '../data/lessonIllustrations.ts';
 import {
   createShadowingRecorder,
   playMandarinAudio,
@@ -37,6 +43,7 @@ import {
 import {
   db,
   deleteShadowingClip,
+  enrollLessonIntoFsrs,
   getShadowingClipsForLesson,
   logStudyActivity,
   saveShadowingClip,
@@ -89,11 +96,129 @@ const FONT_SIZE_OPTIONS = [
 ];
 
 const PINYIN_MODES: Array<{ id: PinyinMode; label: string }> = [
-  { id: 'new-only', label: 'New 生字 Only' },
+  { id: 'textbook', label: 'Book 5 (生字 + Flagged)' },
   { id: 'adaptive', label: 'Unmastered Only' },
+  { id: 'new-only', label: 'New 生字 Only' },
   { id: 'full', label: 'All' },
   { id: 'off', label: 'Off' },
 ];
+
+const REGISTER_HEADER_LABELS: Record<RegisterTab, { zh: string; en: string }> = {
+  main: { zh: '课文', en: 'Text' },
+  dialogue: { zh: '对话', en: 'Dialogue' },
+  reading: { zh: '阅读', en: 'Reading' },
+  adult: { zh: '成人对话', en: 'Adult' },
+};
+
+const CIRCLED_NUMS = [
+  '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩',
+  '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳',
+];
+
+function sentenceBadgeLabel(index: number): string {
+  return CIRCLED_NUMS[index] ?? String(index + 1);
+}
+
+interface ParagraphGroup {
+  key: string;
+  items: Array<{ sentence: Sentence; index: number }>;
+}
+
+function groupSentencesIntoParagraphs(
+  sentences: Sentence[],
+  lessonId: string,
+  register: RegisterTab
+): ParagraphGroup[] {
+  if (register === 'dialogue' || register === 'adult') {
+    return sentences.map((sentence, index) => ({
+      key: sentence.id,
+      items: [{ sentence, index }],
+    }));
+  }
+
+  // Lesson 6 main text contains two distinct idioms: 守株待兔 (0..2) and 刻舟求剑 (3..4).
+  if (lessonId === 'lesson-6' && register === 'main' && sentences.length === 5) {
+    return [
+      {
+        key: 'l6-idiom-1',
+        items: sentences.slice(0, 3).map((sentence, i) => ({ sentence, index: i })),
+      },
+      {
+        key: 'l6-idiom-2',
+        items: sentences.slice(3, 5).map((sentence, i) => ({ sentence, index: i + 3 })),
+      },
+    ];
+  }
+
+  const sizes: number[] = [];
+  let remaining = sentences.length;
+  while (remaining > 0) {
+    if (remaining === 4) {
+      sizes.push(2, 2);
+      break;
+    }
+    if (remaining === 2) {
+      sizes.push(2);
+      break;
+    }
+    if (remaining === 1) {
+      sizes.push(1);
+      break;
+    }
+    sizes.push(3);
+    remaining -= 3;
+  }
+
+  const groups: ParagraphGroup[] = [];
+  let cursor = 0;
+  for (let g = 0; g < sizes.length; g += 1) {
+    const size = sizes[g];
+    const items = sentences
+      .slice(cursor, cursor + size)
+      .map((sentence, offset) => ({ sentence, index: cursor + offset }));
+    groups.push({ key: items[0]?.sentence.id ?? `p-${g}`, items });
+    cursor += size;
+  }
+  return groups;
+}
+
+function IllustrationPlate({
+  plate,
+  scriptMode,
+  variant,
+  onImageLoad,
+}: {
+  plate: LessonIllustration;
+  scriptMode: ScriptMode;
+  variant: 'float-portrait' | 'centered' | 'grid';
+  onImageLoad?: () => void;
+}) {
+  const layoutClass =
+    variant === 'float-portrait'
+      ? 'sm:float-right sm:ml-6 sm:mb-4 sm:w-[215px] md:w-[245px] max-w-[260px] mx-auto mb-5'
+      : variant === 'centered'
+        ? 'max-w-[500px] mx-auto my-5'
+        : 'w-full';
+
+  return (
+    <figure
+      className={`rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2 ${layoutClass}`}
+    >
+      <img
+        src={plate.src}
+        alt={plate.alt}
+        width={plate.width}
+        height={plate.height}
+        loading="lazy"
+        onLoad={onImageLoad}
+        className="w-full h-auto rounded-lg object-contain dark:brightness-90 dark:contrast-105"
+      />
+      <figcaption className="mt-1.5 text-center text-[0.6875rem] text-[var(--ink-muted)] font-hanzi leading-snug">
+        {formatScript(plate.captionZh, scriptMode)} · {plate.captionEn}
+      </figcaption>
+    </figure>
+  );
+}
 
 export function ReaderPage({
   initialLessonId = 'lesson-1',
@@ -115,8 +240,17 @@ export function ReaderPage({
   const [aaOpen, setAaOpen] = useState(false);
   const [forceProseOnLesson7, setForceProseOnLesson7] = useState(false);
   const [activeSentenceId, setActiveSentenceId] = useState<string | null>(null);
+  const [refTab, setRefTab] = useState<'hanzi' | 'vocab' | 'sentences'>('hanzi');
+  const [isLessonRead, setIsLessonRead] = useState(false);
+  const [justMarkedRead, setJustMarkedRead] = useState(false);
+  const [enrollingLesson, setEnrollingLesson] = useState(false);
+  const [enrollNotice, setEnrollNotice] = useState<string | null>(null);
+  const [revealedRefSentenceIds, setRevealedRefSentenceIds] = useState<Set<string>>(new Set());
 
   const scriptMode: ScriptMode = settings.scriptMode ?? 'simplified';
+  const readerView = settings.readerView ?? 'book';
+  const toneColorScope = settings.toneColorScope ?? 'pinyin-only';
+  const hanziToneColorsEnabled = settings.toneColors && toneColorScope === 'hanzi';
   const readerFontSize = settings.readerFontSize ?? 'md';
   const readerTextClass =
     FONT_SIZE_OPTIONS.find((opt) => opt.id === readerFontSize)?.textClass ?? 'text-[22px]';
@@ -140,8 +274,10 @@ export function ReaderPage({
   } | null>(null);
   const [measureTick, setMeasureTick] = useState(0);
   const playRunRef = useRef(0);
+  const bookProseRef = useRef<HTMLDivElement | null>(null);
   const sentenceTokensRef = useRef<Record<string, HTMLDivElement | null>>({});
   const sentenceArticleRef = useRef<Record<string, HTMLElement | null>>({});
+  const sentenceInlineRef = useRef<Record<string, HTMLSpanElement | null>>({});
 
   const [selectedToken, setSelectedToken] = useState<{
     token: TextToken;
@@ -178,6 +314,27 @@ export function ReaderPage({
 
   useEffect(() => {
     setForceProseOnLesson7(false);
+    setJustMarkedRead(false);
+    setEnrollNotice(null);
+    setRevealedRefSentenceIds(new Set());
+  }, [lessonId]);
+
+  // Check whether the user has already stamped this lesson as read
+  useEffect(() => {
+    let cancelled = false;
+    db.reviewLogs
+      .where('lexemeId')
+      .equals(`read-complete-${lessonId}`)
+      .count()
+      .then((count) => {
+        if (!cancelled) setIsLessonRead(count > 0);
+      })
+      .catch(() => {
+        if (!cancelled) setIsLessonRead(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [lessonId]);
 
   useEffect(() => {
@@ -322,46 +479,60 @@ export function ReaderPage({
     );
   };
 
-  // Measure the active token's box relative to its sentence container
+  // Measure the active token's box relative to its positioned container (Book or Study view)
   useLayoutEffect(() => {
     if (!spokenToken) {
       setBoxRect(null);
       return;
     }
-    const container = sentenceTokensRef.current[spokenToken.sentenceId];
-    const el = container?.querySelector<HTMLElement>(
-      `[data-token-idx="${spokenToken.tokenIdx}"]`
-    );
+    const useBookContainer =
+      readerView === 'book' &&
+      !(lessonId === 'lesson-7' && (register === 'main' || register === 'reading') && !forceProseOnLesson7);
+    const container = useBookContainer
+      ? bookProseRef.current
+      : sentenceTokensRef.current[spokenToken.sentenceId];
+    const selector = useBookContainer
+      ? `[data-sentence-id="${spokenToken.sentenceId}"][data-token-idx="${spokenToken.tokenIdx}"]`
+      : `[data-token-idx="${spokenToken.tokenIdx}"]`;
+    const el = container?.querySelector<HTMLElement>(selector);
     if (!container || !el) {
       setBoxRect(null);
       return;
     }
+    const cRect = container.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
     setBoxRect({
       sentenceId: spokenToken.sentenceId,
       tokenIdx: spokenToken.tokenIdx,
-      left: el.offsetLeft,
-      top: el.offsetTop,
-      width: el.offsetWidth,
-      height: el.offsetHeight,
+      left: eRect.left - cRect.left,
+      top: eRect.top - cRect.top,
+      width: eRect.width,
+      height: eRect.height,
     });
   }, [
     spokenToken,
     measureTick,
     settings.pinyinMode,
     settings.toneColors,
+    toneColorScope,
+    readerView,
     readerFontSize,
     scriptMode,
     register,
     lessonId,
     showAllTranslations,
     revealedIds,
+    activeSentenceId,
     forceProseOnLesson7,
   ]);
 
   // During Play All, keep the active sentence comfortably in view above the floating pill
   useEffect(() => {
     if (!playingSentenceId) return;
-    const el = sentenceArticleRef.current[playingSentenceId];
+    const el =
+      readerView === 'book'
+        ? sentenceInlineRef.current[playingSentenceId]
+        : sentenceArticleRef.current[playingSentenceId];
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const topBand = 132;
@@ -370,7 +541,7 @@ export function ReaderPage({
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
     }
-  }, [playingSentenceId]);
+  }, [playingSentenceId, readerView]);
 
   const handlePlaySentence = async (s: Sentence) => {
     const runId = playRunRef.current + 1;
@@ -713,6 +884,59 @@ export function ReaderPage({
   const isPoetryEligible =
     lessonId === 'lesson-7' && (register === 'main' || register === 'reading');
 
+  const illustrations = useMemo(
+    () => getLessonIllustrations(lessonId, register),
+    [lessonId, register]
+  );
+
+  const paragraphGroups = useMemo(
+    () => groupSentencesIntoParagraphs(sentences, lessonId, register),
+    [sentences, lessonId, register]
+  );
+
+  const lessonEnrollIds = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...lesson.hanzi.map((h) => getHanziLexemeId(h)),
+          ...lesson.vocab.map((v) => v.id),
+        ])
+      ),
+    [lesson]
+  );
+
+  const allLessonEnrolled = useMemo(
+    () => lessonEnrollIds.length > 0 && lessonEnrollIds.every((id) => recordMap.has(id)),
+    [lessonEnrollIds, recordMap]
+  );
+
+  const handleEnrollLexeme = async (lexemeId: string) => {
+    if (recordMap.has(lexemeId)) return;
+    await db.studyRecords.put(createInitialRecord(lexemeId, new Date(), 'recognize'));
+    onRefreshData();
+  };
+
+  const handleEnrollLesson = async () => {
+    setEnrollingLesson(true);
+    setEnrollNotice(null);
+    try {
+      const added = await enrollLessonIntoFsrs(lesson.id);
+      onRefreshData();
+      setEnrollNotice(
+        added > 0 ? `Added ${added} item${added === 1 ? '' : 's'} to FSRS` : 'All enrolled'
+      );
+    } finally {
+      setEnrollingLesson(false);
+    }
+  };
+
+  const handleMarkLessonRead = async () => {
+    await logStudyActivity(`read-complete-${lesson.id}`, 'input', 60, 4);
+    setIsLessonRead(true);
+    setJustMarkedRead(true);
+    onRefreshData();
+  };
+
   const targetSentence =
     sentences.find((s) => s.id === (playingSentenceId ?? loopSentenceId ?? activeSentenceId)) ??
     sentences[0];
@@ -797,8 +1021,46 @@ export function ReaderPage({
           })}
         </div>
 
-        {/* Right Controls: Script Toggle, English Toggle, Aa Popover */}
-        <div className="flex items-center gap-1.5 relative">
+        {/* Right Controls: View Toggle, Script Toggle, English Toggle, Aa Popover */}
+        <div className="flex flex-wrap items-center gap-1.5 relative">
+          <div
+            role="group"
+            aria-label="Reader layout"
+            className="bg-[var(--surface-muted)] p-0.5 rounded-xl inline-flex border border-[var(--border)]"
+          >
+            <button
+              type="button"
+              aria-pressed={readerView === 'book'}
+              onClick={() => onUpdateSettings({ readerView: 'book' })}
+              className={`min-h-[44px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                readerView === 'book'
+                  ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+              }`}
+            >
+              <span className="font-hanzi">{formatScript('书页', scriptMode)}</span>
+              <span>Book</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={readerView === 'study'}
+              onClick={() => {
+                onUpdateSettings({ readerView: 'study' });
+                if (isPoetryEligible && !forceProseOnLesson7) {
+                  setForceProseOnLesson7(true);
+                }
+              }}
+              className={`min-h-[44px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                readerView === 'study'
+                  ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+              }`}
+            >
+              <span className="font-hanzi">{formatScript('逐句', scriptMode)}</span>
+              <span>Study</span>
+            </button>
+          </div>
+
           <div
             role="group"
             aria-label="Chinese script"
@@ -915,6 +1177,8 @@ export function ReaderPage({
                             aria-pressed={active}
                             onClick={() => onUpdateSettings({ pinyinMode: m.id })}
                             className={`min-h-[44px] px-2.5 rounded-xl border text-xs transition-colors ${
+                              m.id === 'textbook' ? 'col-span-2' : ''
+                            } ${
                               active
                                 ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
                                 : 'bg-[var(--surface-muted)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -928,21 +1192,56 @@ export function ReaderPage({
                   </div>
 
                   {/* Tone Colors */}
-                  <button
-                    type="button"
-                    aria-pressed={settings.toneColors}
-                    onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
-                    className={`min-h-[44px] w-full flex items-center justify-between px-3 rounded-xl border text-xs font-medium transition-colors ${
-                      settings.toneColors
-                        ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
-                        : 'bg-[var(--surface-muted)] border-[var(--border)] text-[var(--ink)]'
-                    }`}
-                  >
-                    <span>Tone Colors</span>
-                    <span className="font-mono text-[0.6875rem] uppercase">
-                      {settings.toneColors ? 'On' : 'Off'}
-                    </span>
-                  </button>
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={settings.toneColors}
+                      onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
+                      className={`min-h-[44px] w-full flex items-center justify-between px-3 rounded-xl border text-xs font-medium transition-colors ${
+                        settings.toneColors
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
+                          : 'bg-[var(--surface-muted)] border-[var(--border)] text-[var(--ink)]'
+                      }`}
+                    >
+                      <span>Tone Colors</span>
+                      <span className="font-mono text-[0.6875rem] uppercase">
+                        {settings.toneColors ? 'On' : 'Off'}
+                      </span>
+                    </button>
+
+                    {settings.toneColors && (
+                      <div
+                        role="group"
+                        aria-label="Tone color scope"
+                        className="grid grid-cols-2 gap-1 bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)]"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={toneColorScope === 'pinyin-only'}
+                          onClick={() => onUpdateSettings({ toneColorScope: 'pinyin-only' })}
+                          className={`min-h-[44px] px-2 rounded-lg text-xs transition-colors ${
+                            toneColorScope === 'pinyin-only'
+                              ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                          }`}
+                        >
+                          Pinyin Only
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={toneColorScope === 'hanzi'}
+                          onClick={() => onUpdateSettings({ toneColorScope: 'hanzi' })}
+                          className={`min-h-[44px] px-2 rounded-lg text-xs transition-colors ${
+                            toneColorScope === 'hanzi'
+                              ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                          }`}
+                        >
+                          Full Hanzi
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Voice (HVPT) */}
                   <div className="space-y-1.5">
@@ -1001,15 +1300,463 @@ export function ReaderPage({
             scriptMode={scriptMode}
             pinyinMode={settings.pinyinMode}
             toneColors={settings.toneColors}
+            toneColorScope={toneColorScope}
             visibilityState={visibilityState}
             playingSentenceId={playingSentenceId}
             onPlaySentence={handlePlaySentence}
             onTapToken={handleTapToken}
             onSwitchToStandardReader={() => setForceProseOnLesson7(true)}
           />
+        ) : readerView === 'book' ? (
+          <article
+            key={`${lessonId}-${register}`}
+            className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-5 sm:px-9 py-6 sm:py-8 reader-page-enter"
+          >
+            {/* Running Book Header */}
+            <div className="border-b border-[var(--border)] pb-3 mb-6 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+              <div className="flex flex-wrap items-center gap-2 font-hanzi">
+                <span className="font-songti font-semibold text-[var(--ink)] tracking-wide">
+                  {formatScript('中文 · 第五册', scriptMode)}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{formatScript(`第${lesson.number}课`, scriptMode)}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-hanzi">
+                  {formatScript(REGISTER_HEADER_LABELS[register].zh, scriptMode)}{' '}
+                  <span className="font-sans">{REGISTER_HEADER_LABELS[register].en}</span>
+                </span>
+                {isPoetryEligible && forceProseOnLesson7 && (
+                  <button
+                    type="button"
+                    onClick={() => setForceProseOnLesson7(false)}
+                    className="inline-flex items-center min-h-[36px] px-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold hover:opacity-90 transition-opacity"
+                  >
+                    Poetry Mode
+                  </button>
+                )}
+                {onOpenQuiz && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenQuiz(lessonId)}
+                    className="inline-flex items-center gap-1 min-h-[36px] px-1.5 rounded-lg font-semibold text-[var(--accent-text)] hover:underline"
+                  >
+                    <ListChecks className="w-3.5 h-3.5" />
+                    Lesson Quiz
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Book Title */}
+            <header className="mb-6">
+              <h2 className="font-songti text-2xl sm:text-[1.85rem] font-bold text-[var(--ink)] leading-tight">
+                {formatScript(
+                  register === 'reading'
+                    ? lesson.readingTitle
+                    : register === 'adult'
+                      ? lesson.adultDialogueTitle
+                      : lesson.title,
+                  scriptMode
+                )}
+              </h2>
+              {(register === 'main' || register === 'dialogue') && (
+                <p className="font-mono text-xs text-[var(--accent-text)] mt-1">
+                  {lesson.titlePinyin}
+                </p>
+              )}
+              <p className="text-sm text-[var(--ink-muted)] mt-0.5">
+                {register === 'reading'
+                  ? lesson.readingTitleEn
+                  : register === 'adult'
+                    ? 'Contemporary Adult Dialogue'
+                    : lesson.titleEn}
+              </p>
+            </header>
+
+            {/* Continuous Flowing Prose + Integrated Textbook Illustrations */}
+            <div ref={bookProseRef} className="relative">
+              {playingSentenceId && spokenToken && boxRect && boxRect.sentenceId === playingSentenceId && (
+                <span
+                  aria-hidden="true"
+                  data-testid="reader-running-box"
+                  className="reader-running-box"
+                  style={{
+                    transform: `translate3d(${boxRect.left}px, ${boxRect.top}px, 0)`,
+                    width: boxRect.width,
+                    height: boxRect.height,
+                  }}
+                />
+              )}
+
+              {/* Single Plate (portrait floats beside prose; landscape centers cleanly) */}
+              {illustrations.length === 1 && (
+                <IllustrationPlate
+                  plate={illustrations[0]}
+                  scriptMode={scriptMode}
+                  variant={
+                    illustrations[0].orientation === 'portrait' ? 'float-portrait' : 'centered'
+                  }
+                  onImageLoad={() => setMeasureTick((t) => t + 1)}
+                />
+              )}
+
+              {/* If 2 plates exist and only 1 paragraph, show a balanced 2-up spread */}
+              {illustrations.length >= 2 && paragraphGroups.length < 2 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 my-5">
+                  {illustrations.slice(0, 2).map((plate) => (
+                    <IllustrationPlate
+                      key={plate.id}
+                      plate={plate}
+                      scriptMode={scriptMode}
+                      variant="grid"
+                      onImageLoad={() => setMeasureTick((t) => t + 1)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className={register === 'dialogue' || register === 'adult' ? 'space-y-4' : 'space-y-6'}>
+                {paragraphGroups.map((group, groupIdx) => {
+                  const splitIdx =
+                    lessonId === 'lesson-6' && register === 'main'
+                      ? 1
+                      : Math.ceil(paragraphGroups.length / 2);
+                  const leadingPlate =
+                    illustrations.length >= 2 && paragraphGroups.length >= 2
+                      ? groupIdx === 0
+                        ? illustrations[0]
+                        : groupIdx === splitIdx
+                          ? illustrations[1]
+                          : null
+                      : null;
+
+                  const activeItemInGroup = group.items.find(
+                    ({ sentence }) => sentence.id === activeSentenceId
+                  );
+                  const activeInGroupSentence = activeItemInGroup?.sentence ?? null;
+
+                  return (
+                    <div key={group.key} className="space-y-2.5">
+                      {leadingPlate && (
+                        <div className={groupIdx > 0 ? 'clear-both pt-2' : ''}>
+                          <IllustrationPlate
+                            plate={leadingPlate}
+                            scriptMode={scriptMode}
+                            variant="centered"
+                            onImageLoad={() => setMeasureTick((t) => t + 1)}
+                          />
+                        </div>
+                      )}
+
+                      <div
+                        className={`font-editorial-zh leading-[2.15] text-[var(--ink)] ${readerTextClass} ${
+                          register === 'main' || register === 'reading' ? 'indent-0' : ''
+                        }`}
+                      >
+                        {group.items.map(({ sentence: s, index: sIdx }) => {
+                          const isPlaying = playingSentenceId === s.id;
+                          const isFocused = activeSentenceId === s.id;
+
+                          return (
+                            <span
+                              key={s.id}
+                              ref={(el) => {
+                                sentenceInlineRef.current[s.id] = el;
+                              }}
+                              className={`rounded-lg transition-colors ${
+                                isPlaying
+                                  ? 'bg-[var(--accent-soft)]/30 box-decoration-clone'
+                                  : ''
+                              } ${
+                                register === 'dialogue' || register === 'adult'
+                                  ? 'block'
+                                  : 'inline'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setActiveSentenceId(s.id)}
+                                aria-pressed={isFocused}
+                                aria-label={`Focus sentence ${sIdx + 1}`}
+                                title={`Sentence ${sIdx + 1} — click for audio & translation`}
+                                className={`relative z-[1] inline-flex items-center justify-center align-baseline mr-1 text-[0.75rem] font-sans leading-none px-1 py-0.5 rounded-md transition-colors ${
+                                  isPlaying || isFocused
+                                    ? 'text-[var(--accent-text)] bg-[var(--accent-soft)] font-semibold'
+                                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+                                }`}
+                              >
+                                {sentenceBadgeLabel(sIdx)}
+                              </button>
+
+                              {s.speaker && (
+                                <span className="relative z-[1] text-[0.9em] font-semibold text-[var(--ink-muted)] mr-1 font-hanzi">
+                                  {formatScript(s.speaker, scriptMode)}：
+                                </span>
+                              )}
+
+                              {s.tokens.map((tok, idx) => {
+                                if (tok.source === 'punct') {
+                                  return (
+                                    <span
+                                      key={idx}
+                                      className="relative z-[1] text-[var(--ink)] select-text"
+                                    >
+                                      {formatScript(tok.text, scriptMode)}
+                                    </span>
+                                  );
+                                }
+
+                                const showPy = shouldShowPinyin(
+                                  settings.pinyinMode,
+                                  tok,
+                                  visibilityState
+                                );
+                                const isNewWord =
+                                  tok.source === 'book5-new' || tok.source === 'book5-reading';
+                                const isSelected = selectedToken?.token === tok;
+                                const isSpoken =
+                                  isPlaying &&
+                                  spokenToken?.sentenceId === s.id &&
+                                  spokenToken?.tokenIdx === idx;
+                                const displayText = formatScript(tok.text, scriptMode);
+
+                                return (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    data-sentence-id={s.id}
+                                    data-token-idx={idx}
+                                    onClick={() => {
+                                      setActiveSentenceId(s.id);
+                                      void handleTapToken(tok);
+                                    }}
+                                    aria-current={isSpoken ? 'true' : undefined}
+                                    title={
+                                      tok.sandhi
+                                        ? `Tone sandhi: ${tok.pinyin} → ${tok.sandhi}`
+                                        : undefined
+                                    }
+                                    className={`group relative z-[1] inline-flex flex-col items-center align-bottom px-[1px] rounded-md transition-colors leading-none ${
+                                      isSelected
+                                        ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
+                                        : 'hover:bg-[var(--surface-muted)]'
+                                    }`}
+                                  >
+                                    {showPy && (
+                                      <span
+                                        className={`text-[0.65rem] font-mono leading-none mb-0.5 whitespace-nowrap ${
+                                          settings.toneColors
+                                            ? `tone-${tok.tones[0] ?? 5}`
+                                            : 'text-[var(--ink-muted)]'
+                                        }`}
+                                      >
+                                        {tok.pinyin}
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`leading-[1.35] ${
+                                        tok.sandhi
+                                          ? 'underline decoration-dotted decoration-[var(--accent)] underline-offset-4'
+                                          : isNewWord
+                                            ? 'underline decoration-[var(--ink-muted)]/35 decoration-1 underline-offset-4'
+                                            : ''
+                                      }`}
+                                    >
+                                      <ToneColoredWord
+                                        text={displayText}
+                                        tones={tok.tones}
+                                        enabled={hanziToneColorsEnabled}
+                                      />
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                              {register === 'main' || register === 'reading' ? ' ' : null}
+                            </span>
+                          );
+                        })}
+                      </div>
+
+                      {/* Paragraph English Translations when global English toggle is ON */}
+                      {showAllTranslations && (
+                        <div className="clear-both rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2.5 space-y-1.5 text-sm text-[var(--ink-muted)] leading-relaxed">
+                          {group.items.map(({ sentence: s, index: sIdx }) => (
+                            <p key={s.id} className="flex items-baseline gap-2">
+                              <span className="text-xs font-sans text-[var(--accent-text)] shrink-0">
+                                {sentenceBadgeLabel(sIdx)}
+                              </span>
+                              <span>
+                                {s.speaker ? `${formatScript(s.speaker, scriptMode)}: ` : ''}
+                                {s.translation}
+                              </span>
+                            </p>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Single Contextual Active-Sentence Bar */}
+                      {activeInGroupSentence && (() => {
+                        const s = activeInGroupSentence;
+                        const sIdx = activeItemInGroup!.index;
+                        const isPlaying = playingSentenceId === s.id;
+                        const isLooping = loopSentenceId === s.id;
+                        const showTr = !showAllTranslations && revealedIds.has(s.id);
+                        const recordedAudio = recordedUrls[s.id];
+
+                        return (
+                          <div className="clear-both rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)]">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[var(--ink)] font-semibold mr-1">
+                                  {sentenceBadgeLabel(sIdx)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePlaySentence(s)}
+                                  className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] font-medium transition-colors"
+                                >
+                                  <Volume2 className="w-3.5 h-3.5" />
+                                  Listen
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleLoop(s)}
+                                  aria-pressed={isLooping}
+                                  className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg font-medium transition-colors ${
+                                    isLooping
+                                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                                      : 'hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
+                                  }`}
+                                >
+                                  <Repeat className="w-3.5 h-3.5" />
+                                  {isLooping ? 'Looping' : 'A-B Loop'}
+                                </button>
+                                {asrSupported && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCheckPronunciation(s)}
+                                    disabled={listeningForId === s.id}
+                                    className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] font-medium disabled:opacity-60 transition-colors"
+                                  >
+                                    <Mic className="w-3.5 h-3.5" />
+                                    {listeningForId === s.id ? 'Listening…' : 'Check pron.'}
+                                  </button>
+                                )}
+                                {isPlaying && timingSource === 'manifest' && (
+                                  <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade-text)] text-[0.6875rem] font-semibold">
+                                    Word-aligned
+                                  </span>
+                                )}
+                                {recordedAudio && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void new Audio(recordedAudio).play()}
+                                    className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg bg-[var(--amber-soft)] text-[var(--amber-text)] text-xs font-semibold"
+                                  >
+                                    <Play className="w-3 h-3" />
+                                    Play Mine
+                                  </button>
+                                )}
+                              </div>
+
+                              {!showAllTranslations && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRevealedIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(s.id)) next.delete(s.id);
+                                      else next.add(s.id);
+                                      return next;
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] text-xs transition-colors"
+                                >
+                                  {showTr ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                  {showTr ? 'Hide English' : 'Translate'}
+                                </button>
+                              )}
+                            </div>
+
+                            {showTr && (
+                              <p className="text-sm text-[var(--ink-muted)] border-t border-[var(--border)] pt-2">
+                                {s.translation}
+                              </p>
+                            )}
+
+                            {pronResults[s.id] && (
+                              <div className="rounded-lg bg-[var(--surface)] border border-[var(--border)] px-3 py-2 text-xs space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold text-[var(--ink)]">
+                                    Pronunciation hint: {pronResults[s.id].score}% match
+                                    {pronResults[s.id].usedPinyin ? ' (pinyin recognized)' : ''}
+                                  </span>
+                                  <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                                    Rough ASR hint, not a graded score
+                                  </span>
+                                </div>
+                                <div className="text-[var(--ink-muted)]">
+                                  Heard: {pronResults[s.id].transcript || '(nothing)'}
+                                </div>
+                                {pronResults[s.id].missing.length > 0 && (
+                                  <div className="text-[var(--amber-text)]">
+                                    Missing: {pronResults[s.id].missing.join(' ')}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {savedClips
+                              .filter((c) => c.sentenceId === s.id)
+                              .slice(0, 3)
+                              .map((clip) => (
+                                <div
+                                  key={clip.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-1.5 text-[0.6875rem]"
+                                >
+                                  <span className="text-[var(--ink-muted)]">
+                                    Saved clip · {new Date(clip.createdAt).toLocaleDateString()}
+                                    {typeof clip.score === 'number' ? ` · ${clip.score}% hint` : ''}
+                                    {clip.transcript ? ` · “${clip.transcript}”` : ''}
+                                  </span>
+                                  <span className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => playClipBlob(clip)}
+                                      className="min-h-[44px] px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] font-semibold"
+                                    >
+                                      Play saved
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteClip(clip.id)}
+                                      className="min-h-[44px] px-3 rounded-lg border border-[var(--border)] text-[var(--seal-text)] font-semibold"
+                                      aria-label="Delete saved clip"
+                                    >
+                                      Delete
+                                    </button>
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="clear-both" />
+            </div>
+          </article>
         ) : (
           <>
-            {/* Quiet Editorial Header */}
+            {/* Quiet Editorial Header (Study View) */}
             <header className="px-1 flex flex-wrap items-end justify-between gap-3">
               <div>
                 <h2 className="font-hanzi text-2xl sm:text-[1.75rem] font-semibold text-[var(--ink)] leading-tight">
@@ -1052,7 +1799,7 @@ export function ReaderPage({
               </div>
             </header>
 
-            {/* Single Calm Editorial Sheet */}
+            {/* Single Calm Editorial Sheet (Study View) */}
             <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
               {sentences.map((s) => {
                 const isPlaying = playingSentenceId === s.id;
@@ -1171,7 +1918,7 @@ export function ReaderPage({
                               <ToneColoredWord
                                 text={displayText}
                                 tones={tok.tones}
-                                enabled={settings.toneColors}
+                                enabled={hanziToneColorsEnabled}
                               />
                             </span>
                           </button>
@@ -1316,20 +2063,417 @@ export function ReaderPage({
                 );
               })}
             </div>
-
-            <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1 text-[0.6875rem] text-[var(--ink-muted)]">
-              <summary className="cursor-pointer min-h-[44px] flex items-center text-xs font-medium text-[var(--ink)]">
-                Shadowing &amp; pronunciation privacy
-              </summary>
-              <p className="pb-3 leading-relaxed">
-                Shadowing clips stay on this device in IndexedDB when “Save clips” is on (Settings)
-                and are not included in JSON backups or WebDAV sync. Pronunciation checks use the
-                browser’s speech service (it may send audio to that service), are not available in
-                every browser, and are rough hints, not graded scores.
-              </p>
-            </details>
           </>
         )}
+
+        {/* End-of-Lesson Textbook Reference Sheet (生字 · 词语 · 句子) */}
+        <section
+          aria-label="End-of-lesson reference sheet"
+          className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-[var(--accent-text)]" aria-hidden="true" />
+                <h3 className="font-songti text-lg font-semibold text-[var(--ink)]">
+                  {formatScript('课后生字 · 词语 · 句子', scriptMode)}
+                </h3>
+              </div>
+              <p className="text-xs text-[var(--ink-muted)]">
+                End-of-lesson reference sheet · Lesson {lesson.number}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {allLessonEnrolled ? (
+                <span className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl bg-[var(--jade-soft)] text-[var(--jade-text)] text-xs font-semibold">
+                  <Check className="w-3.5 h-3.5" />
+                  All enrolled
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={enrollingLesson}
+                  onClick={() => void handleEnrollLesson()}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-xs font-semibold text-[var(--ink)] disabled:opacity-60 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {enrollingLesson ? 'Enrolling…' : 'Enroll Lesson to FSRS'}
+                </button>
+              )}
+
+              {isLessonRead ? (
+                <div className="inline-flex items-center gap-2 min-h-[44px] px-2">
+                  <SealStamp
+                    label={formatScript('已读', scriptMode)}
+                    size="md"
+                    animate={justMarkedRead}
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleMarkLessonRead()}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-90 transition-opacity"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Mark Lesson Read
+                </button>
+              )}
+            </div>
+          </div>
+
+          {enrollNotice && !allLessonEnrolled && (
+            <p className="text-xs text-[var(--jade-text)]">{enrollNotice}</p>
+          )}
+
+          {/* 3 Reference Tabs */}
+          <div
+            role="tablist"
+            aria-label="Lesson reference tabs"
+            className="bg-[var(--surface-muted)] p-1 rounded-xl inline-flex flex-wrap gap-0.5 border border-[var(--border)]"
+          >
+            {(
+              [
+                {
+                  id: 'hanzi' as const,
+                  label: `${formatScript('生字', scriptMode)} Characters`,
+                  count: lesson.hanzi.length + lesson.readingHanzi.length,
+                },
+                {
+                  id: 'vocab' as const,
+                  label: `${formatScript('词语', scriptMode)} Words`,
+                  count: lesson.vocab.length + lesson.readingVocab.length,
+                },
+                {
+                  id: 'sentences' as const,
+                  label: `${formatScript('句子', scriptMode)} Key Sentences`,
+                  count: lesson.keySentences.length,
+                },
+              ]
+            ).map((tab) => {
+              const active = refTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setRefTab(tab.id)}
+                  className={`min-h-[44px] px-3 rounded-lg text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                  }`}
+                >
+                  <span className="font-hanzi">{tab.label}</span>
+                  <span className="font-mono text-[0.6875rem] opacity-75 tabular-nums">
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tab Panel: 生字 Characters */}
+          {refTab === 'hanzi' && (
+            <div className="space-y-4">
+              {[
+                { label: `${formatScript('课文生字', scriptMode)} · Main Characters`, items: lesson.hanzi },
+                ...(lesson.readingHanzi.length > 0
+                  ? [
+                      {
+                        label: `${formatScript('阅读生字', scriptMode)} · Reading Characters`,
+                        items: lesson.readingHanzi,
+                      },
+                    ]
+                  : []),
+              ].map((group) => (
+                <div key={group.label} className="space-y-2.5">
+                  <div className="text-xs font-medium text-[var(--ink-muted)] font-hanzi">
+                    {group.label}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {group.items.map((h) => {
+                      const lexId = getHanziLexemeId(h);
+                      const inFsrs = recordMap.has(lexId);
+                      const displayChar = formatScript(h.char, scriptMode);
+                      const showTradHint = h.traditional && h.traditional !== h.char;
+
+                      return (
+                        <div
+                          key={`${group.label}-${lexId}`}
+                          className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="flex items-start gap-3">
+                            <div className="w-12 h-12 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center shrink-0 font-kaiti text-2xl text-[var(--ink)]">
+                              {displayChar}
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-baseline gap-2">
+                                <span
+                                  className={`font-mono text-xs font-semibold ${
+                                    settings.toneColors
+                                      ? `tone-${h.tone}`
+                                      : 'text-[var(--accent-text)]'
+                                  }`}
+                                >
+                                  {h.pinyin}
+                                </span>
+                                {showTradHint && (
+                                  <span className="text-[0.6875rem] font-hanzi text-[var(--ink-muted)]">
+                                    繁 {h.traditional}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-[var(--ink)] leading-snug">{h.gloss}</p>
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[0.6875rem] text-[var(--ink-muted)] font-hanzi">
+                                  {h.radical} · {h.radicalName}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-[var(--border)]">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void playMandarinAudio({ text: h.char, voice, rate })
+                                }
+                                aria-label={`Play pronunciation of ${h.char}`}
+                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                              >
+                                <Volume2 className="w-3.5 h-3.5" />
+                              </button>
+                              {inFsrs ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--jade-soft)] text-[var(--jade-text)] text-[0.6875rem] font-semibold">
+                                  <Check className="w-3 h-3" />
+                                  In FSRS
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleEnrollLexeme(lexId)}
+                                  className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] text-[0.6875rem] font-semibold hover:opacity-90"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  FSRS
+                                </button>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => onOpenInHanziLab(h.char, lesson.id)}
+                              className="inline-flex items-center gap-1 min-h-[44px] px-2 rounded-lg text-xs font-medium text-[var(--accent-text)] hover:underline"
+                            >
+                              <span>Hanzi Lab</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Tab Panel: 词语 Words */}
+          {refTab === 'vocab' && (
+            <div className="space-y-4">
+              {[
+                { label: `${formatScript('课文词语', scriptMode)} · Core Vocabulary`, items: lesson.vocab },
+                ...(lesson.readingVocab.length > 0
+                  ? [
+                      {
+                        label: `${formatScript('阅读词语', scriptMode)} · Reading Vocabulary`,
+                        items: lesson.readingVocab,
+                      },
+                    ]
+                  : []),
+              ].map((group) => (
+                <div key={group.label} className="space-y-2">
+                  <div className="text-xs font-medium text-[var(--ink-muted)] font-hanzi">
+                    {group.label}
+                  </div>
+                  <div className="divide-y divide-[var(--border)] rounded-xl bg-[var(--bg)] border border-[var(--border)] overflow-hidden">
+                    {group.items.map((v) => {
+                      const inFsrs = recordMap.has(v.id);
+                      const displayWord = formatScript(v.word, scriptMode);
+
+                      return (
+                        <div
+                          key={v.id}
+                          className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-baseline gap-2">
+                              <span className="font-hanzi text-base font-semibold text-[var(--ink)]">
+                                {displayWord}
+                              </span>
+                              <span
+                                className={`font-mono text-xs ${
+                                  settings.toneColors
+                                    ? `tone-${v.tones[0] ?? 5}`
+                                    : 'text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {v.pinyin}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                                {v.pos}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[var(--ink-muted)] leading-snug">
+                              {v.gloss}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void playMandarinAudio({ text: v.word, voice, rate })
+                              }
+                              aria-label={`Play pronunciation of ${v.word}`}
+                              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                            >
+                              <Volume2 className="w-3.5 h-3.5" />
+                            </button>
+                            {inFsrs ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--jade-soft)] text-[var(--jade-text)] text-[0.6875rem] font-semibold">
+                                <Check className="w-3 h-3" />
+                                In FSRS
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleEnrollLexeme(v.id)}
+                                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] text-[0.6875rem] font-semibold hover:opacity-90"
+                              >
+                                <Plus className="w-3 h-3" />
+                                FSRS
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Tab Panel: 句子 Key Sentences */}
+          {refTab === 'sentences' && (
+            <div className="divide-y divide-[var(--border)] rounded-xl bg-[var(--bg)] border border-[var(--border)] overflow-hidden">
+              {lesson.keySentences.map((ks) => {
+                const showTr = showAllTranslations || revealedRefSentenceIds.has(ks.id);
+                const isPlaying = playingSentenceId === ks.id;
+
+                return (
+                  <div key={ks.id} className="px-4 py-3.5 space-y-2">
+                    <div className="flex flex-wrap items-end gap-x-0.5 gap-y-1.5 font-editorial-zh text-lg leading-[1.95]">
+                      {ks.tokens.map((tok, idx) => {
+                        if (tok.source === 'punct') {
+                          return (
+                            <span key={idx} className="text-[var(--ink-muted)]">
+                              {formatScript(tok.text, scriptMode)}
+                            </span>
+                          );
+                        }
+                        const showPy = shouldShowPinyin(
+                          settings.pinyinMode,
+                          tok,
+                          visibilityState
+                        );
+                        return (
+                          <span key={idx} className="inline-flex flex-col items-center leading-none px-[1px]">
+                            {showPy && (
+                              <span
+                                className={`text-[0.65rem] font-mono leading-none mb-0.5 ${
+                                  settings.toneColors
+                                    ? `tone-${tok.tones[0] ?? 5}`
+                                    : 'text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {tok.pinyin}
+                              </span>
+                            )}
+                            <span className="leading-[1.35]">
+                              <ToneColoredWord
+                                text={formatScript(tok.text, scriptMode)}
+                                tones={tok.tones}
+                                enabled={hanziToneColorsEnabled}
+                              />
+                            </span>
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
+                      <button
+                        type="button"
+                        onClick={() => void handlePlaySentence(ks)}
+                        className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg font-medium transition-colors ${
+                          isPlaying
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                            : 'hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        Listen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRevealedRefSentenceIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(ks.id)) next.delete(ks.id);
+                            else next.add(ks.id);
+                            return next;
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors"
+                      >
+                        {showTr ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        {showTr ? 'Hide English' : 'Translate'}
+                      </button>
+                    </div>
+
+                    {showTr && (
+                      <p className="text-sm text-[var(--ink-muted)] pt-1 border-t border-[var(--border)]">
+                        {ks.translation}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1 text-[0.6875rem] text-[var(--ink-muted)]">
+          <summary className="cursor-pointer min-h-[44px] flex items-center text-xs font-medium text-[var(--ink)]">
+            Shadowing &amp; pronunciation privacy
+          </summary>
+          <p className="pb-3 leading-relaxed">
+            Shadowing clips stay on this device in IndexedDB when “Save clips” is on (Settings)
+            and are not included in JSON backups or WebDAV sync. Pronunciation checks use the
+            browser's speech service (it may send audio to that service), are not available in
+            every browser, and are rough hints, not graded scores.
+          </p>
+        </details>
       </div>
 
       {/* Bottom Floating Audio Pill (Apple Podcasts-style) */}

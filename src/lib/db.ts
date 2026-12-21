@@ -1,16 +1,20 @@
 import Dexie, { type Table } from 'dexie';
-import { ALL_LESSONS, BOOK5_UNITS, getHanziLexemeId } from '../data/curriculum.ts';
+import { ALL_LESSONS, BOOK5_UNITS, getHanziLexemeId, resolveLexemeId } from '../data/curriculum.ts';
 import {
   aggregateQuizOutcomes,
   createInitialRecord,
+  formatIntervalShort,
   gradeRecord,
+  gradeWritingRecord,
   reviveFsrsCard,
   Rating,
+  type Grade,
   type LearningStrand,
   type QuizOutcome,
   type ReviewLogEntry,
   type StudyRecord,
 } from './fsrs.ts';
+import { gradeStrokePerformance } from './strokeGrading.ts';
 import {
   CURRENT_BACKUP_SCHEMA_VERSION,
   mergeImportedSettings,
@@ -33,21 +37,30 @@ export interface PrereqStatusRecord {
 export interface ZaojuEntry {
   id?: number;
   clientId?: string;
+  lexemeId?: string;
   lessonId: string;
   targetWord: string;
   input: string;
+  previousInput?: string;
   lintIssues: LintIssue[];
   aiFeedback?: {
     corrected: string;
     explanation: string;
   };
+  pinnedToFsrs?: boolean;
   createdAt: string;
+  updatedAt?: string;
+  deletedAt?: string;
 }
 
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system';
   pinyinMode: PinyinMode;
   toneColors: boolean;
+  /** Whether tone colors tint only Pinyin ruby (calm prose) or both Hanzi and Pinyin. */
+  toneColorScope?: 'pinyin-only' | 'hanzi';
+  /** Reader layout mode: continuous textbook spread vs sentence-by-sentence study cards. */
+  readerView?: 'book' | 'study';
   scriptMode: 'simplified' | 'traditional';
   readerFontSize: 'sm' | 'md' | 'lg';
   /** Show dual-coding word visual cues on review card fronts/backs. */
@@ -102,8 +115,10 @@ export function makeClientId(): string {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
-  pinyinMode: 'adaptive',
+  pinyinMode: 'textbook',
   toneColors: true,
+  toneColorScope: 'pinyin-only',
+  readerView: 'book',
   scriptMode: 'simplified',
   readerFontSize: 'md',
   reviewShowVisuals: true,
@@ -346,6 +361,38 @@ export async function applyQuizOutcomesToFsrs(
   return { updated, correct, missed };
 }
 
+/**
+ * Records a completed stroke-writing attempt into the independent writing FSRS track.
+ * Never mutates recognition-track `fsrsCard`, `lapses`, `lastReviewedAt`, or `skillStage`.
+ */
+export async function recordStrokePracticeResult(
+  lexemeId: string,
+  mistakes: number,
+  charCount: number,
+  hintsUsed: number,
+  desiredRetention = 0.88
+): Promise<{ updated: StudyRecord; rating: Grade; nextInterval: string }> {
+  const now = new Date();
+  const existing = await db.studyRecords.get(lexemeId);
+  const record = existing ?? createInitialRecord(lexemeId, now, 'recognize');
+  const suggested = gradeStrokePerformance(mistakes, charCount, hintsUsed).suggestedRating;
+  const ratingMap: Record<1 | 2 | 3 | 4, Grade> = {
+    1: Rating.Again,
+    2: Rating.Hard,
+    3: Rating.Good,
+    4: Rating.Easy,
+  };
+  const rating = ratingMap[suggested];
+  const { updated } = gradeWritingRecord(record, rating, now, desiredRetention);
+  await db.studyRecords.put(updated);
+  await logStudyActivity(lexemeId, 'language', 12, rating);
+  return {
+    updated,
+    rating,
+    nextInterval: formatIntervalShort(updated.writingFsrsCard!.due, now),
+  };
+}
+
 export async function saveShadowingClip(clip: ShadowingClipRecord): Promise<number> {
   return db.shadowingClips.add(clip);
 }
@@ -397,6 +444,65 @@ export async function deleteItemFlag(id: number): Promise<void> {
   await db.itemFlags.delete(id);
 }
 
+export async function updateZaojuEntry(
+  id: number,
+  patch: Partial<Omit<ZaojuEntry, 'id'>>
+): Promise<void> {
+  await db.zaojuEntries.update(id, {
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function deleteZaojuEntry(id: number): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await db.zaojuEntries.update(id, {
+    deletedAt: nowIso,
+    updatedAt: nowIso,
+    pinnedToFsrs: false,
+  });
+}
+
+export async function restoreZaojuEntry(id: number): Promise<void> {
+  await db.zaojuEntries.update(id, {
+    deletedAt: undefined,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function toggleZaojuPinToFsrs(id: number, pinned: boolean): Promise<void> {
+  await db.transaction('rw', db.zaojuEntries, async () => {
+    const entry = await db.zaojuEntries.get(id);
+    if (!entry) return;
+    const lexemeId = entry.lexemeId ?? resolveLexemeId(entry.targetWord);
+    const nowIso = new Date().toISOString();
+
+    if (pinned) {
+      const siblings = await db.zaojuEntries
+        .filter((e) => {
+          if (e.id === id || !e.pinnedToFsrs) return false;
+          if (lexemeId && e.lexemeId === lexemeId) return true;
+          return Boolean(entry.targetWord && e.targetWord === entry.targetWord);
+        })
+        .toArray();
+      for (const sib of siblings) {
+        if (sib.id !== undefined) {
+          await db.zaojuEntries.update(sib.id, {
+            pinnedToFsrs: false,
+            updatedAt: nowIso,
+          });
+        }
+      }
+    }
+
+    await db.zaojuEntries.update(id, {
+      pinnedToFsrs: pinned,
+      ...(lexemeId ? { lexemeId } : {}),
+      updatedAt: nowIso,
+    });
+  });
+}
+
 export async function trackWordTap(lexemeId: string): Promise<{ tapCount: number; autoAdded: boolean }> {
   const existing = await db.studyRecords.get(lexemeId);
   if (existing) {
@@ -414,16 +520,24 @@ export async function trackWordTap(lexemeId: string): Promise<{ tapCount: number
   return { tapCount: 1, autoAdded: true };
 }
 
+/**
+ * Ensures a prereq character flagged as `needs-review` has an FSRS recognition
+ * record so it enters the review queue. Does not touch `prereqStatus`.
+ */
+export async function enrollPrereqReviewRecord(char: string): Promise<void> {
+  const candidateId = (await db.studyRecords.get(`c-${char}`)) ? `c-${char}` : `p-${char}`;
+  const existing = await db.studyRecords.get(candidateId);
+  if (!existing) {
+    await db.studyRecords.put(createInitialRecord(candidateId, new Date(), 'recognize'));
+  }
+}
+
 export async function setPrereqKnowledge(char: string, status: PrereqKnowledgeStatus): Promise<void> {
   const nowIso = new Date().toISOString();
   await db.prereqStatus.put({ char, status, updatedAt: nowIso });
 
   if (status === 'needs-review') {
-    const candidateId = (await db.studyRecords.get(`c-${char}`)) ? `c-${char}` : `p-${char}`;
-    const existing = await db.studyRecords.get(candidateId);
-    if (!existing) {
-      await db.studyRecords.put(createInitialRecord(candidateId, new Date(), 'recognize'));
-    }
+    await enrollPrereqReviewRecord(char);
   }
 }
 
@@ -486,6 +600,7 @@ export async function importBackupJson(rawText: string): Promise<{ restoredRecor
   const revivedRecords: StudyRecord[] = studyRecords.map((r) => ({
     ...r,
     fsrsCard: reviveFsrsCard(r.fsrsCard),
+    ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
   }));
 
   await db.transaction(
@@ -561,6 +676,7 @@ export async function applyMergedSyncSnapshot(merged: SyncSnapshot): Promise<voi
   const revivedRecords: StudyRecord[] = merged.studyRecords.map((r) => ({
     ...r,
     fsrsCard: reviveFsrsCard(r.fsrsCard),
+    ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
   }));
 
   await db.transaction(

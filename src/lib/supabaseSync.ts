@@ -183,7 +183,7 @@ export async function syncWithSupabase(userId: string): Promise<SyncResult> {
   });
 
   const zaojuRows = merged.zaojuEntries.map((z) => {
-    const cid = z.clientId || `${z.createdAt}|${z.lessonId}|${z.input}`;
+    const cid = z.clientId || `${z.createdAt}|${z.lessonId}|${z.targetWord}`;
     return {
       user_id: userId,
       client_id: cid,
@@ -237,7 +237,7 @@ export async function syncWithSupabase(userId: string): Promise<SyncResult> {
     pushOps.push(client.from('review_logs').upsert(reviewLogRows, { onConflict: 'user_id,client_id', ignoreDuplicates: true }));
   }
   if (zaojuRows.length > 0) {
-    pushOps.push(client.from('zaoju_entries').upsert(zaojuRows, { onConflict: 'user_id,client_id', ignoreDuplicates: true }));
+    pushOps.push(client.from('zaoju_entries').upsert(zaojuRows, { onConflict: 'user_id,client_id', ignoreDuplicates: false }));
   }
   if (quizRows.length > 0) {
     pushOps.push(client.from('quiz_attempts').upsert(quizRows, { onConflict: 'user_id,client_id', ignoreDuplicates: true }));

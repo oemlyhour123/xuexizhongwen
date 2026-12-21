@@ -58,6 +58,12 @@ export interface QuizQuestion {
   promptZh?: string;
   /** mcq / true-false: answer options (mcq) or ['true', 'false']. */
   options?: string[];
+  /**
+   * mcq: optional unlabeled visual tiles keyed by canonical option text
+   * (Listening Picture-Match). `options` / `answer` stay canonical strings so
+   * grading is unchanged; the UI hides option text until checked.
+   */
+  optionVisuals?: Record<string, { glyph: string; category: string }>;
   /** scramble: tiles in display order. */
   chunks?: string[];
   /** Canonical correct answer (option text, 'true'/'false', or full sentence). */

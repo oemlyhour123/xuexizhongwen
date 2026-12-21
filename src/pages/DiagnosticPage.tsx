@@ -1,24 +1,52 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   CheckCheck,
   CheckCircle2,
   Eye,
   Grid,
+  Lightbulb,
+  MousePointerClick,
+  Paintbrush,
+  Pencil,
+  RotateCcw,
+  Timer,
+  Undo2,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { ToneColoredWord } from '../components/ToneText.tsx';
-import { PREREQS_CATALOG, UNIQUE_PREREQ_CATALOG } from '../data/curriculum.ts';
+import {
+  ALL_LESSONS,
+  PREREQS_CATALOG,
+  UNIQUE_PREREQ_CATALOG,
+} from '../data/curriculum.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import {
   db,
+  enrollPrereqReviewRecord,
   setPrereqKnowledge,
   type AppSettings,
   type PrereqKnowledgeStatus,
   type PrereqStatusRecord,
 } from '../lib/db.ts';
+import {
+  buildPlacementTest,
+  buildPlacementUpdates,
+  scorePlacementTest,
+  type PlacementBook,
+} from '../lib/placementTest.ts';
+import { getPrereqContext } from '../lib/prereqContext.ts';
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
@@ -35,6 +63,67 @@ type FilterMode =
   | 'flagged'
   | 'all';
 
+type DiagnosticMode = 'placement' | 'flash' | 'grid';
+
+type BrushMode = 'click' | 'known' | 'review';
+
+const HANZI_RE = /[\u3400-\u4dbf\u4e00-\u9fff]/g;
+const UNSURE_ANSWER = '__unsure__';
+
+const BRUSH_MODES: Array<{
+  id: BrushMode;
+  label: string;
+  icon: typeof MousePointerClick;
+}> = [
+  { id: 'click', label: 'Click', icon: MousePointerClick },
+  { id: 'known', label: 'Paint Known', icon: Pencil },
+  { id: 'review', label: 'Paint Review', icon: Paintbrush },
+];
+
+const BOOK_CHARS: Record<number, string[]> = (() => {
+  const map: Record<number, string[]> = { 1: [], 2: [], 3: [], 4: [] };
+  for (const item of UNIQUE_PREREQ_CATALOG) {
+    map[item.book].push(item.char);
+  }
+  return map;
+})();
+
+/** Hanzi characters that appear in each Book 5 lesson's texts. */
+const LESSON_CHAR_SETS: Array<{
+  id: string;
+  label: string;
+  chars: Set<string>;
+}> = ALL_LESSONS.map((lesson) => {
+  const chars = new Set<string>();
+  const sentenceGroups = [
+    lesson.mainText,
+    lesson.dialogue,
+    lesson.readingText,
+    lesson.adultDialogue,
+    lesson.keySentences,
+  ];
+  for (const sentences of sentenceGroups) {
+    for (const sentence of sentences ?? []) {
+      for (const token of sentence.tokens ?? []) {
+        for (const ch of token.text.match(HANZI_RE) ?? []) chars.add(ch);
+      }
+    }
+  }
+  return {
+    id: lesson.id,
+    label: `L${lesson.number} · ${lesson.title}`,
+    chars,
+  };
+});
+
+interface UndoBulkState {
+  label: string;
+  affectedChars: string[];
+  /** Snapshot of the rows that existed for affected chars before the update. */
+  priorRecords: PrereqStatusRecord[];
+  at: number;
+}
+
 interface DiagnosticPageProps {
   prereqs: PrereqStatusRecord[];
   settings: AppSettings;
@@ -42,11 +131,32 @@ interface DiagnosticPageProps {
 }
 
 export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticPageProps) {
+  // ---------------- shared ----------------
+  const [viewMode, setViewMode] = useState<DiagnosticMode>('placement');
   const [filter, setFilter] = useState<FilterMode>('book5');
-  const [viewMode, setViewMode] = useState<'flash' | 'grid'>('flash');
+  const [undoState, setUndoState] = useState<UndoBulkState | null>(null);
+
+  // ---------------- flash-check ----------------
   const [search, setSearch] = useState('');
   const [flashIndex, setFlashIndex] = useState(0);
   const [peekPinyin, setPeekPinyin] = useState(false);
+  const [contextHints, setContextHints] = useState(true);
+
+  // ---------------- placement ----------------
+  const placementItems = useMemo(() => buildPlacementTest(2026), []);
+  const [placementIndex, setPlacementIndex] = useState(0);
+  const [placementAnswers, setPlacementAnswers] = useState<Record<string, string>>({});
+  const [placementDone, setPlacementDone] = useState(false);
+  const [placementSelectedBooks, setPlacementSelectedBooks] = useState<PlacementBook[]>([]);
+  const [placementApplied, setPlacementApplied] = useState<string | null>(null);
+  const [applyingPlacement, setApplyingPlacement] = useState(false);
+
+  // ---------------- catalog grid ----------------
+  const [lessonFilter, setLessonFilter] = useState<string>('all');
+  const [brushMode, setBrushMode] = useState<BrushMode>('click');
+  const [draftChars, setDraftChars] = useState<Set<string>>(() => new Set());
+  const brushDownRef = useRef(false);
+  const draftRef = useRef<Set<string>>(new Set());
 
   const statusMap = useMemo(
     () => new Map<string, PrereqKnowledgeStatus>(prereqs.map((p) => [p.char, p.status])),
@@ -79,25 +189,84 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
     });
   }, [filter, search, statusMap]);
 
+  const gridChars = useMemo(() => {
+    if (lessonFilter === 'all') return filteredChars;
+    const lessonSet = LESSON_CHAR_SETS.find((l) => l.id === lessonFilter)?.chars;
+    if (!lessonSet) return filteredChars;
+    return filteredChars.filter((item) => lessonSet.has(item.char));
+  }, [filteredChars, lessonFilter]);
+
+  // ---------------- bulk status + undo ----------------
+  const applyBulkStatus = useCallback(
+    async (chars: string[], status: PrereqKnowledgeStatus, label: string) => {
+      const uniqueChars = Array.from(new Set(chars));
+      if (uniqueChars.length === 0) return;
+      const prior = (await db.prereqStatus.bulkGet(uniqueChars)).filter(
+        (r): r is PrereqStatusRecord => Boolean(r)
+      );
+      const nowIso = new Date().toISOString();
+      await db.prereqStatus.bulkPut(
+        uniqueChars.map((char) => ({ char, status, updatedAt: nowIso }))
+      );
+      if (status === 'needs-review') {
+        for (const ch of uniqueChars) {
+          await enrollPrereqReviewRecord(ch);
+        }
+      }
+      setUndoState({ label, affectedChars: uniqueChars, priorRecords: prior, at: Date.now() });
+      onRefreshData();
+    },
+    [onRefreshData]
+  );
+
+  const handleUndo = async () => {
+    if (!undoState) return;
+    const priorMap = new Map(undoState.priorRecords.map((r) => [r.char, r]));
+    const restore: PrereqStatusRecord[] = [];
+    const remove: string[] = [];
+    for (const ch of undoState.affectedChars) {
+      const prev = priorMap.get(ch);
+      if (prev) restore.push(prev);
+      else remove.push(ch);
+    }
+    await db.transaction('rw', db.prereqStatus, async () => {
+      if (remove.length > 0) await db.prereqStatus.bulkDelete(remove);
+      if (restore.length > 0) await db.prereqStatus.bulkPut(restore);
+    });
+    setUndoState(null);
+    setPlacementApplied(null);
+    onRefreshData();
+  };
+
+  const handleBulkKnownChars = async (chars: string[], label: string) => {
+    await applyBulkStatus(chars, 'known', label);
+  };
+
+  // ---------------- flash-check logic ----------------
   const unassessedQueue = useMemo(() => {
     const unknown = filteredChars.filter((c) => (statusMap.get(c.char) ?? 'unknown') === 'unknown');
     return unknown.length > 0 ? unknown : filteredChars;
   }, [filteredChars, statusMap]);
 
   const activeFlashCard = unassessedQueue[flashIndex % Math.max(1, unassessedQueue.length)];
+  const activeContext = activeFlashCard ? getPrereqContext(activeFlashCard.char) : null;
 
-  const handleMark = async (char: string, status: PrereqKnowledgeStatus) => {
+  const handleGridMark = async (char: string, status: PrereqKnowledgeStatus) => {
     await setPrereqKnowledge(char, status);
-    setPeekPinyin(false);
-    setFlashIndex((idx) => (idx + 1) % Math.max(1, unassessedQueue.length));
     onRefreshData();
   };
 
-  const handleBulkKnown = async () => {
-    const nowIso = new Date().toISOString();
-    await db.prereqStatus.bulkPut(
-      filteredChars.map((c) => ({ char: c.char, status: 'known' as const, updatedAt: nowIso }))
-    );
+  const handleFlashMark = async (char: string, status: PrereqKnowledgeStatus) => {
+    const wasUnknown = (statusMap.get(char) ?? 'unknown') === 'unknown';
+    const willBeRemoved = wasUnknown || (filter === 'flagged' && status !== 'needs-review');
+    await setPrereqKnowledge(char, status);
+    setPeekPinyin(false);
+    if (willBeRemoved) {
+      const nextLen = unassessedQueue.length - 1;
+      setFlashIndex((idx) => (nextLen <= 0 ? 0 : idx % nextLen));
+    } else {
+      setFlashIndex((idx) => (idx + 1) % Math.max(1, unassessedQueue.length));
+    }
     onRefreshData();
   };
 
@@ -105,11 +274,20 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
     if (viewMode !== 'flash' || !activeFlashCard) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && target.tagName === 'INPUT') return;
-      if (e.key.toLowerCase() === 'k') {
-        handleMark(activeFlashCard.char, 'known');
-      } else if (e.key.toLowerCase() === 'r') {
-        handleMark(activeFlashCard.char, 'needs-review');
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
+        void handleFlashMark(activeFlashCard.char, 'known');
+      } else if (key === 'r') {
+        void handleFlashMark(activeFlashCard.char, 'needs-review');
+      } else if (key === 'c') {
+        setContextHints((v) => !v);
       } else if (e.code === 'Space') {
         e.preventDefault();
         setPeekPinyin((v) => !v);
@@ -118,8 +296,173 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewMode, activeFlashCard, settings.voiceGender]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, activeFlashCard, settings.voiceGender, unassessedQueue.length, filter, statusMap]);
 
+  // ---------------- placement logic ----------------
+  const placementResult = useMemo(
+    () => scorePlacementTest(placementItems, placementAnswers),
+    [placementItems, placementAnswers]
+  );
+
+  const placementUpdates = useMemo(
+    () =>
+      buildPlacementUpdates(placementSelectedBooks, placementResult.missedChars),
+    [placementSelectedBooks, placementResult.missedChars]
+  );
+
+  const selectPlacementOption = (value: string) => {
+    const item = placementItems[placementIndex];
+    if (!item) return;
+    const nextAnswers = { ...placementAnswers, [item.char]: value };
+    setPlacementAnswers(nextAnswers);
+    if (placementIndex + 1 >= placementItems.length) {
+      const result = scorePlacementTest(placementItems, nextAnswers);
+      setPlacementSelectedBooks(result.recommendedKnownBooks);
+      setPlacementDone(true);
+    } else {
+      setPlacementIndex(placementIndex + 1);
+    }
+  };
+
+  const resetPlacement = () => {
+    setPlacementIndex(0);
+    setPlacementAnswers({});
+    setPlacementDone(false);
+    setPlacementSelectedBooks([]);
+    setPlacementApplied(null);
+  };
+
+  const togglePlacementBook = (book: PlacementBook) => {
+    setPlacementApplied(null);
+    setPlacementSelectedBooks((prev) =>
+      prev.includes(book)
+        ? prev.filter((b) => b !== book)
+        : [...prev, book].sort((a, b) => a - b)
+    );
+  };
+
+  const handleApplyPlacement = async () => {
+    const updates = placementUpdates;
+    const affected = Array.from(new Set([...updates.knownChars, ...updates.reviewChars]));
+    if (affected.length === 0) return;
+    setApplyingPlacement(true);
+    try {
+      const prior = (await db.prereqStatus.bulkGet(affected)).filter(
+        (r): r is PrereqStatusRecord => Boolean(r)
+      );
+      const nowIso = new Date().toISOString();
+      if (updates.knownChars.length > 0) {
+        await db.prereqStatus.bulkPut(
+          updates.knownChars.map((char) => ({
+            char,
+            status: 'known' as const,
+            updatedAt: nowIso,
+          }))
+        );
+      }
+      for (const ch of updates.reviewChars) {
+        await setPrereqKnowledge(ch, 'needs-review');
+      }
+      setUndoState({
+        label: `Placement profile (${formatCount(updates.knownChars.length)} known, ${formatCount(updates.reviewChars.length)} review)`,
+        affectedChars: affected,
+        priorRecords: prior,
+        at: Date.now(),
+      });
+      setPlacementApplied(
+        `Applied: ${formatCount(updates.knownChars.length)} characters marked Known, ${formatCount(updates.reviewChars.length)} flagged Review and enrolled in FSRS.`
+      );
+      onRefreshData();
+    } finally {
+      setApplyingPlacement(false);
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode !== 'placement' || placementDone) return;
+    const item = placementItems[placementIndex];
+    if (!item) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (['1', '2', '3', '4'].includes(e.key)) {
+        const opt = item.options[Number(e.key) - 1];
+        if (opt) selectPlacementOption(opt);
+      } else if (e.key === '0' || e.key.toLowerCase() === 'u') {
+        selectPlacementOption(UNSURE_ANSWER);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, placementDone, placementIndex, placementItems, placementAnswers]);
+
+  // ---------------- grid brush logic ----------------
+  const addDraftChar = (char: string) => {
+    if (!brushDownRef.current || draftRef.current.has(char)) return;
+    draftRef.current.add(char);
+    setDraftChars(new Set(draftRef.current));
+  };
+
+  const startBrush = (char: string, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (brushMode === 'click') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    brushDownRef.current = true;
+    draftRef.current = new Set([char]);
+    setDraftChars(new Set(draftRef.current));
+  };
+
+  const draftEnter = (char: string) => {
+    if (brushMode === 'click' || !brushDownRef.current) return;
+    addDraftChar(char);
+  };
+
+  const handleGridPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (brushMode === 'click' || !brushDownRef.current) return;
+    const el = document
+      .elementFromPoint(e.clientX, e.clientY)
+      ?.closest('[data-prereq-char]') as HTMLElement | null;
+    const ch = el?.dataset.prereqChar;
+    if (ch) addDraftChar(ch);
+  };
+
+  useEffect(() => {
+    const finishBrush = () => {
+      if (!brushDownRef.current) return;
+      brushDownRef.current = false;
+      const chars = Array.from(draftRef.current);
+      draftRef.current = new Set();
+      setDraftChars(new Set());
+      if (chars.length === 0 || brushMode === 'click') return;
+      const status: PrereqKnowledgeStatus =
+        brushMode === 'review' ? 'needs-review' : 'known';
+      const label = `Brush ${brushMode === 'review' ? 'Review' : 'Known'} (${formatCount(chars.length)})`;
+      void applyBulkStatus(chars, status, label);
+    };
+    window.addEventListener('pointerup', finishBrush);
+    window.addEventListener('pointercancel', finishBrush);
+    return () => {
+      window.removeEventListener('pointerup', finishBrush);
+      window.removeEventListener('pointercancel', finishBrush);
+    };
+  }, [brushMode, applyBulkStatus]);
+
+  const changeBrushMode = (mode: BrushMode) => {
+    brushDownRef.current = false;
+    draftRef.current = new Set();
+    setDraftChars(new Set());
+    setBrushMode(mode);
+  };
+
+  // ---------------- header counters ----------------
   const knownCount = UNIQUE_PREREQ_CATALOG.filter((c) => statusMap.get(c.char) === 'known').length;
   const reviewCount = UNIQUE_PREREQ_CATALOG.filter((c) => statusMap.get(c.char) === 'needs-review').length;
   const book5Total = UNIQUE_PREREQ_CATALOG.filter((c) => c.inBook5).length;
@@ -128,6 +471,13 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
   ).length;
   const unitCount = (n: number) =>
     UNIQUE_PREREQ_CATALOG.filter((c) => c.inUnits?.includes(n)).length;
+
+  const activePlacementItem = !placementDone ? placementItems[placementIndex] : undefined;
+  const activePlacementContext = activePlacementItem
+    ? activePlacementItem.contextWords.length > 0
+      ? activePlacementItem.contextWords
+      : getPrereqContext(activePlacementItem.char).compounds
+    : [];
 
   return (
     <div className="space-y-5">
@@ -162,45 +512,31 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
         </div>
       </div>
 
-      {/* Filters & Mode Toggle */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              { id: 'book5', label: `Book 5 Prereqs (${formatCount(book5Total)})` },
-              { id: 'unit1', label: `U1 (${formatCount(unitCount(1))})` },
-              { id: 'unit2', label: `U2 (${formatCount(unitCount(2))})` },
-              { id: 'unit3', label: `U3 (${formatCount(unitCount(3))})` },
-              { id: 'unit4', label: `U4 (${formatCount(unitCount(4))})` },
-              { id: 'book1', label: 'Book 1' },
-              { id: 'book2', label: 'Book 2' },
-              { id: 'book3', label: 'Book 3' },
-              { id: 'book4', label: 'Book 4' },
-              { id: 'flagged', label: `Flagged (${formatCount(reviewCount)})` },
-              { id: 'all', label: `All (${formatCount(UNIQUE_PREREQ_CATALOG.length)})` },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => {
-                setFilter(f.id);
-                setFlashIndex(0);
-              }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
-                filter === f.id
-                  ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
-                  : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="inline-flex rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1 self-start">
+      {/* Mode Switcher (3-way) + legacy filters */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div
+          className="inline-flex flex-wrap rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1 self-start"
+          role="tablist"
+          aria-label="Diagnostic mode"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === 'placement'}
+            data-mode="placement"
+            onClick={() => setViewMode('placement')}
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold ${
+              viewMode === 'placement' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
+            }`}
+          >
+            <Timer className="w-3.5 h-3.5" />
+            3-Min Placement
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'flash'}
+            data-mode="flash"
             onClick={() => setViewMode('flash')}
             className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold ${
               viewMode === 'flash' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
@@ -211,6 +547,9 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === 'grid'}
+            data-mode="grid"
             onClick={() => setViewMode('grid')}
             className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold ${
               viewMode === 'grid' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
@@ -220,12 +559,306 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
             Catalog Grid
           </button>
         </div>
+
+        {viewMode !== 'placement' && (
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'book5', label: `Book 5 Prereqs (${formatCount(book5Total)})` },
+                { id: 'unit1', label: `U1 (${formatCount(unitCount(1))})` },
+                { id: 'unit2', label: `U2 (${formatCount(unitCount(2))})` },
+                { id: 'unit3', label: `U3 (${formatCount(unitCount(3))})` },
+                { id: 'unit4', label: `U4 (${formatCount(unitCount(4))})` },
+                { id: 'book1', label: 'Book 1' },
+                { id: 'book2', label: 'Book 2' },
+                { id: 'book3', label: 'Book 3' },
+                { id: 'book4', label: 'Book 4' },
+                { id: 'flagged', label: `Flagged (${formatCount(reviewCount)})` },
+                { id: 'all', label: `All (${formatCount(UNIQUE_PREREQ_CATALOG.length)})` },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => {
+                  setFilter(f.id);
+                  setFlashIndex(0);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
+                  filter === f.id
+                    ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
+                    : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* RAPID FLASH-CHECK VIEW */}
-      {viewMode === 'flash' ? (
-        activeFlashCard ? (
-          <div className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 text-center space-y-5 shadow-xs">
+      {/* Undo banner (bulk / placement / brush updates) */}
+      {undoState && (
+        <div
+          role="status"
+          data-undo-banner
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber)] bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs"
+        >
+          <span className="font-semibold text-[var(--amber-text)]">
+            Bulk update applied: {undoState.label} · {formatCount(undoState.affectedChars.length)} chars
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleUndo()}
+              data-undo-bulk
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-9 rounded-lg bg-[var(--surface)] border border-[var(--amber)] text-[0.6875rem] font-semibold text-[var(--amber-text)] hover:bg-[var(--surface-muted)]"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              Undo Last Bulk Update
+            </button>
+            <button
+              type="button"
+              onClick={() => setUndoState(null)}
+              aria-label="Dismiss undo banner"
+              className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface)]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ============================ 3-MIN PLACEMENT ============================ */}
+      {viewMode === 'placement' &&
+        (placementDone ? (
+          <div className="space-y-4" data-placement-summary>
+            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-5 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold">Books 1–4 Readiness Profile</h2>
+                  <p className="text-xs text-[var(--ink-muted)] mt-1">
+                    {placementResult.totalCorrect} / {placementResult.totalItems} correct · Books scoring
+                    80% or higher are pre-ticked. Untick any book you don&apos;t want marked Known.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={resetPlacement}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Retake Placement
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {placementResult.books.map((b) => {
+                  const checked = placementSelectedBooks.includes(b.book);
+                  return (
+                    <div
+                      key={b.book}
+                      className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center gap-3 ${
+                        b.recommendedKnown
+                          ? 'border-[var(--jade)] bg-[var(--jade-soft)]/40'
+                          : 'border-[var(--border)] bg-[var(--surface)]'
+                      }`}
+                    >
+                      <label className="flex items-center gap-2.5 min-w-[190px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => togglePlacementBook(b.book)}
+                          data-placement-book={b.book}
+                          className="w-4 h-4 accent-[var(--jade-fill)]"
+                        />
+                        <span className="text-sm font-semibold">Book {b.book}</span>
+                        {b.recommendedKnown && (
+                          <span className="inline-flex items-center gap-1 text-[0.6875rem] font-bold text-[var(--jade-text)]">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            ≥80%
+                          </span>
+                        )}
+                      </label>
+                      <div className="flex-1 min-w-0">
+                        <div
+                          className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden"
+                          role="progressbar"
+                          aria-label={`Book ${b.book} readiness`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={b.pct}
+                        >
+                          <div
+                            className={`h-full w-full origin-left transition-transform duration-300 rounded-full ${
+                              b.recommendedKnown ? 'bg-[var(--jade-fill)]' : 'bg-[var(--amber-fill)]'
+                            }`}
+                            style={{ transform: `scaleX(${Math.max(0, Math.min(1, b.pct / 100))})` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="font-mono text-xs font-semibold tabular-nums sm:w-28 sm:text-right">
+                        {b.correct}/{b.total} · {b.pct}%
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl bg-[var(--surface-muted)] px-3.5 py-2.5 text-xs text-[var(--ink-muted)]">
+                Will mark <strong>{formatCount(placementUpdates.knownChars.length)}</strong>{' '}
+                characters Known and <strong>{formatCount(placementUpdates.reviewChars.length)}</strong>{' '}
+                missed characters for Review (enrolled in FSRS).
+              </div>
+
+              {placementApplied && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-[var(--jade)] bg-[var(--jade-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--jade-text)]"
+                >
+                  {placementApplied}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-apply-placement
+                  onClick={() => void handleApplyPlacement()}
+                  disabled={
+                    applyingPlacement ||
+                    (placementUpdates.knownChars.length === 0 &&
+                      placementUpdates.reviewChars.length === 0)
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl bg-[var(--jade-fill)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                >
+                  <CheckCheck className="w-4 h-4" />
+                  {applyingPlacement ? 'Applying…' : 'Apply Placement Profile'}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetPlacement}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Retake Placement
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleUndo()}
+                  disabled={!undoState}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)] disabled:opacity-40"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Undo Last Bulk Update
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : activePlacementItem ? (
+          <div
+            className="max-w-xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 space-y-5 shadow-xs"
+            data-placement-char={activePlacementItem.char}
+          >
+            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+              <span>
+                Book {activePlacementItem.book} · Lesson {activePlacementItem.lesson}
+              </span>
+              <span className="font-mono font-semibold tabular-nums" data-placement-progress>
+                {placementIndex + 1} / {placementItems.length}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
+              <div
+                className="h-full w-full origin-left rounded-full bg-[var(--seal-fill)] transition-transform duration-300"
+                style={{
+                  transform: `scaleX(${Math.max(
+                    0,
+                    Math.min(1, placementIndex / Math.max(1, placementItems.length))
+                  )})`,
+                }}
+              />
+            </div>
+
+            <div className="text-center space-y-3">
+              <div className="font-kaiti text-7xl sm:text-8xl font-bold leading-none py-2">
+                {activePlacementItem.char}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  playMandarinAudio({
+                    text: activePlacementItem.char,
+                    voice: settings.voiceGender,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-11 rounded-xl bg-[var(--surface-muted)] text-xs font-semibold hover:bg-[var(--border)]/60"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                Hear it
+              </button>
+              {activePlacementContext.length > 0 && (
+                <div className="flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--surface-muted)] border border-[var(--border)] text-xs text-[var(--ink-muted)]">
+                    例词:{' '}
+                    <span className="font-hanzi text-[var(--ink)]">
+                      {activePlacementContext.slice(0, 2).join(' · ')}
+                    </span>
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5" role="group" aria-label="Placement options">
+              {activePlacementItem.options.map((opt, idx) => (
+                <button
+                  key={opt}
+                  type="button"
+                  data-placement-option={idx}
+                  onClick={() => selectPlacementOption(opt)}
+                  className="w-full flex items-center gap-3 text-left px-4 py-3 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)] hover:bg-[var(--surface-muted)] transition-colors"
+                >
+                  <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--border)] flex items-center justify-center text-[0.6875rem] font-mono font-semibold text-[var(--ink-muted)]">
+                    {idx + 1}
+                  </span>
+                  <span className="text-sm leading-snug">{opt}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                data-placement-unsure
+                onClick={() => selectPlacementOption(UNSURE_ANSWER)}
+                className="w-full flex items-center gap-3 text-left px-4 py-3 min-h-11 rounded-xl border border-dashed border-[var(--amber)] bg-[var(--amber-soft)]/50 hover:bg-[var(--amber-soft)] transition-colors"
+              >
+                <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--amber)] flex items-center justify-center text-[0.625rem] font-mono font-semibold text-[var(--amber-text)]">
+                  0
+                </span>
+                <span className="text-sm font-semibold text-[var(--amber-text)]">
+                  Unsure / Need Review
+                </span>
+                <span className="ml-auto text-[0.6875rem] font-mono text-[var(--ink-muted)]">U</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between text-[0.6875rem] text-[var(--ink-muted)]">
+              <button
+                type="button"
+                disabled={placementIndex === 0}
+                onClick={() => setPlacementIndex((i) => Math.max(0, i - 1))}
+                className="inline-flex items-center gap-1 min-h-11 px-2 disabled:opacity-40"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Previous
+              </button>
+              <span>Keys 1–4 choose · 0 / U = unsure</span>
+            </div>
+          </div>
+        ) : null)}
+
+      {/* ============================ RAPID FLASH-CHECK ============================ */}
+      {viewMode === 'flash' &&
+        (activeFlashCard ? (
+          <div className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 text-center space-y-4 shadow-xs">
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <span>
                 Book {activeFlashCard.book} · L{activeFlashCard.lesson}
@@ -241,6 +874,23 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               </span>
             </div>
 
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setContextHints((v) => !v)}
+                aria-pressed={contextHints}
+                data-context-hints
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl border text-xs font-semibold transition-colors ${
+                  contextHints
+                    ? 'bg-[var(--amber-soft)] border-[var(--amber)]/60 text-[var(--amber-text)]'
+                    : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+                }`}
+              >
+                <Lightbulb className="w-3.5 h-3.5" />
+                Context Hints [C] · {contextHints ? 'On' : 'Off'}
+              </button>
+            </div>
+
             <div className="font-hanzi text-7xl font-bold py-2">
               <ToneColoredWord
                 text={activeFlashCard.char}
@@ -248,6 +898,58 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
                 enabled={settings.toneColors && peekPinyin}
               />
             </div>
+
+            {contextHints &&
+              activeContext &&
+              (activeContext.isPolyphone || activeContext.compounds.length > 0) && (
+                <div className="space-y-2" data-flash-context>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {activeContext.isPolyphone && (
+                      <span
+                        data-polyphone-badge
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--amber-soft)] border border-[var(--amber)] text-[0.6875rem] font-bold text-[var(--amber-text)]"
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        多音字
+                      </span>
+                    )}
+                    {activeContext.compounds.length > 0 && (
+                      <>
+                        <span className="text-[0.6875rem] text-[var(--ink-muted)]">例词:</span>
+                        {activeContext.compounds.map((comp) => (
+                          <span
+                            key={comp}
+                            className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)] border border-[var(--border)] font-hanzi text-sm"
+                          >
+                            {comp}
+                          </span>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                  {activeContext.isPolyphone &&
+                    peekPinyin &&
+                    (activeContext.polyphoneReadings?.length ?? 0) > 0 && (
+                      <div
+                        className="flex flex-wrap items-center justify-center gap-1.5"
+                        data-polyphone-readings
+                      >
+                        {activeContext.polyphoneReadings!.map((reading) => (
+                          <span
+                            key={reading.pinyin}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--amber-soft)] border border-[var(--amber)]/40 text-xs"
+                          >
+                            <span className="font-mono font-semibold text-[var(--amber-text)]">
+                              {reading.pinyin}
+                            </span>
+                            <span className="text-[var(--ink-muted)]"> · </span>
+                            <span className="font-hanzi">{reading.sample}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              )}
 
             {peekPinyin ? (
               <div className="space-y-1">
@@ -278,7 +980,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
             <div className="grid grid-cols-2 gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => handleMark(activeFlashCard.char, 'needs-review')}
+                onClick={() => void handleFlashMark(activeFlashCard.char, 'needs-review')}
                 className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber-text)] text-xs font-bold"
               >
                 <AlertTriangle className="w-4 h-4" />
@@ -286,7 +988,7 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               </button>
               <button
                 type="button"
-                onClick={() => handleMark(activeFlashCard.char, 'known')}
+                onClick={() => void handleFlashMark(activeFlashCard.char, 'known')}
                 className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade-text)] text-xs font-bold"
               >
                 <Check className="w-4 h-4" />
@@ -299,11 +1001,13 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
             <CheckCircle2 className="w-7 h-7 text-[var(--jade-text)] mx-auto" />
             <p className="text-sm font-semibold">No matching characters in this filter.</p>
           </div>
-        )
-      ) : (
-        /* CATALOG GRID VIEW */
+        ))}
+
+      {/* ============================ CATALOG GRID ============================ */}
+      {viewMode === 'grid' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Search + lesson filter */}
+          <div className="flex flex-wrap items-center gap-2 justify-between">
             <label htmlFor="diagnostic-search" className="sr-only">
               Search Hanzi, Pinyin, or English gloss
             </label>
@@ -315,87 +1019,204 @@ export function DiagnosticPage({ prereqs, settings, onRefreshData }: DiagnosticP
               placeholder="Search Hanzi, Pinyin, or English gloss..."
               className="w-full sm:w-72 px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]"
             />
-            <button
-              type="button"
-              onClick={handleBulkKnown}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--jade-soft)] text-[var(--jade-text)] text-xs font-semibold"
-            >
-              <CheckCheck className="w-3.5 h-3.5" />
-              Mark Filtered ({formatCount(filteredChars.length)}) as Known
-            </button>
+            <label className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
+              <span className="font-semibold whitespace-nowrap">Book 5 Lesson Prereq Filter</span>
+              <select
+                data-lesson-filter
+                aria-label="Book 5 Lesson Prereq Filter"
+                value={lessonFilter}
+                onChange={(e) => setLessonFilter(e.target.value)}
+                className="px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)]"
+              >
+                <option value="all">All Lessons</option>
+                {LESSON_CHAR_SETS.map((lesson) => (
+                  <option key={lesson.id} value={lesson.id}>
+                    {lesson.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
-            {filteredChars.map((item) => {
+          {/* Quick Bulk-Mark Bar + Brush Mode */}
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[0.6875rem] font-bold uppercase tracking-wide text-[var(--ink-muted)]">
+                Quick Bulk-Mark
+              </span>
+              {[1, 2, 3, 4].map((book) => (
+                <button
+                  key={book}
+                  type="button"
+                  data-bulk-book={book}
+                  onClick={() =>
+                    void handleBulkKnownChars(BOOK_CHARS[book] ?? [], `Book ${book} Known`)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-9 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/50 text-[0.6875rem] font-semibold text-[var(--jade-text)] hover:bg-[var(--jade-soft)]/70"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  Mark Book {book} Known
+                </button>
+              ))}
+              <button
+                type="button"
+                data-bulk-filtered
+                onClick={() =>
+                  void handleBulkKnownChars(
+                    gridChars.map((c) => c.char),
+                    `Filtered (${formatCount(gridChars.length)}) Known`
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-9 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] text-[0.6875rem] font-semibold hover:bg-[var(--border)]/50"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                Mark Filtered ({formatCount(gridChars.length)}) Known
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[0.6875rem] font-bold uppercase tracking-wide text-[var(--ink-muted)]">
+                Brush Mode
+              </span>
+              <div className="inline-flex rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] p-0.5 gap-0.5">
+                {BRUSH_MODES.map((m) => {
+                  const Icon = m.icon;
+                  const active = brushMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-brush-mode={m.id}
+                      aria-pressed={active}
+                      onClick={() => changeBrushMode(m.id)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-9 rounded-lg text-[0.6875rem] font-semibold transition-colors ${
+                        active
+                          ? m.id === 'review'
+                            ? 'bg-[var(--amber-fill)] text-white'
+                            : m.id === 'known'
+                              ? 'bg-[var(--jade-fill)] text-white'
+                              : 'bg-[var(--ink)] text-[var(--bg)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {brushMode !== 'click' && (
+                <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                  Drag across characters to paint them{' '}
+                  {brushMode === 'review' ? 'Review (enrolls in FSRS)' : 'Known'} — release to save.
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div
+            className={`grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5 ${
+              brushMode !== 'click' ? 'select-none touch-none' : ''
+            }`}
+            onPointerMove={handleGridPointerMove}
+          >
+            {gridChars.map((item) => {
               const st = statusMap.get(item.char) ?? 'unknown';
+              const isDraft = draftChars.has(item.char);
+              const painting = brushMode !== 'click';
               return (
                 <div
                   key={item.char}
-                  className={`rounded-xl border p-3 flex flex-col justify-between gap-2 ${
+                  data-prereq-char={item.char}
+                  data-status={st}
+                  onPointerDown={painting ? (e) => startBrush(item.char, e) : undefined}
+                  onPointerEnter={painting ? () => draftEnter(item.char) : undefined}
+                  className={`rounded-xl border p-3 flex flex-col justify-between gap-2 transition-shadow ${
+                    painting ? 'cursor-crosshair' : ''
+                  } ${
                     st === 'known'
                       ? 'bg-[var(--jade-soft)]/50 border-[var(--jade)]/40'
                       : st === 'needs-review'
                         ? 'bg-[var(--amber-soft)]/60 border-[var(--amber)]/50'
                         : 'bg-[var(--surface)] border-[var(--border)]'
+                  } ${
+                    isDraft
+                      ? brushMode === 'review'
+                        ? 'ring-2 ring-[var(--amber-fill)] bg-[var(--amber-soft)]'
+                        : 'ring-2 ring-[var(--jade-fill)] bg-[var(--jade-soft)]'
+                      : ''
                   }`}
                 >
-                  <div className="flex items-start justify-between">
-                    <button
-                      type="button"
-                      onClick={() => playMandarinAudio({ text: item.char, voice: settings.voiceGender })}
-                      className="text-left"
-                      title="Hear pronunciation"
-                    >
-                      <span className="font-hanzi text-2xl font-bold">{item.char}</span>
-                      <span className="block text-[0.6875rem] font-mono text-[var(--seal-text)]">
-                        {item.pinyin}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => playMandarinAudio({ text: item.char, voice: settings.voiceGender })}
-                      className="p-1 text-[var(--ink-muted)]"
-                      aria-label={`Speak ${item.char}`}
-                    >
-                      <Volume2 className="w-3 h-3" />
-                    </button>
-                  </div>
+                  <div className={painting ? 'pointer-events-none' : ''}>
+                    <div className="flex items-start justify-between">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playMandarinAudio({ text: item.char, voice: settings.voiceGender })
+                        }
+                        className="text-left"
+                        title="Hear pronunciation"
+                      >
+                        <span className="font-hanzi text-2xl font-bold">{item.char}</span>
+                        <span className="block text-[0.6875rem] font-mono text-[var(--seal-text)]">
+                          {item.pinyin}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playMandarinAudio({ text: item.char, voice: settings.voiceGender })
+                        }
+                        className="p-1 text-[var(--ink-muted)]"
+                        aria-label={`Speak ${item.char}`}
+                      >
+                        <Volume2 className="w-3 h-3" />
+                      </button>
+                    </div>
 
-                  <div
-                    className="text-[0.6875rem] text-[var(--ink-muted)] line-clamp-2"
-                    title={item.gloss}
-                  >
-                    {item.gloss}
-                  </div>
+                    <div
+                      className="text-[0.6875rem] text-[var(--ink-muted)] line-clamp-2 mt-2"
+                      title={item.gloss}
+                    >
+                      {item.gloss}
+                    </div>
 
-                  <div className="grid grid-cols-2 gap-1 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleMark(item.char, 'known')}
-                      className={`py-1 rounded text-[0.6875rem] font-semibold ${
-                        st === 'known'
-                          ? 'bg-[var(--jade-fill)] text-white'
-                          : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                      }`}
-                    >
-                      Known
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleMark(item.char, 'needs-review')}
-                      className={`py-1 rounded text-[0.6875rem] font-semibold ${
-                        st === 'needs-review'
-                          ? 'bg-[var(--amber-fill)] text-white'
-                          : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                      }`}
-                    >
-                      Review
-                    </button>
+                    <div className="grid grid-cols-2 gap-1 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleGridMark(item.char, 'known')}
+                        className={`py-1 rounded text-[0.6875rem] font-semibold ${
+                          st === 'known'
+                            ? 'bg-[var(--jade-fill)] text-white'
+                            : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        Known
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleGridMark(item.char, 'needs-review')}
+                        className={`py-1 rounded text-[0.6875rem] font-semibold ${
+                          st === 'needs-review'
+                            ? 'bg-[var(--amber-fill)] text-white'
+                            : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        Review
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {gridChars.length === 0 && (
+            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-2">
+              <CheckCircle2 className="w-7 h-7 text-[var(--jade-text)] mx-auto" />
+              <p className="text-sm font-semibold">No matching characters in this filter.</p>
+            </div>
+          )}
         </div>
       )}
     </div>

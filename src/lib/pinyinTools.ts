@@ -1,6 +1,6 @@
 import type { TextToken, ToneNum } from '../types/curriculum.ts';
 
-export type PinyinMode = 'adaptive' | 'new-only' | 'full' | 'off';
+export type PinyinMode = 'textbook' | 'adaptive' | 'new-only' | 'full' | 'off';
 
 const TONE_MAP: Record<string, [string, string, string, string, string]> = {
   a: ['ā', 'á', 'ǎ', 'à', 'a'],
@@ -126,6 +126,18 @@ export function shouldShowPinyin(
   if (mode === 'full') return true;
   if (mode === 'new-only') {
     return token.source === 'book5-new' || token.source === 'book5-reading' || token.source === 'proper';
+  }
+
+  if (mode === 'textbook') {
+    if (token.lexemeId && state.masteredLexemeIds.has(token.lexemeId)) {
+      return false;
+    }
+    if (token.source === 'book5-new' || token.source === 'book5-reading' || token.source === 'proper') {
+      return true;
+    }
+    const chars = Array.from(token.text).filter((ch) => /\p{Script=Han}/u.test(ch));
+    if (chars.length === 0) return false;
+    return chars.some((ch) => state.prereqNeedsReviewChars.has(ch));
   }
 
   // Adaptive mode: show Pinyin for unmastered Book 5 words AND any unmastered/flagged Book 1-4 prerequisites

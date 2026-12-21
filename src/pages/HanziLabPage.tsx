@@ -4,14 +4,17 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Lightbulb,
   Pencil,
   Play,
   RotateCcw,
   Volume2,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
+import { SealStamp } from '../components/SealStamp.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import { BOOK5_LOOK_ALIKES, BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
 import {
@@ -21,7 +24,7 @@ import {
   HANZI_BY_CHAR,
 } from '../data/curriculum.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
-import { logStudyActivity, type AppSettings } from '../lib/db.ts';
+import { logStudyActivity, recordStrokePracticeResult, type AppSettings } from '../lib/db.ts';
 import type { StudyRecord } from '../lib/fsrs.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
@@ -29,16 +32,30 @@ import type { HanziItem } from '../types/curriculum.ts';
 
 type ContrastSubTab = 'lookalikes' | 'polyphones';
 type LabView = 'stroke' | 'wordweb' | 'contrast';
+type DrillStage = 'trace' | 'ghost' | 'recall';
 type LookAlikeFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4' | 'final';
 type PolyUnitFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4';
 
-const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+const DRILL_STAGES: Array<{ id: DrillStage; label: string; short: string; hintAfter: number }> = [
+  { id: 'trace', label: '1. Trace 描红', short: 'Trace', hintAfter: 1 },
+  { id: 'ghost', label: '2. Ghost 半临', short: 'Ghost', hintAfter: 2 },
+  { id: 'recall', label: '3. Recall 默写', short: 'Recall', hintAfter: 3 },
+];
 
-function readCssColor(varName: string, fallback: string): string {
-  return (
-    getComputedStyle(document.documentElement).getPropertyValue(varName).trim() || fallback
-  );
+function getCanvasHexPalette(isDark: boolean) {
+  return {
+    stroke: isDark ? '#F2EDE4' : '#1F1E1C',
+    radical: isDark ? '#F09080' : '#B83B28',
+    radicalHighlight: isDark ? '#FF8B7A' : '#B83B28',
+    phoneticHighlight: isDark ? '#66C4A8' : '#2E6F5E',
+    dimmed: isDark ? '#3D3830' : '#DED6C8',
+    traceOutline: isDark ? '#4A443B' : '#C8BEB0',
+    ghostOutline: isDark ? '#2C2823' : '#E8E1D5',
+    drawing: isDark ? '#66C4A8' : '#2E6F5E',
+  };
 }
+
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
 function formatUnitLabel(unitId: string): string {
   if (unitId === 'final') return 'Final Review';
@@ -109,12 +126,24 @@ export function HanziLabPage({
   const writerContainerRef = useRef<HTMLDivElement>(null);
   const writerRef = useRef<HanziWriter | null>(null);
   const pointerLeniencyRef = useRef(1.2);
-  const [showOutline, setShowOutline] = useState(false);
+  const stageAdvanceTimerRef = useRef<number | null>(null);
+  const stageHintsRef = useRef(0);
+  const charSessionRef = useRef(0);
+  const [drillStage, setDrillStage] = useState<DrillStage>('trace');
+  const [drillStagesDone, setDrillStagesDone] = useState<
+    Record<string, { trace?: boolean; ghost?: boolean; recall?: boolean }>
+  >({});
+  const [stageSavedMsg, setStageSavedMsg] = useState<string | null>(null);
+  const [writeStampVisible, setWriteStampVisible] = useState(false);
+  const [hasRadicalStrokes, setHasRadicalStrokes] = useState(false);
+  const [hoveredComponentIdx, setHoveredComponentIdx] = useState<number | null>(null);
+  const [pinnedComponentIdx, setPinnedComponentIdx] = useState<number | null>(null);
+  const [showOutline, setShowOutline] = useState(true);
   const showOutlineRef = useRef(showOutline);
   showOutlineRef.current = showOutline;
   const [quizActive, setQuizActive] = useState(false);
   const [currentStrokeIdx, setCurrentStrokeIdx] = useState(0);
-  const [strokeStatus, setStrokeStatus] = useState<string>('Ready — Tap Practice or Animate');
+  const [strokeStatus, setStrokeStatus] = useState<string>('Ready — Pick a stage or tap Practice');
   const [strokeCount, setStrokeCount] = useState<number | null>(null);
   const [systemDark, setSystemDark] = useState(false);
 
@@ -179,6 +208,30 @@ export function HanziLabPage({
   }, [selectedChar, activeLesson]);
 
   const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
+  const activeLexemeId = getHanziLexemeId(activeItem);
+  const activeRecord = recordMap.get(activeLexemeId);
+  const activeCharIndex = allLessonHanzi.findIndex((h) => h.char === activeItem.char);
+  const activeStages = drillStagesDone[activeItem.char] ?? {};
+  const isDark =
+    settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
+
+  const selectLessonChar = useCallback(
+    (ch: string) => {
+      setSelectedChar(ch);
+      onStateChange?.({ mode: 'lesson', lessonId, char: ch });
+    },
+    [lessonId, onStateChange]
+  );
+
+  const stepLessonChar = useCallback(
+    (delta: number) => {
+      if (allLessonHanzi.length === 0) return;
+      const base = activeCharIndex >= 0 ? activeCharIndex : 0;
+      const nextIdx = (base + delta + allLessonHanzi.length) % allLessonHanzi.length;
+      selectLessonChar(allLessonHanzi[nextIdx].char);
+    },
+    [allLessonHanzi, activeCharIndex, selectLessonChar]
+  );
 
   // Track the OS colour scheme so the stroke canvas follows a "system" theme
   useEffect(() => {
@@ -191,57 +244,93 @@ export function HanziLabPage({
     return () => mq.removeEventListener('change', sync);
   }, [settings.theme]);
 
+  // ArrowLeft / ArrowRight navigation across lesson characters in Stroke Lab
+  useEffect(() => {
+    if (labView !== 'stroke') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepLessonChar(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepLessonChar(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [labView, stepLessonChar]);
+
+  // Reset per-character drill & highlight state when active character changes
+  useEffect(() => {
+    charSessionRef.current += 1;
+    if (stageAdvanceTimerRef.current !== null) {
+      window.clearTimeout(stageAdvanceTimerRef.current);
+      stageAdvanceTimerRef.current = null;
+    }
+    stageHintsRef.current = 0;
+    setDrillStage('trace');
+    setShowOutline(true);
+    setStageSavedMsg(null);
+    setWriteStampVisible(false);
+    setHoveredComponentIdx(null);
+    setPinnedComponentIdx(null);
+    setHasRadicalStrokes(false);
+  }, [activeItem.char, lessonId]);
+
+  useEffect(() => {
+    return () => {
+      if (stageAdvanceTimerRef.current !== null) {
+        window.clearTimeout(stageAdvanceTimerRef.current);
+        stageAdvanceTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (labView !== 'stroke') return;
     const el = writerContainerRef.current;
     if (!el) return;
+    let cancelled = false;
     el.innerHTML = '';
     setQuizActive(false);
     setCurrentStrokeIdx(0);
     setStrokeCount(null);
-    setStrokeStatus('Ready — Tap Practice or Animate');
+    setHasRadicalStrokes(false);
+    setStrokeStatus('Ready — Pick a stage or tap Practice');
     setPinyinInput('');
     setPinyinFeedback(null);
 
-    const isDark =
-      settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
-    // The app shell toggles the root `.dark` class in a parent effect, which runs
-    // after child effects; if it has not synced yet use the matching fallback palette.
-    const rootSynced = document.documentElement.classList.contains('dark') === isDark;
-    const canvasColor = (varName: string, fallback: string) =>
-      rootSynced ? readCssColor(varName, fallback) : fallback;
-    const canvasSize = Math.max(180, Math.min(260, Math.floor(el.clientWidth || 260)));
+    const palette = getCanvasHexPalette(isDark);
+    const canvasSize = Math.max(180, Math.min(248, Math.floor(el.clientWidth || 248)));
     const writer = HanziWriter.create(el, activeItem.char, {
       width: canvasSize,
       height: canvasSize,
       padding: 16,
-      showOutline: showOutlineRef.current,
+      showOutline: true,
       showCharacter: true,
       strokeAnimationSpeed: 1.2,
       delayBetweenStrokes: 180,
-      strokeColor: canvasColor(
-        '--canvas-stroke',
-        isDark ? 'rgb(245, 245, 247)' : 'rgb(29, 29, 31)'
-      ),
-      radicalColor: canvasColor(
-        '--canvas-radical',
-        isDark ? 'rgb(255, 133, 117)' : 'rgb(201, 59, 43)'
-      ),
-      outlineColor: canvasColor(
-        '--canvas-outline',
-        isDark ? 'rgb(58, 58, 60)' : 'rgb(209, 209, 214)'
-      ),
-      drawingColor: canvasColor(
-        '--canvas-drawing',
-        isDark ? 'rgb(77, 166, 255)' : 'rgb(0, 113, 227)'
-      ),
+      strokeColor: palette.stroke,
+      radicalColor: palette.radical,
+      outlineColor: palette.traceOutline,
+      drawingColor: palette.drawing,
       drawingWidth: 18,
       leniency: pointerLeniencyRef.current,
       charDataLoader: (ch, onLoad, onError) => {
         offlineCharDataLoader(
           ch,
           (data) => {
-            setStrokeCount(data.strokes.length);
+            if (!cancelled) {
+              setStrokeCount(data.strokes.length);
+              setHasRadicalStrokes(Boolean(data.radStrokes && data.radStrokes.length > 0));
+            }
             onLoad(data);
           },
           onError
@@ -252,17 +341,46 @@ export function HanziLabPage({
     writerRef.current = writer;
 
     return () => {
+      cancelled = true;
       writer.cancelQuiz();
       el.innerHTML = '';
       writerRef.current = null;
     };
-  }, [activeItem.char, settings.theme, systemDark, labView, lessonId]);
+  }, [activeItem.char, isDark, labView, lessonId]);
 
   useEffect(() => {
     if (!writerRef.current) return;
-    if (showOutline) writerRef.current.showOutline();
-    else writerRef.current.hideOutline();
+    if (showOutline) void writerRef.current.showOutline();
+    else void writerRef.current.hideOutline();
   }, [showOutline]);
+
+  // Interactive radical & component stroke highlighting (resolved hex strings only!)
+  const activeComponentIdx = hoveredComponentIdx ?? pinnedComponentIdx;
+  useEffect(() => {
+    const w = writerRef.current;
+    if (!w || quizActive) return;
+    const palette = getCanvasHexPalette(isDark);
+    if (activeComponentIdx === null || !hasRadicalStrokes) {
+      void w.updateColor('radicalColor', palette.radical, { duration: 150 });
+      void w.updateColor('strokeColor', palette.stroke, { duration: 150 });
+      return;
+    }
+    const comp = activeItem.components[activeComponentIdx];
+    if (!comp) return;
+    const isRadicalComponent =
+      comp.role === 'semantic' ||
+      comp.part === activeItem.radical ||
+      activeItem.radical.includes(comp.part) ||
+      comp.part.includes(activeItem.radical);
+
+    if (isRadicalComponent) {
+      void w.updateColor('radicalColor', palette.radicalHighlight, { duration: 150 });
+      void w.updateColor('strokeColor', palette.dimmed, { duration: 150 });
+    } else {
+      void w.updateColor('radicalColor', palette.dimmed, { duration: 150 });
+      void w.updateColor('strokeColor', palette.phoneticHighlight, { duration: 150 });
+    }
+  }, [activeComponentIdx, activeItem, hasRadicalStrokes, isDark, quizActive]);
 
   const handlePlayWord = (word: string) => {
     setPlayingWord(word);
@@ -272,9 +390,40 @@ export function HanziLabPage({
     );
   };
 
+  const applyStageAppearance = useCallback(
+    (stage: DrillStage) => {
+      const w = writerRef.current;
+      const palette = getCanvasHexPalette(isDark);
+      if (stage === 'trace') {
+        setShowOutline(true);
+        if (w) {
+          void w.updateColor('outlineColor', palette.traceOutline, { duration: 120 });
+          void w.showOutline();
+        }
+      } else if (stage === 'ghost') {
+        setShowOutline(true);
+        if (w) {
+          void w.updateColor('outlineColor', palette.ghostOutline, { duration: 120 });
+          void w.showOutline();
+        }
+      } else {
+        setShowOutline(false);
+        if (w) {
+          void w.updateColor('outlineColor', palette.traceOutline, { duration: 120 });
+          void w.hideOutline();
+        }
+      }
+    },
+    [isDark]
+  );
+
   const handleAnimate = () => {
     const w = writerRef.current;
     if (!w) return;
+    if (stageAdvanceTimerRef.current !== null) {
+      window.clearTimeout(stageAdvanceTimerRef.current);
+      stageAdvanceTimerRef.current = null;
+    }
     w.cancelQuiz();
     setQuizActive(false);
     setStrokeStatus('Animating stroke order...');
@@ -283,43 +432,154 @@ export function HanziLabPage({
     });
   };
 
+  const startStageQuiz = useCallback(
+    (stage: DrillStage) => {
+      const w = writerRef.current;
+      if (!w) return;
+      if (stageAdvanceTimerRef.current !== null) {
+        window.clearTimeout(stageAdvanceTimerRef.current);
+        stageAdvanceTimerRef.current = null;
+      }
+      setHoveredComponentIdx(null);
+      setPinnedComponentIdx(null);
+      setStageSavedMsg(null);
+      setWriteStampVisible(false);
+      const palette = getCanvasHexPalette(isDark);
+      void w.updateColor('radicalColor', palette.radical, { duration: 80 });
+      void w.updateColor('strokeColor', palette.stroke, { duration: 80 });
+      setDrillStage(stage);
+      applyStageAppearance(stage);
+      if (stage === 'recall') {
+        stageHintsRef.current = 0;
+      }
+      const stageMeta = DRILL_STAGES.find((s) => s.id === stage) ?? DRILL_STAGES[0];
+      setCurrentStrokeIdx(0);
+      setQuizActive(true);
+      setStrokeStatus(
+        stage === 'trace'
+          ? 'Stage 1 · Trace 描红 — follow the clear outline'
+          : stage === 'ghost'
+            ? 'Stage 2 · Ghost 半临 — follow the faint ghost guide'
+            : 'Stage 3 · Recall 默写 — write from memory'
+      );
+      const sessionAtStart = charSessionRef.current;
+      w.cancelQuiz();
+      w.quiz({
+        leniency: pointerLeniencyRef.current,
+        showHintAfterMisses: stageMeta.hintAfter,
+        highlightOnComplete: true,
+        onCorrectStroke: (data) => {
+          setCurrentStrokeIdx(data.strokeNum + 1);
+          setStrokeStatus(
+            `${stageMeta.short}: stroke ${data.strokeNum + 1} ✓ (${data.strokesRemaining} left)`
+          );
+        },
+        onMistake: (data) => {
+          setStrokeStatus(
+            `Check stroke ${data.strokeNum + 1} direction/order (mistakes: ${data.totalMistakes})`
+          );
+        },
+        onComplete: async (summary) => {
+          if (charSessionRef.current !== sessionAtStart) return;
+          setQuizActive(false);
+          const charKey = activeItem.char;
+          setDrillStagesDone((prev) => ({
+            ...prev,
+            [charKey]: { ...(prev[charKey] ?? {}), [stage]: true },
+          }));
+
+          if (stage === 'trace') {
+            setStrokeStatus(`Trace complete (${summary.totalMistakes} misses) → advancing to Ghost…`);
+            stageAdvanceTimerRef.current = window.setTimeout(() => {
+              if (charSessionRef.current !== sessionAtStart) return;
+              startStageQuiz('ghost');
+            }, 450);
+          } else if (stage === 'ghost') {
+            setStrokeStatus(`Ghost complete (${summary.totalMistakes} misses) → advancing to Recall…`);
+            stageAdvanceTimerRef.current = window.setTimeout(() => {
+              if (charSessionRef.current !== sessionAtStart) return;
+              startStageQuiz('recall');
+            }, 450);
+          } else {
+            setWriteStampVisible(true);
+            const res = await recordStrokePracticeResult(
+              getHanziLexemeId(activeItem),
+              summary.totalMistakes,
+              1,
+              stageHintsRef.current,
+              settings.desiredRetention
+            );
+            onRefreshData();
+            if (charSessionRef.current !== sessionAtStart) return;
+            setStageSavedMsg(`Saved to Writing FSRS · next in ${res.nextInterval}`);
+            setStrokeStatus(
+              `Recall done! “${summary.character}” with ${formatCount(summary.totalMistakes)} ${
+                summary.totalMistakes === 1 ? 'mistake' : 'mistakes'
+              }.`
+            );
+          }
+        },
+      });
+    },
+    [activeItem, applyStageAppearance, isDark, onRefreshData, settings.desiredRetention]
+  );
+
   const handleStartQuiz = () => {
-    const w = writerRef.current;
-    if (!w) return;
-    setCurrentStrokeIdx(0);
-    setQuizActive(true);
-    setStrokeStatus('Draw strokes in order inside the 米字格 grid...');
-    w.quiz({
-      leniency: pointerLeniencyRef.current,
-      showHintAfterMisses: 2,
-      highlightOnComplete: true,
-      onCorrectStroke: (data) => {
-        setCurrentStrokeIdx(data.strokeNum + 1);
-        setStrokeStatus(
-          `Stroke ${data.strokeNum + 1} correct (${data.strokesRemaining} remaining)`
-        );
-      },
-      onMistake: (data) => {
-        setStrokeStatus(
-          `Check stroke ${data.strokeNum + 1} direction/order (mistakes: ${data.totalMistakes})`
-        );
-      },
-      onComplete: async (summary) => {
-        setQuizActive(false);
-        setStrokeStatus(
-          `Completed “${summary.character}” with ${formatCount(summary.totalMistakes)} ${
-            summary.totalMistakes === 1 ? 'mistake' : 'mistakes'
-          }!`
-        );
-        await logStudyActivity(
-          getHanziLexemeId(activeItem),
-          'language',
-          12,
-          summary.totalMistakes === 0 ? 4 : 3
-        );
-        onRefreshData();
-      },
-    });
+    startStageQuiz(drillStage);
+  };
+
+  const handleSelectDrillStage = (stage: DrillStage) => {
+    startStageQuiz(stage);
+  };
+
+  const renderLessonCharTile = (h: HanziItem, layout: 'mobile' | 'rail') => {
+    const active = activeItem.char === h.char;
+    const lexId = getHanziLexemeId(h);
+    const rec = recordMap.get(lexId);
+    const readMastered = (rec?.fsrsCard.stability ?? 0) >= 2;
+    const writePracticed = Boolean(rec?.writingFsrsCard);
+    return (
+      <button
+        key={`${layout}-${lexId}`}
+        type="button"
+        onClick={() => {
+          setSelectedChar(h.char);
+          onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
+        }}
+        aria-pressed={active}
+        aria-label={`${h.char} ${h.pinyin}${readMastered ? ', read mastered' : ''}${writePracticed ? ', writing practiced' : ''}`}
+        className={`relative rounded-xl border text-center transition-colors ${
+          layout === 'mobile' ? 'min-w-[54px] min-h-[44px] px-2 py-1.5 shrink-0' : 'w-full min-h-[44px] px-1.5 py-1.5'
+        } ${
+          active
+            ? 'bg-[var(--seal-soft)] border-[var(--seal)]'
+            : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+        }`}
+      >
+        <div
+          className={`font-hanzi leading-none ${
+            layout === 'mobile' ? 'text-2xl' : 'text-xl'
+          } ${settings.toneColors ? `tone-${h.tone}` : ''}`}
+        >
+          {h.char}
+        </div>
+        <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-0.5 truncate">
+          {h.pinyin}
+        </div>
+        <span className="mt-0.5 inline-flex items-center justify-center gap-1" aria-hidden="true">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              readMastered ? 'bg-[var(--jade)]' : 'bg-[var(--border)]'
+            }`}
+          />
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              writePracticed ? 'bg-[var(--seal)]' : 'bg-[var(--border)]'
+            }`}
+          />
+        </span>
+      </button>
+    );
   };
 
   const handleHintStroke = () => {
@@ -330,6 +590,9 @@ export function HanziLabPage({
           strokeCount !== null && strokeCount > 0
             ? Math.min(currentStrokeIdx, strokeCount - 1)
             : currentStrokeIdx;
+        if (drillStage === 'recall') {
+          stageHintsRef.current += 1;
+        }
         w.highlightStroke(targetIdx);
         setStrokeStatus('Hinting next stroke...');
       }
@@ -343,16 +606,26 @@ export function HanziLabPage({
   };
 
   const handleClear = () => {
+    if (stageAdvanceTimerRef.current !== null) {
+      window.clearTimeout(stageAdvanceTimerRef.current);
+      stageAdvanceTimerRef.current = null;
+    }
     const w = writerRef.current;
+    const palette = getCanvasHexPalette(isDark);
     if (w) {
       w.cancelQuiz();
-      w.hideOutline();
+      void w.updateColor('outlineColor', palette.traceOutline, { duration: 100 });
+      void w.updateColor('radicalColor', palette.radical, { duration: 100 });
+      void w.updateColor('strokeColor', palette.stroke, { duration: 100 });
+      w.showOutline();
       w.showCharacter();
     }
     setQuizActive(false);
     setCurrentStrokeIdx(0);
-    setShowOutline(false);
-    setStrokeStatus('Ready — Tap Practice or Animate');
+    setShowOutline(true);
+    setHoveredComponentIdx(null);
+    setPinnedComponentIdx(null);
+    setStrokeStatus('Ready — Pick a stage or tap Practice');
   };
 
   const handleCheckPinyin = async (e: FormEvent) => {
@@ -429,6 +702,7 @@ export function HanziLabPage({
     <div className="space-y-5">
       {/* Top 3-Way Segmented Mode & Lesson Switcher */}
       <LessonPicker
+        compact={labView === 'stroke'}
         selectedLessonId={lessonId}
         onSelectLesson={(id) => {
           const l = getLessonById(id);
@@ -1260,108 +1534,138 @@ export function HanziLabPage({
           </div>
         </div>
       ) : (
-        /* View 1: Stroke Lab (写一写) */
-        <div className="space-y-5">
-          {/* Character Selector Grid */}
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 space-y-3">
-            <div className="text-xs font-semibold text-[var(--ink-muted)]">
-              L{activeLesson.number} · {activeLesson.title} — Main 生字 (
-              {formatCount(activeLesson.hanzi.length)})
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {activeLesson.hanzi.map((h) => {
-                const active = activeItem.char === h.char;
-                const lexId = getHanziLexemeId(h);
-                const mastered = (recordMap.get(lexId)?.fsrsCard.stability ?? 0) >= 2;
-                return (
-                  <button
-                    key={lexId}
-                    type="button"
-                    onClick={() => {
-                      setSelectedChar(h.char);
-                      onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
-                    }}
-                    className={`relative min-h-[44px] px-3 py-2 rounded-xl border text-center min-w-[54px] transition-colors ${
-                      active
-                        ? 'bg-[var(--seal-soft)] border-[var(--seal)]'
-                        : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
-                    }`}
-                  >
-                    <div
-                      className={`font-hanzi text-2xl leading-none ${
-                        settings.toneColors ? `tone-${h.tone}` : ''
-                      }`}
-                    >
-                      {h.char}
-                    </div>
-                    <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-1">
-                      {h.pinyin}
-                    </div>
-                    {mastered && (
-                      <Check
-                        className="absolute top-1 right-1 w-2.5 h-2.5 text-[var(--jade-text)]"
-                        aria-label="Mastered"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {activeLesson.readingHanzi.length > 0 && (
-              <>
-                <div className="text-xs font-semibold text-[var(--ink-muted)] pt-2 border-t border-[var(--border)]">
-                  Reading 生字 ({formatCount(activeLesson.readingHanzi.length)})
+        /* View 1: Stroke Lab (写一写) — Sticky Split-Pane Workspace */
+        <div className="space-y-3">
+          {/* Mobile-only compact horizontal character carousel directly above the canvas */}
+          <div className="lg:hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => stepLessonChar(-1)}
+                aria-label="Previous character"
+                className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="flex-1 min-w-0 overflow-x-auto">
+                <div className="flex items-center gap-2 w-max px-0.5 py-0.5">
+                  {activeLesson.hanzi.map((h) => renderLessonCharTile(h, 'mobile'))}
+                  {activeLesson.readingHanzi.length > 0 && (
+                    <>
+                      <span className="h-8 w-px bg-[var(--border)] shrink-0" aria-hidden="true" />
+                      {activeLesson.readingHanzi.map((h) => renderLessonCharTile(h, 'mobile'))}
+                    </>
+                  )}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {activeLesson.readingHanzi.map((h) => {
-                    const active = activeItem.char === h.char;
+              </div>
+              <button
+                type="button"
+                onClick={() => stepLessonChar(1)}
+                aria-label="Next character"
+                className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Sticky Split-Pane Workspace (lg+) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Left: Sticky Character Rail (desktop) */}
+            <aside className="hidden lg:block lg:col-span-3 lg:sticky lg:top-4">
+              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
+                    L{activeLesson.number} · Main 生字 ({formatCount(activeLesson.hanzi.length)})
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => stepLessonChar(-1)}
+                      aria-label="Previous character"
+                      className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stepLessonChar(1)}
+                      aria-label="Next character"
+                      className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="lg:max-h-[calc(100vh-9.5rem)] overflow-y-auto pr-1 space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {activeLesson.hanzi.map((h) => renderLessonCharTile(h, 'rail'))}
+                  </div>
+                  {activeLesson.readingHanzi.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
+                      <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
+                        Reading 生字 ({formatCount(activeLesson.readingHanzi.length)})
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {activeLesson.readingHanzi.map((h) => renderLessonCharTile(h, 'rail'))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </aside>
+
+            {/* Center: Sticky 米字格 Canvas & 3-Stage Workbook Drill */}
+            <section className="lg:col-span-4 lg:sticky lg:top-4">
+              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 flex flex-col items-center space-y-3">
+                <div className="w-full flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)]">
+                  <span>Interactive 米字格 Canvas</span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold text-[0.6875rem]">
+                      Write FSRS: {activeRecord?.writingFsrsCard
+                        ? `${activeRecord.writingFsrsCard.stability.toFixed(1)}d`
+                        : 'New'}
+                    </span>
+                    <span className="font-mono">
+                      {strokeCount ? `${formatCount(strokeCount)} strokes` : 'Loading...'}
+                    </span>
+                  </span>
+                  {writeStampVisible && <SealStamp label="写会" size="sm" animate />}
+                </div>
+
+                {/* 3-Stage Workbook Writing Drill: 1. Trace 描红 → 2. Ghost 半临 → 3. Recall 默写 */}
+                <div
+                  role="group"
+                  aria-label="3-stage workbook writing drill"
+                  className="w-full grid grid-cols-3 gap-1 bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)]"
+                >
+                  {DRILL_STAGES.map((s) => {
+                    const done = Boolean(activeStages[s.id]);
+                    const active = drillStage === s.id;
                     return (
                       <button
-                        key={`read-${h.char}`}
+                        key={s.id}
                         type="button"
-                        onClick={() => {
-                          setSelectedChar(h.char);
-                          onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
-                        }}
-                        className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-center min-w-[50px] transition-colors ${
+                        onClick={() => handleSelectDrillStage(s.id)}
+                        aria-pressed={active}
+                        className={`min-h-[44px] px-1.5 py-1 rounded-lg text-[0.6875rem] leading-tight font-semibold inline-flex items-center justify-center gap-1 text-center transition-colors ${
                           active
-                            ? 'bg-[var(--seal-soft)] border-[var(--seal)]'
-                            : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+                            ? 'bg-[var(--seal-fill)] text-white shadow-[var(--shadow-subtle)]'
+                            : done
+                              ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                              : 'text-[var(--ink-muted)] hover:bg-[var(--surface)] hover:text-[var(--ink)]'
                         }`}
                       >
-                        <div
-                          className={`font-hanzi text-xl leading-none ${
-                            settings.toneColors ? `tone-${h.tone}` : ''
-                          }`}
-                        >
-                          {h.char}
-                        </div>
-                        <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-0.5">
-                          {h.pinyin}
-                        </div>
+                        {done && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                        <span>{s.label}</span>
                       </button>
                     );
                   })}
                 </div>
-              </>
-            )}
-          </div>
 
-          {/* Selected Character Studio */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* Left: Interactive 米字格 Stroke Canvas */}
-            <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col items-center space-y-4">
-              <div className="w-full flex items-center justify-between text-xs text-[var(--ink-muted)]">
-                <span>Interactive 米字格 Canvas</span>
-                <span className="font-mono">
-                  {strokeCount ? `${formatCount(strokeCount)} strokes` : 'Loading...'}
-                </span>
-              </div>
-
-              <div className="inline-flex items-center px-3 py-1 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-medium">
-                Radical: {activeItem.radical} · {activeItem.radicalName}
-              </div>
+                <div className="inline-flex items-center px-3 py-1 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-medium">
+                  Radical: {activeItem.radical} · {activeItem.radicalName}
+                </div>
 
               <div
                 className="relative w-full max-w-[260px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
@@ -1428,10 +1732,16 @@ export function HanziLabPage({
               <div className="w-full text-center text-xs text-[var(--ink-muted)] bg-[var(--bg)] rounded-xl px-3 py-2 border border-[var(--border)]">
                 {strokeStatus}
               </div>
-            </div>
+              {stageSavedMsg && (
+                <p className="text-[0.6875rem] text-[var(--jade-text)] font-semibold text-center">
+                  {stageSavedMsg}
+                </p>
+              )}
+              </div>
+            </section>
 
             {/* Right: Etymology, Component Tree, Tone-Pinyin Drill & 读一读 Preview */}
-            <div className="lg:col-span-7 space-y-4">
+            <div className="lg:col-span-5 space-y-4">
               <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -1483,27 +1793,52 @@ export function HanziLabPage({
                     Functional Components
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {activeItem.components.map((c, idx) => (
-                      <div
-                        key={idx}
-                        className="px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs flex items-center gap-2"
-                      >
-                        <span className="font-hanzi text-lg font-bold">{c.part}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[0.6875rem] font-medium ${
-                            c.role === 'semantic'
-                              ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                              : c.role === 'phonetic'
-                                ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
-                                : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                    {activeItem.components.map((c, idx) => {
+                      const isActive = activeComponentIdx === idx;
+                      const isPinned = pinnedComponentIdx === idx;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onMouseEnter={() => setHoveredComponentIdx(idx)}
+                          onMouseLeave={() =>
+                            setHoveredComponentIdx((prev) => (prev === idx ? null : prev))
+                          }
+                          onFocus={() => setHoveredComponentIdx(idx)}
+                          onBlur={() =>
+                            setHoveredComponentIdx((prev) => (prev === idx ? null : prev))
+                          }
+                          onClick={() =>
+                            setPinnedComponentIdx((prev) => (prev === idx ? null : idx))
+                          }
+                          aria-pressed={isPinned}
+                          title="Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas"
+                          className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 transition-colors ${
+                            isActive
+                              ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)] shadow-[var(--shadow-subtle)]'
+                              : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)] hover:bg-[var(--surface-muted)]'
                           }`}
                         >
-                          {formatRoleLabel(c.role)}
-                        </span>
-                        <span className="text-[var(--ink-muted)]">{c.hint}</span>
-                      </div>
-                    ))}
+                          <span className="font-hanzi text-lg font-bold">{c.part}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[0.6875rem] font-medium ${
+                              c.role === 'semantic'
+                                ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                                : c.role === 'phonetic'
+                                  ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
+                                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            {formatRoleLabel(c.role)}
+                          </span>
+                          <span className="text-[var(--ink-muted)]">{c.hint}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+                  <p className="text-[0.6875rem] text-[var(--ink-muted)]">
+                    Hover or tap a component to highlight its strokes on the 米字格 canvas
+                  </p>
                   <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
                     {activeItem.etymologyNote}
                   </p>

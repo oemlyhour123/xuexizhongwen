@@ -2,13 +2,13 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  /* Layer 1: Primitives */
-  --paper-canvas: #FBFBFD;
-  --paper-sheet: #FFFFFF;
-  --paper-grouped: #F2F2F7;
-  --ink-primary: #1D1D1F;
-  --ink-secondary: #6E6E73;
-  --hairline-light: rgba(0, 0, 0, 0.08);
+  /* Layer 1: Primitives — Modern Editorial Ink & Paper */
+  --paper-canvas: #FAF7F2;
+  --paper-sheet: #FFFDF9;
+  --paper-grouped: #F2ECE1;
+  --ink-primary: #1F1E1C;
+  --ink-secondary: #5E5A53;
+  --hairline-light: rgba(45, 38, 28, 0.12);
 
   /* Layer 2: Semantic surfaces & text */
   --bg: var(--paper-canvas);
@@ -19,77 +19,77 @@
   --ink-muted: var(--ink-secondary);
 
   /* Layer 2: Semantic accents (split -fill for white-text buttons vs -text for surfaces/pills) */
-  --accent: #0071E3;
-  --accent-fill: #0071E3;
-  --accent-text: #0062CC;
-  --accent-soft: rgba(0, 113, 227, 0.09);
-  --seal: #C93B2B;
-  --seal-fill: #C93B2B;
-  --seal-text: #B43223;
-  --seal-soft: rgba(201, 59, 43, 0.08);
-  --jade: #1B7356;
-  --jade-fill: #1B7356;
-  --jade-text: #165E46;
-  --jade-soft: rgba(27, 115, 86, 0.09);
-  --amber: #9A5B13;
-  --amber-fill: #9A5B13;
-  --amber-text: #864D0C;
-  --amber-soft: rgba(154, 91, 19, 0.09);
+  --accent: #B83B28;
+  --accent-fill: #B83B28;
+  --accent-text: #9E2F1E;
+  --accent-soft: rgba(184, 59, 40, 0.09);
+  --seal: #B83B28;
+  --seal-fill: #B83B28;
+  --seal-text: #9E2F1E;
+  --seal-soft: rgba(184, 59, 40, 0.09);
+  --jade: #2E6F5E;
+  --jade-fill: #2E6F5E;
+  --jade-text: #225849;
+  --jade-soft: rgba(46, 111, 94, 0.10);
+  --amber: #9E6319;
+  --amber-fill: #9E6319;
+  --amber-text: #845011;
+  --amber-soft: rgba(158, 99, 25, 0.10);
 
   /* Layer 3: Elevation & canvas tokens */
-  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.08);
-  --canvas-stroke: #1D1D1F;
-  --canvas-outline: #D1D1D6;
-  --canvas-drawing: #0071E3;
-  --canvas-radical: #C93B2B;
+  --shadow-subtle: 0 1px 2px rgba(31, 30, 28, 0.05), 0 1px 1px rgba(31, 30, 28, 0.03);
+  --shadow-popover: 0 8px 24px rgba(31, 30, 28, 0.11);
+  --canvas-stroke: #1F1E1C;
+  --canvas-outline: #D6CEC0;
+  --canvas-drawing: #2E6F5E;
+  --canvas-radical: #B83B28;
 
   /* Motion & easing tokens */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* Desaturated ink-inspired Mandarin tones (WCAG AA >= 4.5:1) */
-  --tone-1: #B53E30;
-  --tone-2: #8C5815;
-  --tone-3: #256B52;
-  --tone-4: #2D5B8A;
-  --tone-5: #6E6E73;
+  --tone-1: #B83B28;
+  --tone-2: #8E5B14;
+  --tone-3: #286B58;
+  --tone-4: #2A567E;
+  --tone-5: #6A655D;
 }
 
 .dark {
-  --bg: #000000;
-  --surface: #1C1C1E;
-  --surface-muted: #2C2C2E;
-  --border: rgba(255, 255, 255, 0.10);
-  --ink: #F5F5F7;
-  --ink-muted: #A1A1A6;
-  --accent: #4DA6FF;
-  --accent-fill: #0071E3;
-  --accent-text: #4DA6FF;
-  --accent-soft: rgba(41, 151, 255, 0.16);
-  --seal: #FF8575;
-  --seal-fill: #C93B2B;
-  --seal-text: #FF8575;
-  --seal-soft: rgba(242, 109, 91, 0.16);
-  --jade: #52DBA0;
-  --jade-fill: #1B7356;
-  --jade-text: #52DBA0;
-  --jade-soft: rgba(52, 211, 153, 0.15);
-  --amber: #F7C259;
-  --amber-fill: #9A5B13;
-  --amber-text: #F7C259;
-  --amber-soft: rgba(245, 185, 66, 0.15);
+  --bg: #141311;
+  --surface: #1D1B18;
+  --surface-muted: #282520;
+  --border: rgba(245, 238, 224, 0.12);
+  --ink: #F2EDE4;
+  --ink-muted: #ABA396;
+  --accent: #E27D6B;
+  --accent-fill: #B83B28;
+  --accent-text: #F09080;
+  --accent-soft: rgba(226, 125, 107, 0.16);
+  --seal: #E27D6B;
+  --seal-fill: #B83B28;
+  --seal-text: #F09080;
+  --seal-soft: rgba(226, 125, 107, 0.16);
+  --jade: #66C4A8;
+  --jade-fill: #2E6F5E;
+  --jade-text: #72D2B6;
+  --jade-soft: rgba(102, 196, 168, 0.16);
+  --amber: #E8B968;
+  --amber-fill: #9E6319;
+  --amber-text: #F0C478;
+  --amber-soft: rgba(232, 185, 104, 0.16);
   --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.24);
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.45);
-  --canvas-stroke: #F5F5F7;
-  --canvas-outline: #3A3A3C;
-  --canvas-drawing: #4DA6FF;
-  --canvas-radical: #FF8575;
-  --tone-1: #F08A7C;
-  --tone-2: #E6B86A;
-  --tone-3: #6CD4A8;
-  --tone-4: #7DB4E8;
-  --tone-5: #A1A1A6;
+  --canvas-stroke: #F2EDE4;
+  --canvas-outline: #3D3830;
+  --canvas-drawing: #66C4A8;
+  --canvas-radical: #F09080;
+  --tone-1: #F08B7B;
+  --tone-2: #E8BC6F;
+  --tone-3: #6FD1AE;
+  --tone-4: #81B6E8;
+  --tone-5: #ABA396;
 }
 
 html {
@@ -108,7 +108,7 @@ body {
   overscroll-behavior: none;
   background-color: var(--bg);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "SF Pro Text", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -139,9 +139,10 @@ h2 {
   min-height: 100dvh;
 }
 
-.font-kaiti { font-family: "Kaiti SC", "STKaiti", "KaiTi", "DFKai-SB", serif; } /* Exclusively for 米字格 stroke-practice squares */
+.font-kaiti { font-family: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "DFKai-SB", "Noto Serif SC", serif; } /* Exclusively for 米字格 stroke-practice squares */
 .font-hanzi { font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif; }
-.font-songti { font-family: "Songti SC", "Noto Serif SC", "STSong", serif; }
+.font-songti,
+.font-editorial-zh { font-family: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif; }
 
 .lucide { stroke-width: 1.5; }
 
@@ -219,8 +220,8 @@ textarea {
   top: 0;
   pointer-events: none;
   border-radius: 0.625rem;
-  border: 1px solid rgba(0, 113, 227, 0.24);
-  background: rgba(0, 113, 227, 0.12);
+  border: 1px solid rgba(184, 59, 40, 0.28);
+  background: rgba(184, 59, 40, 0.11);
   box-shadow: none;
   transition:
     transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
@@ -230,8 +231,8 @@ textarea {
 }
 
 .dark .reader-running-box {
-  background: rgba(41, 151, 255, 0.18);
-  border-color: rgba(77, 166, 255, 0.32);
+  background: rgba(226, 125, 107, 0.18);
+  border-color: rgba(240, 144, 128, 0.34);
 }
 
 /* Frame 3 progressive blur for classical poetry memorization */
@@ -244,6 +245,22 @@ textarea {
   filter: blur(7px);
   opacity: 0.45;
   transition: filter 200ms var(--ease-out), opacity 200ms var(--ease-out);
+}
+
+/* Subtle page-turn entrance for Book-Spread reader sheets */
+@keyframes page-fade-slide {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.reader-page-enter {
+  animation: page-fade-slide 220ms var(--ease-out) both;
 }
 
 /* Simple entrance for quiz feedback panels */
@@ -262,6 +279,22 @@ textarea {
   animation: quiz-fade-in 180ms var(--ease-out) both;
 }
 
+/* Tactile traditional cinnabar seal stamp impression */
+@keyframes seal-stamp {
+  from {
+    opacity: 0;
+    transform: scale(1.16) rotate(-6deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(-3deg);
+  }
+}
+
+.seal-stamp-animate {
+  animation: seal-stamp 240ms var(--ease-out) both;
+}
+
 @media (prefers-reduced-transparency: reduce) {
   [class*="backdrop-blur"] {
     backdrop-filter: none !important;
@@ -276,12 +309,12 @@ textarea {
 
 @media (prefers-contrast: more) {
   :root {
-    --border: rgba(0, 0, 0, 0.28);
-    --ink-muted: #4A4A4F;
+    --border: rgba(31, 30, 28, 0.30);
+    --ink-muted: #46423B;
   }
   .dark {
-    --border: rgba(255, 255, 255, 0.32);
-    --ink-muted: #C7C7CC;
+    --border: rgba(245, 238, 224, 0.32);
+    --ink-muted: #CFC8BA;
   }
 }
 
@@ -300,7 +333,9 @@ textarea {
   [role="button"]:active:not(:disabled) {
     transform: none;
   }
-  .quiz-fade-in {
+  .quiz-fade-in,
+  .seal-stamp-animate,
+  .reader-page-enter {
     animation: none;
   }
 }

@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   CheckCircle2,
   Eye,
   Image,
@@ -6,6 +7,7 @@ import {
   Maximize2,
   Minimize2,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -17,15 +19,26 @@ import { ToneColoredWord } from '../components/ToneText.tsx';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
 import { BOOK5_UNITS, getHanziLexemeId, LEXEME_MAP } from '../data/curriculum.ts';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
-import { db, logStudyActivity, type AppSettings } from '../lib/db.ts';
 import {
+  db,
+  logStudyActivity,
+  recordStrokePracticeResult,
+  type AppSettings,
+  type ZaojuEntry,
+} from '../lib/db.ts';
+import {
+  buildUnifiedQueue,
   formatIntervalShort,
   gradeRecord,
+  gradeWritingRecord,
   Grades,
+  isSameLocalDay,
   previewSchedules,
+  previewWritingSchedules,
   Rating,
   type DailyQueueResult,
   type Grade,
+  type ReviewTrack,
   type StudyRecord,
 } from '../lib/fsrs.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
@@ -34,6 +47,7 @@ import { extractHanziChars } from '../lib/strokeGrading.ts';
 interface ReviewPageProps {
   queueInfo: DailyQueueResult;
   records: StudyRecord[];
+  zaojuEntries?: ZaojuEntry[];
   settings: AppSettings;
   onRefreshData: () => void;
   onEnrollLesson: (lessonId: string) => void;
@@ -59,6 +73,7 @@ const RATING_BUTTONS: Array<{
 export function ReviewPage({
   queueInfo,
   records,
+  zaojuEntries = [],
   settings,
   onRefreshData,
   onEnrollLesson,
@@ -71,18 +86,78 @@ export function ReviewPage({
   const [produceInput, setProduceInput] = useState('');
   const [produceMode, setProduceMode] = useState<'pinyin' | 'stroke'>('pinyin');
   const [produceCheck, setProduceCheck] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [sessionMode, setSessionMode] = useState<'standard' | 'stroke-recall'>(() =>
-    settings.reviewStrokeDefault === 'recall' ? 'stroke-recall' : 'standard'
+  const [sessionMode, setSessionMode] = useState<'unified' | 'recognize' | 'writing'>(() =>
+    settings.reviewStrokeDefault === 'off' ? 'recognize' : 'unified'
   );
   const [focusMode, setFocusMode] = useState(false);
   const [strokeSummary, setStrokeSummary] = useState<StrokeQuizSummary | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [scratchpadDone, setScratchpadDone] = useState<string | null>(null);
+  const [replaySignal, setReplaySignal] = useState(0);
   const cardStartRef = useRef<number>(Date.now());
 
-  const currentRecord = queueInfo.queue[0];
+  const isWritableLexeme = useCallback(
+    (id: string) => extractHanziChars(LEXEME_MAP.get(id)?.word ?? '').length > 0,
+    []
+  );
+
+  const queueConfig = useMemo(
+    () => ({
+      newPerDay: settings.newPerDay,
+      maxReviewsPerDay: settings.maxReviewsPerDay,
+      desiredRetention: settings.desiredRetention,
+    }),
+    [settings.newPerDay, settings.maxReviewsPerDay, settings.desiredRetention]
+  );
+
+  const queueNow = useMemo(() => new Date(), [records, sessionMode]);
+
+  const unifiedResult = useMemo(
+    () => buildUnifiedQueue(records, queueConfig, queueNow, isWritableLexeme),
+    [records, queueConfig, queueNow, isWritableLexeme]
+  );
+
+  const activeItem: { record: StudyRecord; track: ReviewTrack } | undefined = useMemo(() => {
+    if (sessionMode === 'unified') {
+      return unifiedResult.items[0];
+    }
+    if (sessionMode === 'recognize') {
+      const rec = unifiedResult.recognitionQueue.queue[0];
+      return rec ? { record: rec, track: 'recognition' } : undefined;
+    }
+    const wRec = unifiedResult.writingQueue.queue[0];
+    return wRec ? { record: wRec, track: 'writing' } : undefined;
+  }, [sessionMode, unifiedResult]);
+
+  const activeRemaining =
+    sessionMode === 'unified'
+      ? unifiedResult.items.length
+      : sessionMode === 'recognize'
+        ? unifiedResult.recognitionQueue.queue.length
+        : unifiedResult.writingQueue.queue.length;
+
+  const activeReviewedToday =
+    sessionMode === 'unified'
+      ? unifiedResult.recognitionQueue.reviewedTodayCount +
+        unifiedResult.writingQueue.reviewedTodayCount
+      : sessionMode === 'recognize'
+        ? unifiedResult.recognitionQueue.reviewedTodayCount
+        : unifiedResult.writingQueue.reviewedTodayCount;
+
+  const currentRecord = activeItem?.record;
+  const activeTrack: ReviewTrack = activeItem?.track ?? 'recognition';
   const lexeme = currentRecord ? LEXEME_MAP.get(currentRecord.lexemeId) : undefined;
-  const now = useMemo(() => new Date(), [currentRecord?.lexemeId, revealed]);
+  const now = useMemo(() => new Date(), [currentRecord?.lexemeId, activeTrack, revealed]);
+
+  const pinnedZaoju = useMemo(() => {
+    if (!lexeme) return undefined;
+    return zaojuEntries.find(
+      (entry) =>
+        !entry.deletedAt &&
+        entry.pinnedToFsrs &&
+        (entry.lexemeId === lexeme.lexemeId || entry.targetWord === lexeme.word)
+    );
+  }, [lexeme, zaojuEntries]);
 
   useEffect(() => {
     onFocusModeChange?.(focusMode && Boolean(currentRecord && lexeme));
@@ -91,8 +166,10 @@ export function ReviewPage({
 
   const schedulePreview = useMemo(() => {
     if (!currentRecord) return null;
-    return previewSchedules(currentRecord, now, settings.desiredRetention);
-  }, [currentRecord, now, settings.desiredRetention]);
+    return activeTrack === 'writing'
+      ? previewWritingSchedules(currentRecord, now, settings.desiredRetention)
+      : previewSchedules(currentRecord, now, settings.desiredRetention);
+  }, [currentRecord, activeTrack, now, settings.desiredRetention]);
 
   const toneChoices = useMemo(() => {
     if (!lexeme) return [];
@@ -109,7 +186,7 @@ export function ReviewPage({
     return Array.from(set).sort();
   }, [lexeme]);
 
-  // Reset card transient state whenever active card changes
+  // Reset card transient state whenever active card or track changes
   useEffect(() => {
     setRevealed(false);
     setSelectedToneChoice(null);
@@ -118,14 +195,20 @@ export function ReviewPage({
     setStrokeSummary(null);
     setScratchpadOpen(false);
     setScratchpadDone(null);
+    setReplaySignal(0);
     setProduceMode('pinyin');
     cardStartRef.current = Date.now();
     stopAllAudio();
 
-    if (currentRecord && lexeme && currentRecord.skillStage === 'listen-tone') {
+    if (
+      currentRecord &&
+      lexeme &&
+      activeTrack === 'recognition' &&
+      currentRecord.skillStage === 'listen-tone'
+    ) {
       playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
     }
-  }, [currentRecord?.lexemeId]);
+  }, [currentRecord?.lexemeId, activeTrack]);
 
   const handleStrokeComplete = useCallback(
     (summary: StrokeQuizSummary) => {
@@ -138,13 +221,50 @@ export function ReviewPage({
     [lexeme, settings.voiceGender]
   );
 
-  const handleSessionMode = (next: 'standard' | 'stroke-recall') => {
+  const handleScratchpadComplete = useCallback(
+    async (summary: StrokeQuizSummary) => {
+      if (!currentRecord) return;
+      const res = await recordStrokePracticeResult(
+        currentRecord.lexemeId,
+        summary.totalMistakes,
+        summary.chars.length,
+        summary.hintsUsed,
+        settings.desiredRetention
+      );
+      if (summary.chars.length > 1) {
+        const recordById = new Map(records.map((r) => [r.lexemeId, r]));
+        const today = new Date();
+        const updatedCharIds = new Set<string>();
+        for (let i = 0; i < summary.chars.length; i += 1) {
+          const chId = `c-${summary.chars[i]}`;
+          if (chId === currentRecord.lexemeId || updatedCharIds.has(chId)) continue;
+          const charRec = recordById.get(chId);
+          if (charRec && !isSameLocalDay(charRec.lastWrittenAt, today)) {
+            updatedCharIds.add(chId);
+            await recordStrokePracticeResult(
+              chId,
+              summary.charMistakes[i] ?? 0,
+              1,
+              summary.hintsUsed,
+              settings.desiredRetention
+            );
+          }
+        }
+      }
+      setScratchpadDone(`Writing FSRS updated · next write in ${res.nextInterval}`);
+      onRefreshData();
+    },
+    [currentRecord, records, settings.desiredRetention, onRefreshData]
+  );
+
+  const handleSessionMode = (next: 'unified' | 'recognize' | 'writing') => {
     if (next === sessionMode) return;
     setSessionMode(next);
     setRevealed(false);
     setStrokeSummary(null);
     setScratchpadOpen(false);
     setScratchpadDone(null);
+    setReplaySignal(0);
     stopAllAudio();
   };
 
@@ -152,20 +272,27 @@ export function ReviewPage({
     async (grade: Grade) => {
       if (!currentRecord || !lexeme) return;
       const elapsedSec = Math.max(2, Math.round((Date.now() - cardStartRef.current) / 1000));
-      const { updated } = gradeRecord(currentRecord, grade, new Date(), settings.desiredRetention);
+      const { updated } =
+        activeTrack === 'writing'
+          ? gradeWritingRecord(currentRecord, grade, new Date(), settings.desiredRetention)
+          : gradeRecord(currentRecord, grade, new Date(), settings.desiredRetention);
       await db.studyRecords.put(updated);
       await logStudyActivity(
         currentRecord.lexemeId,
-        currentRecord.skillStage === 'listen-tone' ? 'fluency' : 'language',
+        activeTrack === 'recognition' && currentRecord.skillStage === 'listen-tone'
+          ? 'fluency'
+          : 'language',
         elapsedSec,
         grade
       );
       onRefreshData();
     },
-    [currentRecord, lexeme, settings.desiredRetention, onRefreshData]
+    [currentRecord, activeTrack, lexeme, settings.desiredRetention, onRefreshData]
   );
 
-  // Keyboard shortcuts: Space (flip), 1-4 (grade), R (audio), P (toggle pinyin)
+  const currentHasHanzi = lexeme ? extractHanziChars(lexeme.word).length > 0 : false;
+
+  // Keyboard shortcuts: Space (flip), 1-4 (grade), R (audio), P (toggle pinyin), W (toggle stroke drawer)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -183,8 +310,10 @@ export function ReviewPage({
         if (lexeme) playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
       } else if (e.key.toLowerCase() === 'p') {
         onUpdateSettings({
-          pinyinMode: settings.pinyinMode === 'off' ? 'adaptive' : 'off',
+          pinyinMode: settings.pinyinMode === 'off' ? 'textbook' : 'off',
         });
+      } else if (e.key.toLowerCase() === 'w' && activeTrack === 'recognition' && currentHasHanzi) {
+        setScratchpadOpen((v) => !v);
       } else if (revealed && currentRecord) {
         if (e.key === '1') handleGrade(Rating.Again);
         else if (e.key === '2') handleGrade(Rating.Hard);
@@ -194,7 +323,17 @@ export function ReviewPage({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [currentRecord, lexeme, revealed, settings.pinyinMode, settings.voiceGender, handleGrade, onUpdateSettings]);
+  }, [
+    currentRecord,
+    activeTrack,
+    currentHasHanzi,
+    lexeme,
+    revealed,
+    settings.pinyinMode,
+    settings.voiceGender,
+    handleGrade,
+    onUpdateSettings,
+  ]);
 
   const handleVerifyProducePinyin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -230,9 +369,35 @@ export function ReviewPage({
         <h2 className="text-xl font-bold">All Caught Up for Today</h2>
         <p className="text-sm text-[var(--ink-muted)]">
           You completed {formatCount(queueInfo.reviewedTodayCount)}{' '}
-          {queueInfo.reviewedTodayCount === 1 ? 'review' : 'reviews'} today. FSRS spaced your
-          intervals to prevent burnout. Next step: read a lesson in 课文 or write sentences in 造句.
+          {queueInfo.reviewedTodayCount === 1 ? 'recognition review' : 'recognition reviews'} and{' '}
+          {formatCount(unifiedResult.writingQueue.reviewedTodayCount)} writing{' '}
+          {unifiedResult.writingQueue.reviewedTodayCount === 1 ? 'review' : 'reviews'} today. FSRS
+          spaced your intervals independently to prevent burnout.
         </p>
+
+        {(sessionMode !== 'recognize' && unifiedResult.recognitionQueue.queue.length > 0) ||
+        (sessionMode !== 'writing' && unifiedResult.writingQueue.queue.length > 0) ? (
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            {sessionMode !== 'recognize' && unifiedResult.recognitionQueue.queue.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleSessionMode('recognize')}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--jade-soft)] text-[var(--jade-text)] text-xs font-semibold border border-[var(--jade)]/40"
+              >
+                Switch to Recognize ({formatCount(unifiedResult.recognitionQueue.queue.length)} left)
+              </button>
+            )}
+            {sessionMode !== 'writing' && unifiedResult.writingQueue.queue.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleSessionMode('writing')}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold border border-[var(--seal)]/40"
+              >
+                Switch to Write 书写 ({formatCount(unifiedResult.writingQueue.queue.length)} left)
+              </button>
+            )}
+          </div>
+        ) : null}
 
         {unenrolledUnits.length > 0 && (
           <div className="pt-4 border-t border-[var(--border)] space-y-3 text-left">
@@ -301,9 +466,9 @@ export function ReviewPage({
     return `____ (${lexeme.exampleSentence})`;
   })();
 
-  const sessionTotal = queueInfo.reviewedTodayCount + queueInfo.queue.length;
+  const sessionTotal = activeReviewedToday + activeRemaining;
   const sessionProgressRatio =
-    sessionTotal > 0 ? Math.min(1, Math.max(0, queueInfo.reviewedTodayCount / sessionTotal)) : 0;
+    sessionTotal > 0 ? Math.min(1, Math.max(0, activeReviewedToday / sessionTotal)) : 0;
 
   return (
     <div className="max-w-2xl mx-auto space-y-4">
@@ -313,7 +478,7 @@ export function ReviewPage({
         aria-label="Daily review progress"
         aria-valuemin={0}
         aria-valuemax={sessionTotal}
-        aria-valuenow={queueInfo.reviewedTodayCount}
+        aria-valuenow={activeReviewedToday}
         className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden"
       >
         <div
@@ -326,39 +491,57 @@ export function ReviewPage({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] font-mono font-semibold text-[var(--ink)] tabular-nums">
-            {formatCount(queueInfo.queue.length)} remaining
+            {formatCount(activeRemaining)} remaining
           </span>
-          <span>
-            Stage: <strong className="text-[var(--seal-text)] font-semibold">{currentRecord.skillStage}</strong>
-          </span>
+          {activeTrack === 'writing' ? (
+            <span className="px-2.5 py-1 rounded-full bg-[var(--seal-soft)] border border-[var(--seal)]/40 text-[var(--seal-text)] font-semibold">
+              Writing Track · 书写记忆
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 rounded-full bg-[var(--jade-soft)] border border-[var(--jade)]/40 text-[var(--jade-text)] font-semibold">
+              Recognition · {currentRecord.skillStage}
+            </span>
+          )}
           <div
             className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden"
             role="group"
-            aria-label="Review session mode"
+            aria-label="Review track mode"
           >
             <button
               type="button"
-              onClick={() => handleSessionMode('standard')}
-              aria-pressed={sessionMode === 'standard'}
+              onClick={() => handleSessionMode('unified')}
+              aria-pressed={sessionMode === 'unified'}
               className={`min-h-[44px] px-3 inline-flex items-center text-[0.6875rem] font-semibold transition-colors ${
-                sessionMode === 'standard'
+                sessionMode === 'unified'
                   ? 'bg-[var(--ink)] text-[var(--bg)]'
                   : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
               }`}
             >
-              Standard FSRS
+              Unified Mix
             </button>
             <button
               type="button"
-              onClick={() => handleSessionMode('stroke-recall')}
-              aria-pressed={sessionMode === 'stroke-recall'}
+              onClick={() => handleSessionMode('recognize')}
+              aria-pressed={sessionMode === 'recognize'}
+              className={`min-h-[44px] px-3 inline-flex items-center text-[0.6875rem] font-semibold transition-colors ${
+                sessionMode === 'recognize'
+                  ? 'bg-[var(--jade-fill)] text-white'
+                  : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              Recognize
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSessionMode('writing')}
+              aria-pressed={sessionMode === 'writing'}
               className={`min-h-[44px] px-3 inline-flex items-center gap-1 text-[0.6875rem] font-semibold transition-colors ${
-                sessionMode === 'stroke-recall'
+                sessionMode === 'writing'
                   ? 'bg-[var(--seal-fill)] text-white'
                   : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
               }`}
             >
-              Stroke Recall 书写
+              Write 书写
             </button>
           </div>
 
@@ -382,7 +565,7 @@ export function ReviewPage({
             type="button"
             onClick={() => setFocusMode((v) => !v)}
             aria-pressed={focusMode}
-            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[0.6875rem] font-semibold transition-colors md:hidden ${
+            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-[0.6875rem] font-semibold transition-colors ${
               focusMode
                 ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--bg)]'
                 : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
@@ -393,14 +576,15 @@ export function ReviewPage({
           </button>
         </div>
         <div className="hidden sm:flex items-center gap-2 font-mono text-[0.6875rem]">
-          <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·<span>[P] Pinyin</span>
+          <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·
+          <span>[P] Pinyin</span>·<span>[W] Write</span>
         </div>
       </div>
 
       {/* Review Card */}
       <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 shadow-xs space-y-6">
         {/* PROMPT SECTION BY SKILL STAGE */}
-        {sessionMode === 'standard' && currentRecord.skillStage === 'recognize' && (
+        {activeTrack === 'recognition' && currentRecord.skillStage === 'recognize' && (
           <div className="text-center space-y-3">
             <div className="text-xs font-semibold text-[var(--ink-muted)]">
               Recognition: Recall Pronunciation &amp; Meaning
@@ -414,7 +598,7 @@ export function ReviewPage({
           </div>
         )}
 
-        {sessionMode === 'standard' && currentRecord.skillStage === 'listen-tone' && (
+        {activeTrack === 'recognition' && currentRecord.skillStage === 'listen-tone' && (
           <div className="text-center space-y-4">
             <div className="text-xs font-semibold text-[var(--ink-muted)]">
               Tone-Pair Discrimination: Listen &amp; Identify Tones
@@ -464,7 +648,7 @@ export function ReviewPage({
           </div>
         )}
 
-        {sessionMode === 'standard' && currentRecord.skillStage === 'cloze' && (
+        {activeTrack === 'recognition' && currentRecord.skillStage === 'cloze' && (
           <div className="text-center space-y-3">
             <div className="text-xs font-semibold text-[var(--ink-muted)]">
               Contextual Cloze: Recall Missing Word
@@ -483,7 +667,7 @@ export function ReviewPage({
           </div>
         )}
 
-        {sessionMode === 'standard' && currentRecord.skillStage === 'produce' && (
+        {activeTrack === 'recognition' && currentRecord.skillStage === 'produce' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-[var(--ink-muted)]">
@@ -584,7 +768,7 @@ export function ReviewPage({
           </div>
         )}
 
-        {sessionMode === 'stroke-recall' && (
+        {activeTrack === 'writing' && (
           <div className="space-y-4">
             <div className="text-center space-y-2">
               <div className="text-xs font-semibold text-[var(--ink-muted)]">
@@ -606,14 +790,59 @@ export function ReviewPage({
               </div>
             )}
             <StrokeQuizCanvas
-              key={currentRecord.lexemeId}
+              key={`${currentRecord.lexemeId}-write`}
               word={lexeme.word}
               theme={settings.theme}
               mode="recall"
               maskTargetChars
               size={224}
+              replaySignal={replaySignal}
               onComplete={handleStrokeComplete}
             />
+          </div>
+        )}
+
+        {/* Quick pre-reveal [W] Write Characters drawer on recognition track */}
+        {!revealed && activeTrack === 'recognition' && hasHanzi && (
+          <div className="space-y-2">
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setScratchpadOpen((v) => !v)}
+                aria-expanded={scratchpadOpen}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                  scratchpadOpen
+                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                    : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>{scratchpadOpen ? 'Hide Write Drawer' : '[W] Write Characters'}</span>
+              </button>
+            </div>
+            {scratchpadOpen && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
+                <p className="text-[0.6875rem] text-[var(--ink-muted)] text-center">
+                  Guided multi-character stroke pad — completing updates your independent Writing
+                  FSRS track.
+                </p>
+                <StrokeQuizCanvas
+                  key={`${currentRecord.lexemeId}-pre-pad`}
+                  word={lexeme.word}
+                  theme={settings.theme}
+                  mode="guided"
+                  size={184}
+                  onComplete={(summary) => {
+                    void handleScratchpadComplete(summary);
+                  }}
+                />
+                {scratchpadDone && (
+                  <p className="text-[0.6875rem] text-[var(--jade-text)] text-center font-medium">
+                    {scratchpadDone}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -656,7 +885,9 @@ export function ReviewPage({
                 </button>
               </div>
               <div className="text-base font-medium">{lexeme.gloss}</div>
-              {settings.reviewShowVisuals && sessionMode === 'standard' && currentRecord.skillStage === 'recognize' && (
+              {settings.reviewShowVisuals &&
+                activeTrack === 'recognition' &&
+                currentRecord.skillStage === 'recognize' && (
                 <div className="flex justify-center pt-1">
                   <WordVisualCard {...visualCueProps} className="w-full max-w-sm text-left" />
                 </div>
@@ -664,6 +895,34 @@ export function ReviewPage({
               {lexeme.hanziItem && (
                 <div className="text-xs text-[var(--ink-muted)] max-w-md mx-auto">
                   {lexeme.hanziItem.etymologyNote}
+                </div>
+              )}
+              {pinnedZaoju && (
+                <div className="text-xs bg-[var(--amber-soft)] border border-[var(--amber)]/35 rounded-xl p-3 max-w-md mx-auto text-left flex items-start justify-between gap-2.5">
+                  <div className="min-w-0 space-y-1">
+                    <div className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold text-[var(--amber-text)]">
+                      <Bookmark className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>Your Pinned 造句</span>
+                    </div>
+                    <div className="font-hanzi text-sm font-medium text-[var(--ink)] leading-relaxed">
+                      {pinnedZaoju.input}
+                    </div>
+                    {pinnedZaoju.aiFeedback?.corrected && (
+                      <div className="text-[var(--jade-text)]">
+                        ⇒ {pinnedZaoju.aiFeedback.corrected}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playMandarinAudio({ text: pinnedZaoju.input, voice: settings.voiceGender })
+                    }
+                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0"
+                    aria-label="Play pinned 造句 audio"
+                  >
+                    <Volume2 className="w-4 h-4" />
+                  </button>
                 </div>
               )}
               {lexeme.exampleSentence && (
@@ -682,6 +941,23 @@ export function ReviewPage({
                   : `Stroke recall recorded ${strokeSummary.totalMistakes} ${strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'} and ${strokeSummary.hintsUsed} ${strokeSummary.hintsUsed === 1 ? 'hint' : 'hints'}.`}
               </p>
             )}
+
+            {/* Lapse-to-Lab loop on writing track: instant guided stroke replay before grading Again */}
+            {activeTrack === 'writing' &&
+              (!strokeSummary ||
+                strokeSummary.suggestedRating === 1 ||
+                strokeSummary.totalMistakes > 0) && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setReplaySignal((n) => n + 1)}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold hover:bg-[var(--seal-fill)] hover:text-white transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Guided Stroke Replay (10s)</span>
+                  </button>
+                </div>
+              )}
 
             {/* 4 FSRS Rating Buttons with Exact Computed Intervals */}
             {schedulePreview && (
@@ -714,36 +990,43 @@ export function ReviewPage({
               </div>
             )}
 
-            {sessionMode === 'standard' && hasHanzi && settings.reviewStrokeDefault !== 'off' && (
+            {activeTrack === 'recognition' && hasHanzi && (
               <div className="space-y-2">
                 <button
                   type="button"
                   onClick={() => setScratchpadOpen((v) => !v)}
                   aria-expanded={scratchpadOpen}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
+                  className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                    scratchpadOpen
+                      ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                      : currentRecord.lapses > 0
+                        ? 'border-[var(--seal)]/60 bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--seal-fill)] hover:text-white'
+                        : 'border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)]'
+                  }`}
                 >
                   <Pencil className="w-3.5 h-3.5" />
-                  {scratchpadOpen ? 'Hide Practice Strokes' : 'Practice Strokes'}
+                  <span>
+                    {scratchpadOpen
+                      ? 'Hide Write Characters Drawer'
+                      : currentRecord.lapses > 0
+                        ? '[W] Write Characters — Reinforce Lapsed Item'
+                        : '[W] Write Characters'}
+                  </span>
                 </button>
                 {scratchpadOpen && (
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
                     <p className="text-[0.6875rem] text-[var(--ink-muted)] text-center">
-                      Guided scratchpad: trace each stroke with the outline on.
+                      Guided multi-character stroke pad — completing updates your independent
+                      Writing FSRS track.
                     </p>
                     <StrokeQuizCanvas
-                      key={currentRecord.lexemeId}
+                      key={`${currentRecord.lexemeId}-post-pad`}
                       word={lexeme.word}
                       theme={settings.theme}
                       mode="guided"
-                      size={176}
+                      size={184}
                       onComplete={(summary) => {
-                        setScratchpadDone(
-                          `Traced ${summary.chars.length} character${
-                            summary.chars.length === 1 ? '' : 's'
-                          } · ${summary.totalMistakes} mistake${
-                            summary.totalMistakes === 1 ? '' : 's'
-                          }.`
-                        );
+                        void handleScratchpadComplete(summary);
                       }}
                     />
                     {scratchpadDone && (
@@ -759,15 +1042,28 @@ export function ReviewPage({
         )}
       </div>
 
-      {/* Bottom stats strip */}
-      <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] px-1">
-        <span className="inline-flex items-center gap-1 tabular-nums">
-          <RotateCcw className="w-3.5 h-3.5" />
-          Stability: {currentRecord.fsrsCard.stability.toFixed(2)}d · Lapses: {formatCount(currentRecord.lapses)}
+      {/* Dual-Track Stability footer strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] px-1">
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Read: <strong className="text-[var(--ink)]">{currentRecord.fsrsCard.stability.toFixed(2)}d</strong>{' '}
+            ({formatCount(currentRecord.lapses)} lapses)
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Write:{' '}
+            <strong className="text-[var(--ink)]">
+              {currentRecord.writingFsrsCard
+                ? `${currentRecord.writingFsrsCard.stability.toFixed(2)}d`
+                : 'New'}
+            </strong>{' '}
+            ({formatCount(currentRecord.writingLapses ?? 0)} lapses)
+          </span>
         </span>
         <span className="inline-flex items-center gap-1">
           <ShieldCheck className="w-3.5 h-3.5" />
-          Sibling burying &amp; daily cap active
+          Dual-track FSRS &amp; sibling burying active
         </span>
       </div>
     </div>
