@@ -1019,7 +1019,7 @@ export function ReaderPage({
 
       {/* Top Frosted Sticky Toolbar */}
       <div
-        className={`sticky top-12 md:top-0 ${
+        className={`sticky top-[var(--mobile-header-h)] shell-desktop:top-[calc(var(--safe-top)+0.5rem)] ${
           aaOpen ? 'z-40' : 'z-20'
         } rounded-2xl bg-[var(--surface)]/85 backdrop-blur-xl border border-[var(--border)] shadow-[var(--shadow-subtle)] px-3 py-2 flex flex-wrap items-center justify-between gap-2`}
       >
@@ -2681,101 +2681,107 @@ export function ReaderPage({
 
       {/* Bottom Floating Audio Pill (Apple Podcasts-style) */}
       {sentences.length > 0 && targetSentence && (
-        <div
-          role="region"
-          aria-label="Audio playback controls"
-          className="fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-5 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-2rem)] max-w-[600px] rounded-full bg-[var(--surface)]/90 backdrop-blur-xl border border-[var(--border)] shadow-[var(--shadow-popover)] px-2.5 py-1.5 flex items-center justify-between gap-1.5"
-        >
-          {/* Play / Pause */}
-          <button
-            type="button"
-            onClick={() => (isAudioActive ? stopPlayback() : void handlePlayAll())}
-            aria-label={isAudioActive ? 'Pause playback' : 'Play all sentences'}
-            className="w-11 h-11 rounded-full bg-[var(--seal-fill)] text-white flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity"
-          >
-            {isAudioActive ? (
-              <Pause className="w-4 h-4" />
-            ) : (
-              <Play className="w-4 h-4 translate-x-[0.5px]" />
-            )}
-          </button>
+        <div className="fixed bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))] left-[var(--main-left-offset)] right-[var(--safe-right)] z-30 px-4 pointer-events-none flex justify-center">
+          <div className="pointer-events-auto w-full max-w-[600px] @container">
+            <div
+              role="region"
+              aria-label="Audio playback controls"
+              className="w-full rounded-full bg-[var(--surface)]/90 backdrop-blur-xl border border-[var(--border)] shadow-[var(--shadow-popover)] px-2 @[340px]:px-2.5 py-1.5 flex items-center justify-between gap-1 @[340px]:gap-1.5"
+            >
+              {/* Play / Pause */}
+              <button
+                type="button"
+                onClick={() => (isAudioActive ? stopPlayback() : void handlePlayAll())}
+                aria-label={isAudioActive ? 'Pause playback' : 'Play all sentences'}
+                className="w-11 h-11 rounded-full bg-[var(--seal-fill)] text-white flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity"
+              >
+                {isAudioActive ? (
+                  <Pause className="w-4 h-4" />
+                ) : (
+                  <Play className="w-4 h-4 translate-x-[0.5px]" />
+                )}
+              </button>
 
-          {/* A-B Loop Toggle */}
-          <button
-            type="button"
-            aria-pressed={isTargetLooping}
-            aria-label={isTargetLooping ? 'Stop A-B loop' : 'Loop current sentence'}
-            onClick={() => void handleToggleLoop(targetSentence)}
-            className={`min-h-[44px] px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              isTargetLooping
-                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
-            }`}
-          >
-            <Repeat className="w-3.5 h-3.5" />
-            <span>{isTargetLooping ? 'Looping' : 'A-B Loop'}</span>
-          </button>
+              {/* A-B Loop Toggle */}
+              <button
+                type="button"
+                aria-pressed={isTargetLooping}
+                aria-label={isTargetLooping ? 'Stop A-B loop' : 'Loop current sentence'}
+                onClick={() => void handleToggleLoop(targetSentence)}
+                className={`min-w-[44px] min-h-[44px] px-2.5 @[340px]:px-3 rounded-full text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                  isTargetLooping
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+                }`}
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span className="hidden @[340px]:inline">
+                  {isTargetLooping ? 'Looping' : 'A-B Loop'}
+                </span>
+              </button>
 
-          {/* Speed Selector: Segmented on sm+, tap-to-cycle on narrow mobile */}
-          <div
-            role="group"
-            aria-label="Playback speed"
-            className="hidden sm:inline-flex items-center rounded-full bg-[var(--surface-muted)] p-0.5 border border-[var(--border)]"
-          >
-            {SPEED_OPTIONS.map((opt) => {
-              const active = rate === opt;
-              return (
-                <button
-                  key={opt}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setRate(opt)}
-                  className={`min-h-[44px] px-2.5 rounded-full text-xs font-mono tabular-nums transition-colors ${
-                    active
-                      ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
-                  }`}
-                >
-                  {formatSpeedLabel(opt)}
-                </button>
-              );
-            })}
+              {/* Speed Selector: Segmented on wide containers, tap-to-cycle on narrow containers */}
+              <div
+                role="group"
+                aria-label="Playback speed"
+                className="hidden @[540px]:inline-flex items-center rounded-full bg-[var(--surface-muted)] p-0.5 border border-[var(--border)]"
+              >
+                {SPEED_OPTIONS.map((opt) => {
+                  const active = rate === opt;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setRate(opt)}
+                      className={`min-h-[44px] px-2.5 rounded-full text-xs font-mono tabular-nums transition-colors ${
+                        active
+                          ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                      }`}
+                    >
+                      {formatSpeedLabel(opt)}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={cycleSpeed}
+                aria-label={`Playback speed ${formatSpeedLabel(rate)}. Tap to change`}
+                className="@[540px]:hidden min-h-[44px] min-w-[52px] px-2.5 rounded-full bg-[var(--surface-muted)] border border-[var(--border)] text-xs font-mono font-semibold tabular-nums text-[var(--ink)] inline-flex items-center justify-center"
+              >
+                {formatSpeedLabel(rate)}
+              </button>
+
+              {/* Shadowing Record */}
+              <button
+                type="button"
+                aria-pressed={isTargetRecording}
+                aria-label={
+                  isTargetRecording ? 'Stop shadowing recording' : 'Record shadowing audio'
+                }
+                onClick={() => void handleToggleRecord(targetSentence.id)}
+                className={`min-h-[44px] px-2.5 @[340px]:px-3 rounded-full text-xs font-medium inline-flex items-center gap-1 @[340px]:gap-1.5 transition-colors whitespace-nowrap ${
+                  isTargetRecording
+                    ? 'bg-[var(--seal-fill)] text-white'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+                }`}
+              >
+                {isTargetRecording ? (
+                  <Square className="w-3.5 h-3.5" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" />
+                )}
+                <span>{isTargetRecording ? 'Stop' : 'Shadow'}</span>
+              </button>
+
+              {/* Quiet Progress Counter */}
+              <span className="hidden @[540px]:inline font-mono text-xs tabular-nums text-[var(--ink-muted)] px-1.5 whitespace-nowrap">
+                {targetIdx + 1}/{sentences.length}
+              </span>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={cycleSpeed}
-            aria-label={`Playback speed ${formatSpeedLabel(rate)}. Tap to change`}
-            className="sm:hidden min-h-[44px] min-w-[52px] px-2.5 rounded-full bg-[var(--surface-muted)] border border-[var(--border)] text-xs font-mono font-semibold tabular-nums text-[var(--ink)] inline-flex items-center justify-center"
-          >
-            {formatSpeedLabel(rate)}
-          </button>
-
-          {/* Shadowing Record */}
-          <button
-            type="button"
-            aria-pressed={isTargetRecording}
-            aria-label={
-              isTargetRecording ? 'Stop shadowing recording' : 'Record shadowing audio'
-            }
-            onClick={() => void handleToggleRecord(targetSentence.id)}
-            className={`min-h-[44px] px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              isTargetRecording
-                ? 'bg-[var(--seal-fill)] text-white'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
-            }`}
-          >
-            {isTargetRecording ? (
-              <Square className="w-3.5 h-3.5" />
-            ) : (
-              <Mic className="w-3.5 h-3.5" />
-            )}
-            <span>{isTargetRecording ? 'Stop' : 'Shadow'}</span>
-          </button>
-
-          {/* Quiet Progress Counter */}
-          <span className="hidden sm:inline font-mono text-xs tabular-nums text-[var(--ink-muted)] px-1.5 whitespace-nowrap">
-            {targetIdx + 1}/{sentences.length}
-          </span>
         </div>
       )}
 
@@ -2791,7 +2797,7 @@ export function ReaderPage({
         <div
           role="dialog"
           aria-label="Word details"
-          className="fixed bottom-[calc(8.75rem+env(safe-area-inset-bottom))] md:bottom-24 right-4 left-4 md:left-auto md:w-[360px] z-40 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-3"
+          className="fixed bottom-[calc(var(--mobile-nav-h)+5.25rem)] shell-desktop:bottom-[calc(6rem+var(--safe-bottom))] right-[calc(1rem+var(--safe-right))] left-[calc(1rem+var(--safe-left))] shell-desktop:left-auto shell-desktop:w-[360px] max-h-[min(30rem,calc(100dvh-var(--mobile-header-h)-var(--mobile-nav-h)-6rem))] shell-desktop:max-h-[min(32rem,calc(100dvh-var(--safe-top)-7rem-var(--safe-bottom)))] overflow-y-auto overscroll-contain z-40 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-3"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">

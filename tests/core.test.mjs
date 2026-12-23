@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
 import {
   BOOK5_LOOK_ALIKES,
@@ -2731,4 +2731,56 @@ test('URL router parses and round-trips book-scoped quiz query parameter', () =>
   const invalid = parseAppRoute('/b5/quiz', '?book=9');
   assert.equal(invalid.quizBook, undefined);
   assert.equal(buildAppPath(invalid), '/b5/quiz');
+});
+
+test('Phase 1 iPhone/iPad UX invariants: compact-height shell, safe areas, reader & quiz chrome', () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+
+  const css = read('src/index.css');
+  assert.ok(css.includes('@custom-variant shell-desktop'), 'index.css must define shell-desktop custom variant');
+  assert.ok(css.includes('min-height: 560px'), 'shell-desktop must gate on >=560px height');
+  assert.ok(css.includes('--safe-top:'), 'index.css must define --safe-top');
+  assert.ok(css.includes('--mobile-header-h:'), 'index.css must define --mobile-header-h');
+  assert.ok(css.includes('--mobile-nav-h:'), 'index.css must define --mobile-nav-h');
+  assert.ok(css.includes('--main-left-offset:'), 'index.css must define --main-left-offset');
+  assert.ok(css.includes('scroll-padding-top: var(--mobile-header-h)'), 'html must use mobile header scroll padding');
+  const ptSafe = css.match(/\.pt-safe\s*\{[^}]*\}/)?.[0] ?? '';
+  assert.ok(
+    ptSafe.includes('0.625rem') && ptSafe.includes('env(safe-area-inset-top'),
+    '.pt-safe must add 0.625rem to env(safe-area-inset-top)'
+  );
+  const pbSafe = css.match(/\.pb-safe\s*\{[^}]*\}/)?.[0] ?? '';
+  assert.ok(pbSafe.includes('0px'), '.pb-safe must pass a 0px fallback to env()');
+
+  const layout = read('src/components/Layout.tsx');
+  assert.ok(layout.includes('shell-desktop:flex-row'), 'Layout shell root must use shell-desktop:flex-row');
+  assert.ok(!layout.includes('md:flex-row') && !layout.includes('md:hidden') && !layout.includes('md:h-screen'),
+    'Layout must not use md: shell classes');
+  assert.ok(layout.includes('h-[100dvh]'), 'sidebar must use h-[100dvh]');
+  assert.ok(layout.includes('min-h-0 overflow-y-auto overscroll-contain'), 'sidebar nav must scroll internally');
+  assert.ok(layout.includes('ResizeObserver') && layout.includes("setProperty('--mobile-header-h'"),
+    'Layout must sync --mobile-header-h via ResizeObserver');
+  assert.ok(layout.includes('mobileHeaderRef'), 'Layout must attach mobile header ref');
+  assert.ok(layout.includes('pt-[var(--safe-top)]') && layout.includes('pl-[var(--safe-left)]') &&
+    layout.includes('pr-[var(--safe-right)]'), 'main must apply safe-area custom properties');
+
+  const reader = read('src/pages/ReaderPage.tsx');
+  assert.ok(reader.includes('top-[var(--mobile-header-h)] shell-desktop:top-[calc(var(--safe-top)+0.5rem)]'),
+    'Reader sticky toolbar must clear mobile header/safe top');
+  assert.ok(reader.includes('left-[var(--main-left-offset)]') && !reader.includes('left-1/2 -translate-x-1/2'),
+    'Reader audio pill track must align to main left offset');
+  assert.ok(reader.includes('@container') && reader.includes('@[340px]:') && reader.includes('@[540px]:'),
+    'Reader audio pill must use container queries for 340px/540px breakpoints');
+  assert.ok(reader.includes('max-h-[min(30rem') && reader.includes('overflow-y-auto overscroll-contain'),
+    'Reader word popover must cap height and scroll internally');
+
+  const quiz = read('src/pages/QuizPage.tsx');
+  const examBarIdx = quiz.indexOf('data-exam-bar');
+  assert.ok(examBarIdx !== -1, 'Quiz exam bar must keep data-exam-bar hook');
+  const examBarChunk = quiz.slice(examBarIdx, examBarIdx + 700);
+  assert.ok(examBarChunk.includes('var(--mobile-header-h)') && examBarChunk.includes('var(--safe-top)'),
+    'Quiz exam bar must offset below mobile header and safe top');
+  const bottomBarMatches = quiz.match(/sticky z-10[^`]*shell-desktop:bottom-\[calc\(0\.75rem\+var\(--safe-bottom\)\)\]/g) ?? [];
+  assert.equal(bottomBarMatches.length, 2, 'both Quiz sticky bottom bars must use shell-desktop bottom offset');
+  assert.ok(!quiz.includes('md:bottom-3'), 'Quiz must not use md:bottom-3');
 });

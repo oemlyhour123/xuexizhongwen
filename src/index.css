@@ -1,7 +1,28 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Compact-height-aware desktop shell breakpoint: requires >=768px width AND >=560px height
+   so iPhone 13 Pro Max landscape (926x428) and short Stage Manager windows stay on the mobile shell. */
+@custom-variant shell-desktop {
+  @media (min-width: 768px) and (min-height: 560px) {
+    @slot;
+  }
+}
+
 :root {
+  /* Safe-area & shell geometry tokens */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  /* Fallback mobile top header height: 10px top + 34px row + 10px bottom + 1px border + safe-top.
+     Layout's ResizeObserver updates --mobile-header-h dynamically when the mobile header is visible. */
+  --mobile-header-h: calc(55px + var(--safe-top));
+  /* Mobile bottom nav height: 49px min-h + 1px border + max(0.75rem, safe-bottom) */
+  --mobile-nav-h: calc(50px + max(0.75rem, var(--safe-bottom)));
+  --sidebar-w: 0px;
+  --main-left-offset: var(--safe-left);
+
   /* Layer 1: Primitives — Modern Editorial Ink & Paper */
   --paper-canvas: #FAF7F2;
   --paper-sheet: #FFFDF9;
@@ -78,6 +99,13 @@
   --book-5-soft: rgba(184, 59, 40, 0.09);
 }
 
+@media (min-width: 768px) and (min-height: 560px) {
+  :root {
+    --sidebar-w: calc(16rem + var(--safe-left));
+    --main-left-offset: var(--sidebar-w);
+  }
+}
+
 .dark {
   --bg: #141311;
   --surface: #1D1B18;
@@ -143,6 +171,13 @@ html {
   color: var(--ink);
   caret-color: var(--accent);
   accent-color: var(--accent);
+  scroll-padding-top: var(--mobile-header-h);
+}
+
+@media (min-width: 768px) and (min-height: 560px) {
+  html {
+    scroll-padding-top: var(--safe-top);
+  }
 }
 
 body {
@@ -253,11 +288,11 @@ textarea {
 
 /* Safe area padding helpers */
 .pb-safe {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
 }
 
 .pt-safe {
-  padding-top: env(safe-area-inset-top);
+  padding-top: calc(0.625rem + env(safe-area-inset-top, 0px));
 }
 
 /* Tone color utility helpers */

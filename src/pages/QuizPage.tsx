@@ -2077,7 +2077,11 @@ export function QuizPage({
       {examMode ? (
         <div
           data-exam-bar
-          className="sticky top-0 z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--border)] shadow-[var(--shadow-subtle)] px-4 py-3 space-y-2.5"
+          className={`sticky z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--border)] shadow-[var(--shadow-subtle)] px-4 py-3 space-y-2.5 ${
+            focusedStudy
+              ? 'top-[calc(var(--safe-top)+0.5rem)]'
+              : 'top-[var(--mobile-header-h)] shell-desktop:top-[calc(var(--safe-top)+0.5rem)]'
+          }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -3100,10 +3104,10 @@ export function QuizPage({
       {/* Bottom action bar */}
       {examMode ? (
         <div
-          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-[var(--shadow-subtle)] md:bottom-3 ${
+          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-[var(--shadow-subtle)] shell-desktop:bottom-[calc(0.75rem+var(--safe-bottom))] ${
             focusedStudy
-              ? 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
-              : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
+              ? 'bottom-[calc(0.75rem+var(--safe-bottom))]'
+              : 'bottom-[calc(var(--mobile-nav-h)+0.75rem)]'
           }`}
         >
           <button
@@ -3159,10 +3163,10 @@ export function QuizPage({
         </div>
       ) : (
         <div
-          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-[var(--shadow-subtle)] md:bottom-3 ${
+          className={`sticky z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2 shadow-[var(--shadow-subtle)] shell-desktop:bottom-[calc(0.75rem+var(--safe-bottom))] ${
             focusedStudy
-              ? 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))]'
-              : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
+              ? 'bottom-[calc(0.75rem+var(--safe-bottom))]'
+              : 'bottom-[calc(var(--mobile-nav-h)+0.75rem)]'
           }`}
         >
           <div className="text-[0.6875rem] text-[var(--ink-muted)] font-mono">

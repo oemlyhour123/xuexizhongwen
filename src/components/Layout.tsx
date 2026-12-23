@@ -137,6 +137,7 @@ export function Layout({
   const [authStatus, setAuthStatus] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mobileHeaderRef = useRef<HTMLElement | null>(null);
   const [systemDark, setSystemDark] = useState(
     () =>
       typeof window !== 'undefined' &&
@@ -167,6 +168,43 @@ export function Layout({
       document.body.style.overflow = previousOverflow;
     };
   }, [moreOpen, settingsOpen]);
+
+  // Keep --mobile-header-h in sync with the real mobile header height (standalone safe-area,
+  // Dynamic Type wrapping) and restore the CSS fallback whenever the header is hidden.
+  useEffect(() => {
+    const root = document.documentElement;
+    const el = mobileHeaderRef.current;
+    if (immersiveMode || !el) {
+      root.style.removeProperty('--mobile-header-h');
+      return;
+    }
+
+    const syncHeight = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) {
+        root.style.setProperty('--mobile-header-h', `${Math.ceil(h)}px`);
+      } else {
+        root.style.removeProperty('--mobile-header-h');
+      }
+    };
+
+    syncHeight();
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncHeight);
+      observer.observe(el);
+    }
+    window.addEventListener('resize', syncHeight);
+    window.addEventListener('orientationchange', syncHeight);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', syncHeight);
+      window.removeEventListener('orientationchange', syncHeight);
+      root.style.removeProperty('--mobile-header-h');
+    };
+  }, [immersiveMode]);
 
   // Track OS color scheme so the "system" theme reacts live.
   useEffect(() => {
@@ -354,11 +392,11 @@ export function Layout({
   };
 
   return (
-    <div className="app-shell flex flex-col md:flex-row bg-[var(--bg)] text-[var(--ink)]">
+    <div className="app-shell flex flex-col shell-desktop:flex-row bg-[var(--bg)] text-[var(--ink)]">
       {/* Desktop Sidebar */}
       {!immersiveMode && (
-        <aside className="hidden md:flex md:w-64 md:flex-col md:sticky md:top-0 md:h-screen border-r border-[var(--border)] bg-[var(--surface)] shrink-0">
-        <div className="px-5 py-5 border-b border-[var(--border)] flex items-center gap-3">
+        <aside className="hidden shell-desktop:flex shell-desktop:w-[calc(16rem+var(--safe-left))] shell-desktop:flex-col shell-desktop:sticky shell-desktop:top-0 shell-desktop:h-[100dvh] shell-desktop:pl-[var(--safe-left)] shell-desktop:pt-[var(--safe-top)] shell-desktop:pb-[var(--safe-bottom)] border-r border-[var(--border)] bg-[var(--surface)] shrink-0 overflow-hidden">
+        <div className="px-5 py-5 border-b border-[var(--border)] flex items-center gap-3 shrink-0">
           <div className="w-9 h-9 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2">
             文
           </div>
@@ -368,7 +406,7 @@ export function Layout({
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
+        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -400,7 +438,7 @@ export function Layout({
         </nav>
 
         <div
-          className="px-4 py-2 border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)]"
+          className="px-4 py-2 border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)] shrink-0"
           title={
             cloudEmail
               ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
@@ -424,7 +462,7 @@ export function Layout({
           </span>
         </div>
 
-        <div className="p-3 border-t border-[var(--border)] flex items-center gap-2">
+        <div className="p-3 border-t border-[var(--border)] flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handleToggleTheme}
@@ -448,7 +486,10 @@ export function Layout({
 
       {/* Mobile Top Bar */}
       {!immersiveMode && (
-        <header className="md:hidden sticky top-0 z-30 pt-safe bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] px-4 py-2.5 flex items-center justify-between">
+        <header
+          ref={mobileHeaderRef}
+          className="shell-desktop:hidden sticky top-0 z-30 pt-safe pb-2.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] flex items-center justify-between"
+        >
         <div className="flex items-center gap-2.5">
           <div className="w-7 h-7 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-1 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-base font-bold leading-none -rotate-2">
             文
@@ -478,10 +519,14 @@ export function Layout({
 
       {/* Main Content */}
       <main
-        className={`flex-1 min-w-0 ${immersiveMode ? '' : 'md:pb-10'} ${
+        className={`flex-1 min-w-0 pr-[var(--safe-right)] ${
+          immersiveMode
+            ? 'pt-[var(--safe-top)] pl-[var(--safe-left)]'
+            : 'pl-[var(--safe-left)] shell-desktop:pl-0 shell-desktop:pt-[var(--safe-top)]'
+        } ${
           hideMobileNav || immersiveMode
-            ? 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'
-            : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))]'
+            ? 'pb-[calc(1.25rem+var(--safe-bottom))]'
+            : 'pb-[calc(var(--mobile-nav-h)+1rem)] shell-desktop:pb-[calc(2.5rem+var(--safe-bottom))]'
         }`}
       >
         <div
@@ -499,7 +544,7 @@ export function Layout({
       {!(hideMobileNav || immersiveMode) && (
         <nav
           aria-label="Primary mobile navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-[var(--surface)]/85 backdrop-blur-xl border-t border-[var(--border)] grid grid-cols-5"
+          className="shell-desktop:hidden fixed bottom-0 inset-x-0 z-30 pb-safe pl-[var(--safe-left)] pr-[var(--safe-right)] bg-[var(--surface)]/85 backdrop-blur-xl border-t border-[var(--border)] grid grid-cols-5"
         >
           {PRIMARY_MOBILE_TABS.map((item) => {
             const Icon = item.icon;
@@ -546,7 +591,7 @@ export function Layout({
 
       {/* Native iOS More Bottom Sheet */}
       {moreOpen && !hideMobileNav && !immersiveMode && (
-        <div className="md:hidden fixed inset-0 z-40 flex items-end">
+        <div className="shell-desktop:hidden fixed inset-0 z-40 flex items-end">
           <button
             type="button"
             tabIndex={-1}
@@ -558,7 +603,7 @@ export function Layout({
             role="dialog"
             aria-modal="true"
             aria-labelledby="more-drawer-title"
-            className="relative w-full bg-[var(--surface-muted)] border-t border-[var(--border)] rounded-t-3xl max-h-[85dvh] overflow-y-auto pb-[calc(1.5rem+env(safe-area-inset-bottom))] shadow-[var(--shadow-popover)]"
+            className="relative w-full bg-[var(--surface-muted)] border-t border-[var(--border)] rounded-t-3xl max-h-[85dvh] overflow-y-auto pl-[var(--safe-left)] pr-[var(--safe-right)] pb-[calc(1.5rem+var(--safe-bottom))] shadow-[var(--shadow-popover)]"
           >
             <div className="flex justify-center pt-2.5 pb-1" aria-hidden="true">
               <span className="w-9 h-1 rounded-full bg-[var(--ink-muted)]/35" />
