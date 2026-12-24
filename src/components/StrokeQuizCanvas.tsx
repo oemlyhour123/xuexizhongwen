@@ -381,7 +381,7 @@ function StrokeQuizCanvasInner({
           const current = !completed && index === charIndex;
           const label = done || !maskTargetChars ? ch : '?';
           const canJump = mode === 'guided' || completed;
-          const tileCls = `inline-flex items-center justify-center min-w-[40px] h-10 px-2 rounded-xl border font-hanzi text-xl font-bold transition-colors ${
+          const tileCls = `inline-flex items-center justify-center min-w-[44px] h-11 px-2 rounded-xl border font-hanzi text-xl font-bold transition-colors ${
             done
               ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
               : current

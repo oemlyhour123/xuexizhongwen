@@ -306,12 +306,14 @@ export function Dashboard({
       {/* macOS-style header on canvas */}
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="font-songti text-2xl sm:text-[1.75rem] font-bold text-[var(--ink)] leading-tight tracking-wide">
+          <h1 className="font-songti text-2xl sm:text-[1.75rem] font-bold text-[var(--ink)] leading-tight tracking-wide sr-only shell-desktop:not-sr-only">
             中文第五册
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] mt-1">
-            <span>Zhongwen Book 5 Studio</span>
-            <span aria-hidden="true">·</span>
+            <span className="hidden shell-desktop:inline">Zhongwen Book 5 Studio</span>
+            <span className="hidden shell-desktop:inline" aria-hidden="true">
+              ·
+            </span>
             <span className="inline-flex items-center gap-1.5" title={syncTitle}>
               <span className={`w-2 h-2 rounded-full ${syncDotClass}`} aria-hidden="true" />
               <span>{syncLabel}</span>
@@ -333,7 +335,7 @@ export function Dashboard({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSelectedUnitNumber(unit.number)}
-                className={`min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs tabular-nums transition-colors ${
+                className={`min-h-[44px] px-3 rounded-lg text-xs tabular-nums transition-colors ${
                   active
                     ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -347,7 +349,8 @@ export function Dashboard({
       </header>
 
       {/* Primary focus card */}
-      <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-5">
+      <div className="flex flex-col gap-6">
+        <section className="order-2 md:order-1 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs font-medium text-[var(--ink-muted)]">
@@ -380,7 +383,7 @@ export function Dashboard({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {steps.map((step, index) => (
             <button
               key={step.key}
@@ -412,9 +415,9 @@ export function Dashboard({
       </section>
 
       {/* Secondary row */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="contents md:grid md:grid-cols-2 md:gap-4 md:order-2">
         {/* Today's FSRS queue */}
-        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
+        <section className="order-1 md:order-none rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold text-[var(--ink)]">Today's FSRS Queue</h2>
             <span className="text-xs text-[var(--ink-muted)] tabular-nums">
@@ -444,7 +447,7 @@ export function Dashboard({
 
           {todayWords.length > 0 && (
             <details>
-              <summary className="cursor-pointer text-xs text-[var(--accent-text)] font-medium select-none py-1">
+              <summary className="min-h-[44px] flex items-center cursor-pointer text-xs text-[var(--accent-text)] font-medium select-none py-2.5">
                 Preview {formatCount(todayWords.length)} queued words
               </summary>
               <div className="divide-y divide-[var(--border)] mt-2 border-t border-[var(--border)]">
@@ -496,7 +499,7 @@ export function Dashboard({
         </section>
 
         {/* Four Strands 7-day balance */}
-        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
+        <section className="order-3 md:order-none rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold text-[var(--ink)]">Four Strands · 7-Day Balance</h2>
             {logs.length > 0 ? (
@@ -512,7 +515,7 @@ export function Dashboard({
             )}
           </div>
 
-          <div className="space-y-3.5">
+          <div className="space-y-1">
             {STRAND_META.map((s) => {
               const val = strands[s.key];
               return (
@@ -520,7 +523,7 @@ export function Dashboard({
                   key={s.key}
                   type="button"
                   onClick={() => onNavigate(s.targetTab)}
-                  className="w-full text-left group space-y-1.5"
+                  className="w-full min-h-[44px] py-2 text-left group space-y-1.5 flex flex-col justify-center"
                 >
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-xs font-medium text-[var(--ink)] group-hover:text-[var(--accent-text)] transition-colors">
@@ -554,8 +557,9 @@ export function Dashboard({
           </p>
         </section>
       </div>
+      </div>
 
-      {/* Zhongwen Series · Books 1-5 */}
+      {/* Zhongwen Series · Books 1–5 */}
       <section className="space-y-2.5">
         <div className="flex flex-wrap items-end justify-between gap-2 px-1">
           <div>

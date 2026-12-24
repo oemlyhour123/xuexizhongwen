@@ -320,6 +320,7 @@ export function ReaderPage({
   const [asrSupported, setAsrSupported] = useState(false);
   const [timingSource, setTimingSource] = useState<string | null>(null);
   const recognizerRef = useRef<SpeechRecognizer | null>(null);
+  const asrRunRef = useRef(0);
   const recordedUrlsRef = useRef<Record<string, string>>({});
   const loopActiveRef = useRef<string | null>(null);
   const playAllActiveRef = useRef(false);
@@ -366,7 +367,10 @@ export function ReaderPage({
   }, [recordedUrls]);
 
   useEffect(() => {
-    recorderRef.current = createShadowingRecorder();
+    recorderRef.current = createShadowingRecorder((reason) => {
+      setRecordingForId(null);
+      setMicError(reason);
+    });
     const recognizer = createSpeechRecognizer();
     recognizerRef.current = recognizer;
     setAsrSupported(recognizer.isSupported);
@@ -374,6 +378,8 @@ export function ReaderPage({
       playRunRef.current += 1;
       playAllActiveRef.current = false;
       loopActiveRef.current = null;
+      asrRunRef.current += 1;
+      recognizerRef.current?.abort();
       recorderRef.current?.cancel();
       Object.values(recordedUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
       recordedUrlsRef.current = {};
@@ -592,6 +598,8 @@ export function ReaderPage({
     setActiveSentenceId(s.id);
 
     beginSentenceKaraoke(s);
+    setMicError(null);
+    let failed = false;
     const text = sentencePlainText(s);
     await playMandarinAudio({
       text,
@@ -599,9 +607,15 @@ export function ReaderPage({
       voice,
       rate,
       onProgress: progressHandlerFor(s, runId),
+      onError: (_code, msg) => {
+        failed = true;
+        setMicError(msg);
+      },
     });
-    await logStudyActivity(`read-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
-    onRefreshData();
+    if (!failed && playRunRef.current === runId) {
+      await logStudyActivity(`read-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
+      onRefreshData();
+    }
     if (playRunRef.current === runId) {
       setPlayingSentenceId(null);
       setSpokenToken(null);
@@ -621,6 +635,8 @@ export function ReaderPage({
     loopActiveRef.current = s.id;
     setLoopSentenceId(s.id);
     setActiveSentenceId(s.id);
+    setMicError(null);
+    let aborted = false;
     const text = sentencePlainText(s);
 
     while (loopActiveRef.current === s.id && playRunRef.current === runId) {
@@ -631,9 +647,14 @@ export function ReaderPage({
         voice,
         rate,
         onProgress: progressHandlerFor(s, runId),
+        onError: (_code, msg) => {
+          aborted = true;
+          setMicError(msg);
+        },
       });
+      if (aborted || loopActiveRef.current !== s.id || playRunRef.current !== runId) break;
       await logStudyActivity(`shadow-${s.id}`, 'fluency', Math.max(4, Math.round(text.length * 0.4)));
-      if (loopActiveRef.current !== s.id || playRunRef.current !== runId) break;
+      if (aborted || loopActiveRef.current !== s.id || playRunRef.current !== runId) break;
       await new Promise((r) => setTimeout(r, 700));
     }
     if (playRunRef.current === runId) {
@@ -657,6 +678,8 @@ export function ReaderPage({
     setLoopSentenceId(null);
     playAllActiveRef.current = true;
     setIsPlayingAll(true);
+    setMicError(null);
+    let aborted = false;
 
     for (const s of sentences) {
       if (!playAllActiveRef.current || playRunRef.current !== runId) break;
@@ -668,9 +691,14 @@ export function ReaderPage({
         voice,
         rate,
         onProgress: progressHandlerFor(s, runId),
+        onError: (_code, msg) => {
+          aborted = true;
+          setMicError(msg);
+        },
       });
+      if (aborted || !playAllActiveRef.current || playRunRef.current !== runId) break;
       await logStudyActivity(`listen-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
-      if (!playAllActiveRef.current || playRunRef.current !== runId) break;
+      if (aborted || !playAllActiveRef.current || playRunRef.current !== runId) break;
       await new Promise((r) => setTimeout(r, 400));
     }
 
@@ -728,6 +756,9 @@ export function ReaderPage({
 
     try {
       stopPlayback();
+      asrRunRef.current += 1;
+      recognizerRef.current?.abort();
+      setListeningForId(null);
       setRecordingForId(sentenceId);
       await rec.start();
     } catch (err) {
@@ -739,19 +770,28 @@ export function ReaderPage({
   const handleCheckPronunciation = async (s: Sentence) => {
     setActiveSentenceId(s.id);
     const rec = recognizerRef.current;
-    if (!rec?.isSupported) {
-      setMicError('Speech recognition is not available in this browser.');
-      return;
-    }
     if (recordingForId) {
       setMicError('Stop the recording before checking pronunciation.');
       return;
     }
+    if (!rec?.isSupported) {
+      setMicError('Speech recognition is not available in this browser.');
+      return;
+    }
+    if (listeningForId === s.id) {
+      asrRunRef.current += 1;
+      rec.abort();
+      setListeningForId(null);
+      return;
+    }
     setMicError(null);
     stopPlayback();
+    const runId = asrRunRef.current + 1;
+    asrRunRef.current = runId;
     setListeningForId(s.id);
     try {
       const { transcript } = await rec.listenOnce(7000);
+      if (asrRunRef.current !== runId) return;
       const target = sentencePlainText(s);
       const targetPinyin = s.tokens
         .filter((tk) => tk.source !== 'punct')
@@ -765,9 +805,16 @@ export function ReaderPage({
         await reloadClipsForLesson();
       }
     } catch (err) {
-      setMicError(err instanceof Error ? err.message : 'Pronunciation check failed.');
+      if (
+        asrRunRef.current === runId &&
+        !(err instanceof Error && err.message === 'Listening cancelled.')
+      ) {
+        setMicError(err instanceof Error ? err.message : 'Pronunciation check failed.');
+      }
     } finally {
-      setListeningForId(null);
+      if (asrRunRef.current === runId) {
+        setListeningForId(null);
+      }
     }
   };
 
@@ -1369,7 +1416,7 @@ export function ReaderPage({
                   <button
                     type="button"
                     onClick={() => setForceProseOnLesson7(false)}
-                    className="inline-flex items-center min-h-[36px] px-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold hover:opacity-90 transition-opacity"
+                    className="inline-flex items-center min-h-[44px] px-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold hover:opacity-90 transition-opacity"
                   >
                     Poetry Mode
                   </button>
@@ -1378,7 +1425,7 @@ export function ReaderPage({
                   <button
                     type="button"
                     onClick={() => onOpenQuiz(lessonId)}
-                    className="inline-flex items-center gap-1 min-h-[36px] px-1.5 rounded-lg font-semibold text-[var(--accent-text)] hover:underline"
+                    className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg font-semibold text-[var(--accent-text)] hover:underline"
                   >
                     <ListChecks className="w-3.5 h-3.5" />
                     Lesson Quiz
@@ -1571,6 +1618,8 @@ export function ReaderPage({
                                       void handleTapToken(tok);
                                     }}
                                     aria-current={isSpoken ? 'true' : undefined}
+                                    aria-pressed={isSelected}
+                                    aria-label={`${displayText}${tok.pinyin ? `, ${tok.pinyin}` : ''}${tok.sandhi ? `, spoken ${tok.sandhi}` : ''}`}
                                     title={
                                       tok.sandhi
                                         ? `Tone sandhi: ${tok.pinyin} → ${tok.sandhi}`
@@ -1582,7 +1631,7 @@ export function ReaderPage({
                                         : 'hover:bg-[var(--surface-muted)]'
                                     }`}
                                   >
-                                    {showPy && (
+                                    {(showPy || isSelected) && (
                                       <span
                                         className={`text-[0.65rem] font-mono leading-none mb-0.5 whitespace-nowrap ${
                                           settings.toneColors
@@ -1675,11 +1724,11 @@ export function ReaderPage({
                                   <button
                                     type="button"
                                     onClick={() => void handleCheckPronunciation(s)}
-                                    disabled={listeningForId === s.id}
-                                    className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] font-medium disabled:opacity-60 transition-colors"
+                                    aria-pressed={listeningForId === s.id}
+                                    className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] font-medium transition-colors"
                                   >
                                     <Mic className="w-3.5 h-3.5" />
-                                    {listeningForId === s.id ? 'Listening…' : 'Check pron.'}
+                                    {listeningForId === s.id ? 'Stop listening' : 'Check pron.'}
                                   </button>
                                 )}
                                 {isPlaying && timingSource === 'manifest' && (
@@ -1923,6 +1972,8 @@ export function ReaderPage({
                               void handleTapToken(tok);
                             }}
                             aria-current={isSpoken ? 'true' : undefined}
+                            aria-pressed={isSelected}
+                            aria-label={`${displayText}${tok.pinyin ? `, ${tok.pinyin}` : ''}${tok.sandhi ? `, spoken ${tok.sandhi}` : ''}`}
                             title={
                               tok.sandhi
                                 ? `Tone sandhi: ${tok.pinyin} → ${tok.sandhi}`
@@ -1936,7 +1987,9 @@ export function ReaderPage({
                           >
                             <span
                               className={`text-[0.6875rem] font-mono leading-none mb-1 min-h-[13px] ${
-                                showPy ? 'opacity-100' : 'opacity-0 group-hover:opacity-60'
+                                showPy || isSelected
+                                  ? 'opacity-100'
+                                  : 'opacity-0 group-hover:opacity-70 group-focus-visible:opacity-100'
                               } ${
                                 settings.toneColors
                                   ? `tone-${tok.tones[0] ?? 5}`
@@ -1993,11 +2046,11 @@ export function ReaderPage({
                           <button
                             type="button"
                             onClick={() => void handleCheckPronunciation(s)}
-                            disabled={listeningForId === s.id}
-                            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] font-medium disabled:opacity-60 transition-colors"
+                            aria-pressed={listeningForId === s.id}
+                            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] font-medium transition-colors"
                           >
                             <Mic className="w-3.5 h-3.5" />
-                            {listeningForId === s.id ? 'Listening…' : 'Check pron.'}
+                            {listeningForId === s.id ? 'Stop listening' : 'Check pron.'}
                           </button>
                         )}
                         {isPlaying && timingSource === 'manifest' && (
@@ -2681,7 +2734,7 @@ export function ReaderPage({
 
       {/* Bottom Floating Audio Pill (Apple Podcasts-style) */}
       {sentences.length > 0 && targetSentence && (
-        <div className="fixed bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))] left-[var(--main-left-offset)] right-[var(--safe-right)] z-30 px-4 pointer-events-none flex justify-center">
+        <div className="fixed kb-open:hidden bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))] left-[var(--main-left-offset)] right-[var(--safe-right)] z-30 px-4 pointer-events-none flex justify-center">
           <div className="pointer-events-auto w-full max-w-[600px] @container">
             <div
               role="region"

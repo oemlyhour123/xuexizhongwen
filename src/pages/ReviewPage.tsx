@@ -419,7 +419,7 @@ export function ReviewPage({
                       <button
                         type="button"
                         onClick={() => onEnrollUnit(unit.number)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+                        className="inline-flex items-center gap-1 min-h-[44px] px-3 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         Enroll Unit {unit.number}
@@ -432,7 +432,7 @@ export function ReviewPage({
                         key={l.id}
                         type="button"
                         onClick={() => onEnrollLesson(l.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold"
+                        className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         Enroll L{l.number} · {l.title}
@@ -725,12 +725,16 @@ export function ReviewPage({
                   <input
                     id="review-produce-pinyin"
                     type="text"
+                    inputMode="text"
+                    enterKeyHint="done"
+                    spellCheck={false}
+                    autoComplete="off"
                     value={produceInput}
                     onChange={(e) => setProduceInput(e.target.value)}
                     placeholder="e.g. chao1shi4"
                     autoCapitalize="none"
                     autoCorrect="off"
-                    className="flex-1 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
+                    className="flex-1 px-3 py-2 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
                   />
                   <button
                     type="submit"

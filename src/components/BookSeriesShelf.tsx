@@ -29,7 +29,11 @@ export function BookSeriesShelf({
 }: BookSeriesShelfProps) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const isTabs = variant === 'tabs';
-  const gridColsClass = books.length === 4 ? 'md:grid-cols-4' : 'md:grid-cols-5';
+  const gridColsClass =
+    books.length === 4
+      ? 'flex gap-2.5 overflow-x-auto pb-1 snap-x snap-mandatory scrollbar-none -mx-1 px-1 @[680px]:grid @[680px]:grid-cols-4 @[680px]:overflow-visible @[680px]:mx-0 @[680px]:px-0 @[680px]:pb-0'
+      : 'flex gap-2.5 overflow-x-auto pb-1 snap-x snap-mandatory scrollbar-none -mx-1 px-1 @[840px]:grid @[840px]:grid-cols-5 @[840px]:overflow-visible @[840px]:mx-0 @[840px]:px-0 @[840px]:pb-0';
+  const cardMinWidthClass = books.length === 4 ? '@[680px]:min-w-0' : '@[840px]:min-w-0';
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (!isTabs) return;
@@ -47,12 +51,13 @@ export function BookSeriesShelf({
   };
 
   return (
-    <div
-      role={isTabs ? 'tablist' : undefined}
-      aria-label={ariaLabel}
-      className={`flex gap-2.5 overflow-x-auto pb-1 snap-x snap-mandatory scrollbar-none -mx-1 px-1 md:grid md:overflow-visible md:mx-0 md:px-0 md:pb-0 ${gridColsClass}`}
-    >
-      {books.map((bookNum, index) => {
+    <div className="@container">
+      <div
+        role={isTabs ? 'tablist' : undefined}
+        aria-label={ariaLabel}
+        className={gridColsClass}
+      >
+        {books.map((bookNum, index) => {
         const meta = getBookVolumeMeta(bookNum);
         const progress = progressByBook[bookNum];
         const active = selectedBook === bookNum;
@@ -81,7 +86,7 @@ export function BookSeriesShelf({
                   }
                 : undefined
             }
-            className={`relative overflow-hidden text-left rounded-2xl border min-w-[154px] shrink-0 snap-start md:min-w-0 min-h-[104px] pl-4 pr-3 py-3 flex flex-col justify-between gap-2 book-volume-card ${
+            className={`relative overflow-hidden text-left rounded-2xl border min-w-[154px] shrink-0 snap-start ${cardMinWidthClass} min-h-[104px] pl-4 pr-3 py-3 flex flex-col justify-between gap-2 book-volume-card ${
               active
                 ? 'bg-[var(--surface)]'
                 : 'bg-[var(--surface)]/85 border-[var(--border)] hover:bg-[var(--surface)]'
@@ -155,6 +160,7 @@ export function BookSeriesShelf({
           </button>
         );
       })}
+      </div>
     </div>
   );
 }

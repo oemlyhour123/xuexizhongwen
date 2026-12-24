@@ -655,7 +655,7 @@ export function DiagnosticPage({
             aria-selected={viewMode === 'placement'}
             data-mode="placement"
             onClick={() => setViewMode('placement')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold ${
               viewMode === 'placement' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
             }`}
           >
@@ -668,7 +668,7 @@ export function DiagnosticPage({
             aria-selected={viewMode === 'flash'}
             data-mode="flash"
             onClick={() => setViewMode('flash')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold ${
               viewMode === 'flash' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
             }`}
           >
@@ -681,7 +681,7 @@ export function DiagnosticPage({
             aria-selected={viewMode === 'grid'}
             data-mode="grid"
             onClick={() => setViewMode('grid')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold ${
               viewMode === 'grid' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
             }`}
           >
@@ -714,7 +714,7 @@ export function DiagnosticPage({
                   setFilter(f.id);
                   setFlashIndex(0);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
+                className={`px-3 py-1.5 min-h-[44px] rounded-xl text-xs font-semibold border ${
                   filter === f.id
                     ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
                     : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
@@ -742,7 +742,7 @@ export function DiagnosticPage({
               type="button"
               onClick={() => void handleUndo()}
               data-undo-bulk
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-9 rounded-lg bg-[var(--surface)] border border-[var(--amber)] text-[0.6875rem] font-semibold text-[var(--amber-text)] hover:bg-[var(--surface-muted)]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-lg bg-[var(--surface)] border border-[var(--amber)] text-[0.6875rem] font-semibold text-[var(--amber-text)] hover:bg-[var(--surface-muted)]"
             >
               <Undo2 className="w-3.5 h-3.5" />
               Undo Last Bulk Update
@@ -751,7 +751,7 @@ export function DiagnosticPage({
               type="button"
               onClick={() => setUndoState(null)}
               aria-label="Dismiss undo banner"
-              className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface)]"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface)]"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -795,7 +795,7 @@ export function DiagnosticPage({
                           : 'border-[var(--border)] bg-[var(--surface)]'
                       }`}
                     >
-                      <label className="flex items-center gap-2.5 min-w-[190px] cursor-pointer">
+                      <label className="flex items-center gap-2.5 min-h-[44px] py-1.5 min-w-[190px] cursor-pointer">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -1179,7 +1179,7 @@ export function DiagnosticPage({
 
       {/* ============================ CATALOG GRID ============================ */}
       {viewMode === 'grid' && (
-        <div className="space-y-3">
+        <div className="@container space-y-3">
           {/* Search + lesson filter */}
           <div className="flex flex-wrap items-center gap-2 justify-between">
             <label htmlFor="diagnostic-search" className="sr-only">
@@ -1188,10 +1188,15 @@ export function DiagnosticPage({
             <input
               id="diagnostic-search"
               type="search"
+              inputMode="search"
+              enterKeyHint="search"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search Hanzi, Pinyin, or English gloss..."
-              className="w-full sm:w-72 px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]"
+              className="w-full sm:w-72 px-3.5 py-2 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)]"
             />
             <label className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
               <span className="font-semibold whitespace-nowrap">Book 5 Lesson Prereq Filter</span>
@@ -1250,7 +1255,7 @@ export function DiagnosticPage({
                   onClick={() =>
                     void handleBulkKnownChars(BOOK_CHARS[book] ?? [], `Book ${book} Known`)
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-9 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/50 text-[0.6875rem] font-semibold text-[var(--jade-text)] hover:bg-[var(--jade-soft)]/70"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/50 text-[0.6875rem] font-semibold text-[var(--jade-text)] hover:bg-[var(--jade-soft)]/70"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
                   Mark Book {book} Known
@@ -1265,7 +1270,7 @@ export function DiagnosticPage({
                     `Filtered (${formatCount(gridChars.length)}) Known`
                   )
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-9 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] text-[0.6875rem] font-semibold hover:bg-[var(--border)]/50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] text-[0.6875rem] font-semibold hover:bg-[var(--border)]/50"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
                 Mark Filtered ({formatCount(gridChars.length)}) Known
@@ -1287,7 +1292,7 @@ export function DiagnosticPage({
                       data-brush-mode={m.id}
                       aria-pressed={active}
                       onClick={() => changeBrushMode(m.id)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-9 rounded-lg text-[0.6875rem] font-semibold transition-colors ${
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-[0.6875rem] font-semibold transition-colors ${
                         active
                           ? m.id === 'review'
                             ? 'bg-[var(--amber-fill)] text-white'
@@ -1313,7 +1318,7 @@ export function DiagnosticPage({
           </div>
 
           <div
-            className={`grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5 ${
+            className={`grid grid-cols-2 @[520px]:grid-cols-3 @[680px]:grid-cols-4 @[860px]:grid-cols-6 gap-2.5 ${
               brushMode !== 'click' ? 'select-none touch-none' : ''
             }`}
             onPointerMove={handleGridPointerMove}
@@ -1357,7 +1362,7 @@ export function DiagnosticPage({
                         onClick={() =>
                           playMandarinAudio({ text: item.char, voice: settings.voiceGender })
                         }
-                        className="text-left"
+                        className="min-w-[44px] min-h-[44px] flex flex-col justify-center text-left"
                         title="Hear pronunciation"
                       >
                         <span className="font-hanzi text-2xl font-bold">{item.char}</span>
@@ -1370,7 +1375,7 @@ export function DiagnosticPage({
                         onClick={() =>
                           playMandarinAudio({ text: item.char, voice: settings.voiceGender })
                         }
-                        className="p-1 text-[var(--ink-muted)]"
+                        className="min-w-[44px] min-h-[44px] -mr-2 -mt-2 inline-flex items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]"
                         aria-label={`Speak ${item.char}`}
                       >
                         <Volume2 className="w-3 h-3" />
@@ -1388,7 +1393,7 @@ export function DiagnosticPage({
                       <button
                         type="button"
                         onClick={() => void handleGridMark(item.char, 'known')}
-                        className={`py-1 rounded text-[0.6875rem] font-semibold ${
+                        className={`min-h-[44px] py-2 rounded text-[0.6875rem] font-semibold ${
                           st === 'known'
                             ? 'bg-[var(--jade-fill)] text-white'
                             : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
@@ -1399,7 +1404,7 @@ export function DiagnosticPage({
                       <button
                         type="button"
                         onClick={() => void handleGridMark(item.char, 'needs-review')}
-                        className={`py-1 rounded text-[0.6875rem] font-semibold ${
+                        className={`min-h-[44px] py-2 rounded text-[0.6875rem] font-semibold ${
                           st === 'needs-review'
                             ? 'bg-[var(--amber-fill)] text-white'
                             : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'

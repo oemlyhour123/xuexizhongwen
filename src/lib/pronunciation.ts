@@ -144,9 +144,31 @@ interface SpeechRecognitionLike {
 }
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
+export function describeSpeechError(code: string): string {
+  switch (code) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return 'Microphone or speech recognition permission was denied. Enable it in Safari / iOS Settings and retry.';
+    case 'audio-capture':
+      return 'No microphone was detected. Check your microphone connection and try again.';
+    case 'no-speech':
+      return 'No speech was detected. Speak clearly close to the microphone and try again.';
+    case 'network':
+      return 'Speech recognition requires an internet connection on this device.';
+    case 'aborted':
+      return 'Listening cancelled.';
+    default:
+      return `Speech recognition error: ${code}`;
+  }
+}
+
 export interface SpeechRecognizer {
   isSupported: boolean;
-  listenOnce: (timeoutMs?: number) => Promise<{ transcript: string; confidence: number }>;
+  listenOnce: (
+    timeoutMs?: number,
+    opts?: { onStatus?: (status: 'listening' | 'stopped') => void }
+  ) => Promise<{ transcript: string; confidence: number }>;
+  abort: () => void;
 }
 
 export function createSpeechRecognizer(): SpeechRecognizer {
@@ -159,32 +181,64 @@ export function createSpeechRecognizer(): SpeechRecognizer {
       : undefined;
   const Ctor = w?.SpeechRecognition ?? w?.webkitSpeechRecognition;
   const isSupported = Boolean(Ctor);
+  let activeSession: { abort: (err: Error) => void } | null = null;
+
+  const abort = () => {
+    activeSession?.abort(new Error('Listening cancelled.'));
+  };
 
   return {
     isSupported,
-    listenOnce(timeoutMs = 7000) {
+    abort,
+    listenOnce(timeoutMs = 7000, opts) {
       return new Promise((resolve, reject) => {
         if (!Ctor) {
           reject(new Error('Speech recognition is not supported in this browser.'));
           return;
         }
+        // Only one recognition session may run at a time; cancel any previous one.
+        activeSession?.abort(new Error('Listening cancelled.'));
         const rec = new Ctor();
         rec.lang = 'zh-CN';
         rec.interimResults = false;
         rec.maxAlternatives = 1;
         let done = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
-        const finish = (fn: () => void) => {
+        const removeVisibilityListener = () => {
+          if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+          }
+        };
+        const finish = (fn: () => void, hardAbort = false) => {
           if (done) return;
           done = true;
-          if (timer !== null) clearTimeout(timer);
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          removeVisibilityListener();
+          if (activeSession === session) activeSession = null;
           try {
-            rec.stop();
+            if (hardAbort && typeof rec.abort === 'function') rec.abort();
+            else rec.stop();
           } catch {
             // ignore
           }
+          opts?.onStatus?.('stopped');
           fn();
         };
+        const onVisibilityChange = () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            session.abort(new Error('Listening stopped because the app moved to the background.'));
+          }
+        };
+        const session = {
+          abort: (err: Error) => finish(() => reject(err), true),
+        };
+        activeSession = session;
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', onVisibilityChange);
+        }
         rec.onresult = (ev) => {
           const first = ev.results[0]?.[0];
           finish(() => {
@@ -194,7 +248,7 @@ export function createSpeechRecognizer(): SpeechRecognizer {
         };
         rec.onerror = (ev) => {
           const code = ev.error ?? 'unknown';
-          finish(() => reject(new Error(`Speech recognition error: ${code}`)));
+          finish(() => reject(new Error(describeSpeechError(code))));
         };
         rec.onend = () => {
           finish(() => reject(new Error('No speech was recognized.')));
@@ -204,6 +258,7 @@ export function createSpeechRecognizer(): SpeechRecognizer {
         }, timeoutMs);
         try {
           rec.start();
+          opts?.onStatus?.('listening');
         } catch (err) {
           finish(() => reject(err instanceof Error ? err : new Error('Could not start recognition.')));
         }

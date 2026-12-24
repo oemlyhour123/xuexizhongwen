@@ -125,7 +125,16 @@ import {
   buildPatternRuby,
   splitPinyinSyllables,
 } from '../src/lib/grammarHighlight.ts';
-import { scorePronunciation, extractHanzi } from '../src/lib/pronunciation.ts';
+import {
+  describeSpeechError,
+  extractHanzi,
+  scorePronunciation,
+} from '../src/lib/pronunciation.ts';
+import { pickSupportedRecorderMimeType } from '../src/lib/audio.ts';
+import {
+  computeKeyboardInset,
+  KEYBOARD_OPEN_THRESHOLD,
+} from '../src/lib/useVisualViewport.ts';
 import {
   decryptBackupText,
   encryptBackupText,
@@ -2783,4 +2792,409 @@ test('Phase 1 iPhone/iPad UX invariants: compact-height shell, safe areas, reade
   const bottomBarMatches = quiz.match(/sticky z-10[^`]*shell-desktop:bottom-\[calc\(0\.75rem\+var\(--safe-bottom\)\)\]/g) ?? [];
   assert.equal(bottomBarMatches.length, 2, 'both Quiz sticky bottom bars must use shell-desktop bottom offset');
   assert.ok(!quiz.includes('md:bottom-3'), 'Quiz must not use md:bottom-3');
+});
+
+test('Phase 2A: computeKeyboardInset computes software-keyboard overlap from layout/visual viewports', () => {
+  assert.equal(KEYBOARD_OPEN_THRESHOLD, 120);
+  // No keyboard (visual viewport equals layout viewport)
+  assert.equal(computeKeyboardInset(844, 844, 0), 0);
+  assert.equal(computeKeyboardInset(844, 844), 0);
+  // Hardware keyboard shortcut bar (~64px) stays under the open threshold
+  const shortcutBar = computeKeyboardInset(844, 780, 0);
+  assert.equal(shortcutBar, 64);
+  assert.ok(shortcutBar <= KEYBOARD_OPEN_THRESHOLD);
+  // iPhone software keyboard (~336px)
+  const iphoneKb = computeKeyboardInset(844, 508, 0);
+  assert.equal(iphoneKb, 336);
+  assert.ok(iphoneKb > KEYBOARD_OPEN_THRESHOLD);
+  // Visual viewport scrolled down by offsetTop
+  assert.equal(computeKeyboardInset(844, 508, 120), 216);
+  // Negative / invalid inputs clamp to 0
+  assert.equal(computeKeyboardInset(700, 844, 0), 0);
+  assert.equal(computeKeyboardInset(Number.NaN, 508, 0), 0);
+  assert.equal(computeKeyboardInset(844, Number.POSITIVE_INFINITY, 0), 0);
+  // Non-finite offsetTop falls back to 0
+  assert.equal(computeKeyboardInset(844, 508, Number.NaN), 336);
+});
+
+test('Phase 2A: pickSupportedRecorderMimeType prefers MP4 on iOS and WebM on Chrome', () => {
+  // iOS Safari supports MP4/AAC but not WebM
+  const ios = pickSupportedRecorderMimeType((m) => m === 'audio/mp4');
+  assert.equal(ios, 'audio/mp4');
+  const iosCodec = pickSupportedRecorderMimeType(
+    (m) => m === 'audio/mp4;codecs=mp4a.40.2' || m === 'audio/mp4'
+  );
+  assert.equal(iosCodec, 'audio/mp4;codecs=mp4a.40.2');
+  // Chrome supports both -> WebM codec candidate wins when MP4 is unsupported
+  const chrome = pickSupportedRecorderMimeType((m) => m.startsWith('audio/webm'));
+  assert.equal(chrome, 'audio/webm;codecs=opus');
+  const webmOnly = pickSupportedRecorderMimeType((m) => m === 'audio/webm');
+  assert.equal(webmOnly, 'audio/webm');
+  // Nothing supported -> undefined
+  assert.equal(pickSupportedRecorderMimeType(() => false), undefined);
+  // Default probe in Node (no MediaRecorder) -> undefined, never throws
+  assert.equal(pickSupportedRecorderMimeType(), undefined);
+});
+
+test('Phase 2A: describeSpeechError maps Web Speech error codes to actionable messages', () => {
+  const denied = describeSpeechError('not-allowed');
+  assert.match(denied, /permission was denied/i);
+  assert.equal(describeSpeechError('service-not-allowed'), denied);
+  assert.match(describeSpeechError('audio-capture'), /No microphone/i);
+  assert.match(describeSpeechError('no-speech'), /No speech was detected/i);
+  assert.match(describeSpeechError('network'), /internet connection/i);
+  assert.equal(describeSpeechError('aborted'), 'Listening cancelled.');
+  assert.equal(describeSpeechError('weird-code'), 'Speech recognition error: weird-code');
+});
+
+test('Phase 2A Wave 2A iPhone/iPad UX invariants: keyboard shell, Sheet, sidebar, 44px controls & audio resilience', () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+
+  const css = read('src/index.css');
+  assert.ok(css.includes('@custom-variant kb-open'), 'index.css must define kb-open custom variant');
+  assert.ok(css.includes('@custom-variant immersive'), 'index.css must define immersive custom variant');
+  assert.ok(
+    css.indexOf('@custom-variant shell-desktop') < css.indexOf('@custom-variant kb-open'),
+    'kb-open declared after shell-desktop'
+  );
+  assert.ok(css.includes('--kb-inset: 0px;'), 'index.css must define --kb-inset');
+  assert.ok(
+    css.includes('--mobile-header-h: calc(65px + var(--safe-top));'),
+    'mobile header fallback must be 65px + safe-top'
+  );
+  const collapsedRule = css.match(/:root\[data-sidebar-collapsed="true"\]\s*\{[^}]*\}/)?.[0] ?? '';
+  assert.ok(
+    collapsedRule.includes('4.25rem') && collapsedRule.includes('--main-left-offset: var(--sidebar-w)'),
+    'collapsed sidebar root rule must define 4.25rem sidebar width and main offset'
+  );
+
+  const sheet = read('src/components/Sheet.tsx');
+  assert.ok(sheet.includes('createPortal') && sheet.includes('document.body'), 'Sheet must portal into document.body');
+  assert.ok(sheet.includes('inert'), 'Sheet must mark #root inert while open');
+  assert.ok(sheet.includes('onPointerDown') && sheet.includes('setPointerCapture'), 'Sheet handle must support pointer drag');
+  assert.ok(sheet.includes('touch-none'), 'Sheet drag handle must disable touch-action only on handle');
+  assert.ok(sheet.includes('role="separator"'), 'Sheet handle must expose separator role');
+  assert.ok(sheet.includes("event.key !== 'Tab'"), 'Sheet must trap Tab focus');
+  assert.ok(
+    sheet.includes('overflow-y-auto overscroll-contain'),
+    'Sheet body must scroll internally with overscroll-contain'
+  );
+  assert.ok(sheet.includes('activeSheetLocks'), 'Sheet must reference-count scroll/inert locks');
+
+  const layout = read('src/components/Layout.tsx');
+  assert.ok(layout.includes('useVisualViewport'), 'Layout must wire useVisualViewport');
+  assert.ok(layout.includes('<Sheet'), 'Layout must render More/Settings through Sheet');
+  assert.ok(
+    !layout.includes('md:flex-row') && !layout.includes('md:hidden') && !layout.includes('md:h-screen'),
+    'Layout must not reintroduce md: shell classes'
+  );
+  const tabsBlock = layout.match(/const PRIMARY_MOBILE_TABS[\s\S]*?\];/)?.[0] ?? '';
+  assert.ok(
+    tabsBlock.includes("tab: 'review'") && !tabsBlock.includes("tab: 'quiz'"),
+    'review must be a primary mobile tab and quiz moved to More'
+  );
+  assert.ok(layout.includes("dueCount > 99 ? '99+' : dueCount"), 'review tabs must show numeric due badge');
+  assert.ok(
+    layout.includes('data-sidebar-collapsed') && layout.includes('zhongwen5-sidebar-collapsed'),
+    'Layout must persist and publish collapsed sidebar state'
+  );
+  assert.ok(
+    layout.includes('aria-expanded={false}') && layout.includes('aria-expanded={true}'),
+    'sidebar toggle buttons must expose aria-expanded'
+  );
+  assert.ok(
+    layout.includes('kb-open:hidden') && layout.includes('fixed bottom-0'),
+    'bottom nav must hide when keyboard is open'
+  );
+  assert.ok(
+    layout.includes('kb-open:pb-[calc(var(--kb-inset)+1.5rem)]'),
+    'main must pad for keyboard inset'
+  );
+  assert.ok(
+    layout.includes('settings-ai-endpoint') &&
+      layout.includes('inputMode="url"') &&
+      layout.includes('enterKeyHint="done"'),
+    'Settings inputs must set inputMode/enterKeyHint'
+  );
+  assert.ok(
+    layout.includes('pb-[calc(1.25rem+var(--safe-bottom))] sm:pb-5'),
+    'Settings sheet body must respect safe bottom padding'
+  );
+  assert.ok(
+    layout.includes('min-w-[44px] min-h-[44px]') &&
+      layout.includes('min-h-[44px] inline-flex items-center text-xs text-[var(--seal-text)] underline text-left'),
+    'Settings & header controls must meet 44px touch targets'
+  );
+  assert.ok(layout.includes('Lesson &amp; HSK Quizzes'), 'More sheet must keep quizzes reachable');
+
+  const banner = read('src/components/PwaUpdateBanner.tsx');
+  assert.ok(
+    banner.includes('kb-open:hidden') && banner.includes('immersive:hidden'),
+    'PWA update banner must hide under keyboard/immersive mode'
+  );
+  assert.ok(
+    banner.includes('min-h-[44px]') && banner.includes('min-w-[44px] min-h-[44px]'),
+    'PWA update banner buttons must be 44px'
+  );
+  const stroke = read('src/components/StrokeQuizCanvas.tsx');
+  assert.ok(stroke.includes('min-w-[44px] h-11'), 'StrokeQuizCanvas tiles must be 44px');
+
+  const dash = read('src/pages/Dashboard.tsx');
+  assert.ok(
+    dash.includes('sr-only shell-desktop:not-sr-only'),
+    'Dashboard mobile header title must be visually hidden'
+  );
+  assert.ok(!dash.includes('sm:min-h-[36px]'), 'Dashboard unit tabs must not shrink below 44px');
+  assert.ok(dash.includes('grid-cols-2 sm:grid-cols-4'), 'Dashboard step strip must be 2 columns on phones');
+  assert.ok(
+    dash.includes('order-1 md:order-none') &&
+      dash.includes('order-2 md:order-1') &&
+      dash.includes('order-3 md:order-none'),
+    'Dashboard must order FSRS queue ahead of Continue Studying on phones'
+  );
+  assert.ok(
+    dash.includes('min-h-[44px] flex items-center cursor-pointer'),
+    'Queued words summary must be 44px'
+  );
+  assert.ok(dash.includes('min-h-[44px] py-2 text-left group'), 'Four Strands rows must be 44px');
+
+  const audio = read('src/lib/audio.ts');
+  assert.ok(
+    audio.includes('visibilitychange') && audio.includes('pagehide'),
+    'audio.ts must handle background/lifecycle pauses'
+  );
+  assert.ok(
+    audio.includes('pickSupportedRecorderMimeType') && audio.includes('audio/mp4;codecs=mp4a.40.2'),
+    'audio.ts must negotiate recorder MIME types'
+  );
+  assert.ok(!audio.includes("|| 'audio/webm'"), 'audio.ts must not fall back to audio/webm');
+  assert.ok(
+    audio.includes("mr.mimeType || preferredMime || 'audio/mp4'"),
+    'recorder must fall back to audio/mp4'
+  );
+  assert.ok(audio.includes('el.onpause'), 'HTMLAudio playback must detect system pause');
+  assert.ok(
+    audio.includes('synthesis-unavailable') && audio.includes('timeout'),
+    'speech errors must classify codes'
+  );
+
+  const pron = read('src/lib/pronunciation.ts');
+  assert.ok(pron.includes('export function describeSpeechError'), 'pronunciation.ts must export describeSpeechError');
+  assert.ok(
+    pron.includes('abort:') &&
+      pron.includes("onStatus?.('listening')") &&
+      pron.includes("onStatus?.('stopped')"),
+    'SpeechRecognizer must expose abort and status callbacks'
+  );
+  assert.ok(pron.includes('visibilitychange'), 'SpeechRecognizer must abort when app moves to background');
+});
+
+test('Phase 2 Wave 2B iPhone/iPad UX invariants: study pages container grids, touch targets, input ergonomics & keyboard avoidance', () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+
+  // HanziLabPage: container-query workspace, 44px rail arrows, single-row mode switcher, pinyin input hints.
+  const hanziLab = read('src/pages/HanziLabPage.tsx');
+  assert.ok(hanziLab.includes('@[860px]:grid-cols-12'), 'HanziLab workspace must use container query 12-col grid');
+  assert.ok(hanziLab.includes('@[860px]:col-span-4'), 'HanziLab center pane must use container col-span-4');
+  assert.ok(hanziLab.includes('@[860px]:col-span-5'), 'HanziLab right pane must use container col-span-5');
+  assert.ok(hanziLab.includes('@[340px]:grid-cols-4'), 'HanziLab stage action strip must use 340px container grid');
+  assert.ok(
+    hanziLab.includes('@[860px]:max-h-[calc(100dvh-9.5rem)] overflow-y-auto overscroll-contain pr-1 space-y-2'),
+    'HanziLab character rail must cap with 100dvh and overscroll-contain'
+  );
+  assert.ok(!hanziLab.includes('min-h-[32px]'), 'HanziLab rail arrows must not keep 32px targets');
+  assert.ok(
+    hanziLab.includes('grid grid-cols-3 gap-1 w-full sm:w-auto'),
+    'HanziLab mode switcher must be a single-row grid-cols-3 at every width'
+  );
+  const hanziPinyinIdx = hanziLab.indexOf('id="hanzi-pinyin-input"');
+  assert.ok(hanziPinyinIdx !== -1, 'HanziLab pinyin input must keep its id');
+  const hanziPinyinChunk = hanziLab.slice(hanziPinyinIdx, hanziPinyinIdx + 500);
+  assert.ok(
+    hanziPinyinChunk.includes('inputMode="text"') && hanziPinyinChunk.includes('enterKeyHint="done"'),
+    'HanziLab pinyin input must set inputMode="text" and enterKeyHint="done"'
+  );
+
+  // BookSeriesShelf: container-query grid, no md: breakpoints.
+  const shelf = read('src/components/BookSeriesShelf.tsx');
+  assert.ok(shelf.includes('@container'), 'BookSeriesShelf must establish a container');
+  assert.ok(shelf.includes('@[840px]:grid-cols-5'), 'BookSeriesShelf 5-book layout must use 840px container query');
+  assert.ok(shelf.includes('@[680px]:grid-cols-4'), 'BookSeriesShelf 4-book layout must use 680px container query');
+  assert.ok(
+    !shelf.includes('md:grid-cols-5') && !shelf.includes('md:min-w-0'),
+    'BookSeriesShelf must not use md: viewport breakpoints'
+  );
+
+  // ReaderPage: touch pinyin reveal, keyboard-safe audio pill, 44px header buttons, cancellable ASR & error surfacing.
+  const reader = read('src/pages/ReaderPage.tsx');
+  assert.ok(reader.includes('showPy || isSelected'), 'Reader pinyin must reveal on selected token for touch');
+  assert.ok(reader.includes('group-focus-visible:opacity-100'), 'Reader study pinyin must reveal on keyboard focus');
+  assert.ok(
+    reader.includes('fixed kb-open:hidden bottom-[calc(var(--mobile-nav-h)+0.75rem)]'),
+    'Reader floating audio pill must hide while the software keyboard is open'
+  );
+  assert.ok(
+    reader.includes('min-h-[44px] px-2.5 rounded-full bg-[var(--accent-soft)]'),
+    'Reader Poetry Mode button must be 44px'
+  );
+  assert.ok(
+    reader.includes('min-h-[44px] px-2.5 rounded-lg font-semibold text-[var(--accent-text)] hover:underline'),
+    'Reader Lesson Quiz button must be 44px'
+  );
+  const checkPronIdx = reader.indexOf('const handleCheckPronunciation');
+  const checkPronBlock = reader.slice(checkPronIdx, checkPronIdx + 900);
+  assert.ok(checkPronBlock.includes('rec.abort()'), 'Reader ASR must cancel an in-flight check via rec.abort()');
+  assert.ok(reader.includes("'Stop listening'"), 'Reader pronunciation button must show Stop listening while active');
+  assert.ok(
+    reader.includes('onError:') &&
+      reader.includes('setMicError(msg)') &&
+      reader.includes('aborted = true'),
+    'Reader playback must surface audio/Web Speech interruptions and abort loops on error'
+  );
+  assert.ok(
+    reader.includes('recognizerRef.current?.abort()'),
+    'Reader must abort active ASR on unmount and when starting a recording'
+  );
+  assert.ok(
+    reader.includes('asrRunRef.current === runId'),
+    'Reader ASR must guard against cross-sentence and rapid-restart state clobber'
+  );
+  assert.ok(
+    reader.includes('createShadowingRecorder((reason) =>'),
+    'Reader must sync UI state when backgrounding interrupts recording'
+  );
+
+  // DiagnosticPage: container catalog grid, search input hints, 44px controls, no 36px targets.
+  const diag = read('src/pages/DiagnosticPage.tsx');
+  assert.ok(diag.includes('@container space-y-3'), 'Diagnostic catalog grid wrapper must establish a container');
+  assert.ok(diag.includes('@[860px]:grid-cols-6'), 'Diagnostic catalog grid must use the 860px container threshold');
+  assert.ok(
+    diag.includes('inputMode="search"') && diag.includes('enterKeyHint="search"'),
+    'Diagnostic search input must set search inputMode/enterKeyHint'
+  );
+  assert.ok(!diag.includes('min-h-9'), 'DiagnosticPage must not retain 36px min-h-9 targets');
+  assert.ok(
+    !diag.includes('p-1 text-[var(--ink-muted)]'),
+    'Diagnostic tile volume button must meet the 44px target'
+  );
+  assert.ok(
+    diag.includes('min-h-[44px] rounded-lg text-xs font-semibold'),
+    'Diagnostic mode tabs must be 44px'
+  );
+  assert.ok(
+    diag.includes('min-h-[44px] rounded-xl text-xs font-semibold border'),
+    'Diagnostic filter chips must be 44px'
+  );
+  assert.ok(
+    diag.includes('min-h-[44px] py-2 rounded text-[0.6875rem] font-semibold'),
+    'Diagnostic tile Known/Review buttons must be 44px'
+  );
+  assert.ok(
+    diag.includes('min-h-[44px] py-1.5 min-w-[190px] cursor-pointer'),
+    'Diagnostic placement book checkbox labels must be 44px'
+  );
+
+  // ReviewPage: 44px enroll buttons and pinyin input ergonomics.
+  const review = read('src/pages/ReviewPage.tsx');
+  const reviewInputIdx = review.indexOf('id="review-produce-pinyin"');
+  assert.ok(reviewInputIdx !== -1, 'Review pinyin input must keep its id');
+  const reviewInputChunk = review.slice(reviewInputIdx, reviewInputIdx + 600);
+  assert.ok(
+    reviewInputChunk.includes('inputMode="text"') && reviewInputChunk.includes('enterKeyHint="done"'),
+    'Review pinyin input must set inputMode="text" and enterKeyHint="done"'
+  );
+  assert.ok(
+    reviewInputChunk.includes('min-h-[44px]'),
+    'Review pinyin input must be 44px tall'
+  );
+  assert.ok(
+    review.includes('min-h-[44px] px-3 py-1.5 rounded-lg bg-[var(--ink)]'),
+    'Review Enroll Unit button must be 44px'
+  );
+  assert.ok(
+    review.includes('min-h-[44px] px-3 py-1.5 rounded-xl bg-[var(--seal-soft)]'),
+    'Review Enroll Lesson button must be 44px'
+  );
+
+  // QuizPage: keyboard-aware sticky bars, 44px controls, input ergonomics.
+  const quiz = read('src/pages/QuizPage.tsx');
+  const kbBarMatches = quiz.match(/kb-open:bottom-\[calc\(var\(--kb-inset\)\+0\.75rem\)\]/g) ?? [];
+  assert.equal(kbBarMatches.length, 2, 'both Quiz sticky bottom bars must lift above the keyboard inset');
+  assert.ok(quiz.includes('w-11 h-11 rounded-full border'), 'Quiz Exit exam button must be 44px');
+  assert.ok(
+    quiz.includes('min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold'),
+    'Quiz header Submit Exam button must be 44px'
+  );
+  assert.ok(
+    quiz.includes('min-h-[44px] px-3 py-2 rounded-lg bg-[var(--seal-fill)]'),
+    'Quiz Yes, submit confirm button must be 44px'
+  );
+  assert.ok(
+    quiz.includes('min-h-[44px] px-3 py-2 rounded-lg border border-[var(--seal)]'),
+    'Quiz Keep working button must be 44px'
+  );
+  const quizHintMatches = quiz.match(/enterKeyHint=\{examMode \? 'next' : isChecked \? 'next' : 'done'\}/g) ?? [];
+  assert.equal(quizHintMatches.length, 2, 'both Quiz answer inputs must set enterKeyHint');
+  assert.ok(quiz.includes('enterKeyHint="done"'), 'Quiz zaoju textarea must set enterKeyHint');
+
+  // WorkshopPage: all inputs labelled, hints set, 44px targets, overscroll containment.
+  const workshop = read('src/pages/WorkshopPage.tsx');
+  const dictIdx = workshop.indexOf('id={`workshop-dict-');
+  assert.ok(dictIdx !== -1, 'Workshop dictionary recall input must have an id');
+  const dictChunk = workshop.slice(dictIdx, dictIdx + 700);
+  assert.ok(
+    dictChunk.includes('aria-label={`Hanzi for ${item.pinyin} (${item.gloss})`}') &&
+      dictChunk.includes('enterKeyHint="done"'),
+    'Workshop dictionary recall input must be labelled with input hints'
+  );
+  const corrIdx = workshop.indexOf('id={`workshop-correction-');
+  assert.ok(corrIdx !== -1, 'Workshop sentence correction input must have an id');
+  const corrChunk = workshop.slice(corrIdx, corrIdx + 800);
+  assert.ok(
+    corrChunk.includes('aria-label={`Corrected sentence ${idx + 1}`}') &&
+      corrChunk.includes('enterKeyHint="done"'),
+    'Workshop sentence correction input must be labelled with input hints'
+  );
+  const rewriteIdx = workshop.indexOf('id={`workshop-rewrite-');
+  assert.ok(rewriteIdx !== -1, 'Workshop rewrite input must have an id');
+  const rewriteChunk = workshop.slice(rewriteIdx, rewriteIdx + 800);
+  assert.ok(
+    rewriteChunk.includes('aria-label={`Rewritten sentence ${idx + 1}`}') &&
+      rewriteChunk.includes('enterKeyHint="done"'),
+    'Workshop rewrite input must be labelled with input hints'
+  );
+  assert.ok(
+    workshop.includes('aria-label={`Play pronunciation prompt ${idx + 1}`}'),
+    'Workshop pronunciation prompt audio button must be labelled'
+  );
+  assert.ok(
+    workshop.includes('aria-label={`Play sentence: ${item.correctSentence}`}'),
+    'Workshop solved sentence audio button must be labelled'
+  );
+  assert.ok(
+    workshop.includes('aria-label={`Play model correction ${idx + 1}`}'),
+    'Workshop model correction audio button must be labelled'
+  );
+  assert.ok(
+    workshop.includes('aria-label={`Play model rewrite ${idx + 1}`}'),
+    'Workshop model rewrite audio button must be labelled'
+  );
+  assert.ok(
+    !workshop.includes('min-h-[36px]') &&
+      !workshop.includes('min-h-[38px]') &&
+      !workshop.includes('min-w-7 min-h-9'),
+    'WorkshopPage must not retain sub-44px touch targets'
+  );
+  assert.ok(
+    workshop.includes('overflow-y-auto overscroll-contain pr-1'),
+    'Workshop saved zaoju list must use overscroll-contain'
+  );
+  assert.ok(
+    workshop.includes('min-h-[44px] flex items-center gap-2.5 py-1.5 cursor-pointer'),
+    'Workshop rewrite rubric labels must be 44px'
+  );
+  assert.ok(
+    workshop.includes('mx-1 px-2 py-2 min-h-[44px] rounded-lg border font-semibold text-xs'),
+    'Workshop dialogue cloze select must be 44px'
+  );
 });

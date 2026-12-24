@@ -827,7 +827,7 @@ export function WorkshopPage({
                   type="button"
                   onClick={() => setGrammarView('focus')}
                   aria-pressed={grammarView === 'focus'}
-                  className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                  className={`px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
                     grammarView === 'focus'
                       ? 'bg-[var(--ink)] text-[var(--bg)]'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -839,7 +839,7 @@ export function WorkshopPage({
                   type="button"
                   onClick={() => setGrammarView('all')}
                   aria-pressed={grammarView === 'all'}
-                  className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                  className={`px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
                     grammarView === 'all'
                       ? 'bg-[var(--ink)] text-[var(--bg)]'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -858,7 +858,7 @@ export function WorkshopPage({
                       onClick={() => setGrammarIndex(idx)}
                       aria-label={`Pattern ${idx + 1}: ${item.title}`}
                       aria-current={idx === safeGrammarIndex ? 'step' : undefined}
-                      className="min-w-7 min-h-9 inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)]"
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)]"
                     >
                       <span
                         className={`block h-2.5 w-2.5 rounded-full transition-colors ${
@@ -1027,7 +1027,7 @@ export function WorkshopPage({
                     <button
                       type="button"
                       onClick={handleCancelEdit}
-                      className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[var(--amber)]/40 bg-[var(--surface)] text-[var(--ink)] font-semibold hover:bg-[var(--surface-muted)] transition-colors"
+                      className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg border border-[var(--amber)]/40 bg-[var(--surface)] text-[var(--ink)] font-semibold hover:bg-[var(--surface-muted)] transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                       Cancel
@@ -1043,6 +1043,11 @@ export function WorkshopPage({
                 <textarea
                   ref={zaojuTextareaRef}
                   id="workshop-zaoju-input"
+                  lang="zh-CN"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  enterKeyHint="done"
                   rows={3}
                   value={sentenceInput}
                   onChange={(e) => {
@@ -1242,7 +1247,7 @@ export function WorkshopPage({
                 <button
                   type="button"
                   onClick={handleUndoDeleteZaoju}
-                  className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg bg-[var(--surface)] text-[var(--ink)] font-semibold shrink-0 hover:opacity-90 transition-opacity"
+                  className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg bg-[var(--surface)] text-[var(--ink)] font-semibold shrink-0 hover:opacity-90 transition-opacity"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                   Undo
@@ -1256,7 +1261,7 @@ export function WorkshopPage({
               </p>
             ) : (
               <>
-                <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
+                <div className="space-y-2.5 max-h-[560px] overflow-y-auto overscroll-contain pr-1">
                   {(showAllZaoju ? activeZaojuEntries : activeZaojuEntries.slice(0, 20)).map((entry) => {
                     const isExpanded = entry.id !== undefined && Boolean(expandedRecheckIds[entry.id]);
                     const isEditing = entry.id !== undefined && editingEntryId === entry.id;
@@ -1353,7 +1358,7 @@ export function WorkshopPage({
                               playMandarinAudio({ text: entry.input, voice: settings.voiceGender })
                             }
                             aria-label={`Play audio for ${entry.input}`}
-                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                            className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                             <span>Listen</span>
@@ -1362,7 +1367,7 @@ export function WorkshopPage({
                             type="button"
                             onClick={() => handleStartEditZaoju(entry)}
                             aria-label={`Edit saved 造句 for ${entry.targetWord}`}
-                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                            className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                             <span>Edit</span>
@@ -1371,7 +1376,7 @@ export function WorkshopPage({
                             type="button"
                             onClick={() => void handleRecheckZaoju(entry)}
                             aria-label={`Re-check saved 造句 for ${entry.targetWord}`}
-                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                            className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             <span>Re-check</span>
@@ -1385,7 +1390,7 @@ export function WorkshopPage({
                                 ? `Unpin 造句 for ${entry.targetWord} from FSRS`
                                 : `Use 造句 for ${entry.targetWord} in FSRS`
                             }
-                            className={`inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border transition-colors ${
+                            className={`inline-flex items-center gap-1 min-h-[44px] min-w-[44px] px-2.5 rounded-lg border transition-colors ${
                               entry.pinnedToFsrs
                                 ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)] font-semibold'
                                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--jade-text)] hover:bg-[var(--surface-muted)]'
@@ -1398,7 +1403,7 @@ export function WorkshopPage({
                             type="button"
                             onClick={() => void handleDeleteZaoju(entry)}
                             aria-label={`Delete saved 造句 for ${entry.targetWord}`}
-                            className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--seal-text)] hover:border-[var(--seal)] hover:bg-[var(--seal-soft)] transition-colors ml-auto"
+                            className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--seal-text)] hover:border-[var(--seal)] hover:bg-[var(--seal-soft)] transition-colors ml-auto"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span className="sr-only sm:not-sr-only">Delete</span>
@@ -1518,7 +1523,7 @@ export function WorkshopPage({
                           onClick={() =>
                             playMandarinAudio({ text: item.answer, voice: settings.voiceGender })
                           }
-                          className="p-1 rounded hover:bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] text-[var(--ink-muted)]"
                           aria-label={`Hear ${item.pinyin}`}
                         >
                           <Volume2 className="w-3.5 h-3.5" />
@@ -1526,13 +1531,22 @@ export function WorkshopPage({
                       </div>
                       <div className="text-[var(--ink-muted)]">{item.gloss}</div>
                       <input
+                        id={`workshop-dict-${item.id}`}
                         type="text"
+                        aria-label={`Hanzi for ${item.pinyin} (${item.gloss})`}
+                        lang="zh-CN"
+                        inputMode="text"
+                        enterKeyHint="done"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        autoComplete="off"
                         value={dictInputs[item.id] ?? ''}
                         onChange={(e) =>
                           setDictInputs((p) => ({ ...p, [item.id]: e.target.value }))
                         }
                         placeholder="输入汉字..."
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm"
+                        className="w-full px-2.5 py-1.5 min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm"
                       />
                       <div className="flex items-center justify-between">
                         {val ? (
@@ -1551,7 +1565,7 @@ export function WorkshopPage({
                           onClick={() =>
                             setDictRevealed((p) => ({ ...p, [item.id]: !p[item.id] }))
                           }
-                          className="text-[0.6875rem] text-[var(--ink-muted)] underline"
+                          className="min-h-[44px] inline-flex items-center px-1 text-[0.6875rem] text-[var(--ink-muted)] underline"
                         >
                           {revealed ? `答案: ${item.answer}` : 'Show Answer'}
                         </button>
@@ -1591,7 +1605,8 @@ export function WorkshopPage({
                               voice: settings.voiceGender,
                             })
                           }
-                          className="p-1 rounded hover:bg-[var(--surface-muted)] text-[var(--ink-muted)] shrink-0"
+                          aria-label={`Play pronunciation prompt ${idx + 1}`}
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] text-[var(--ink-muted)] shrink-0"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                         </button>
@@ -1605,7 +1620,7 @@ export function WorkshopPage({
                               key={opt.key}
                               type="button"
                               onClick={() => setPronAnswers((p) => ({ ...p, [q.id]: opt.key }))}
-                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono ${
+                              className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border text-xs font-mono ${
                                 picked
                                   ? isRight
                                     ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)] font-bold'
@@ -1733,7 +1748,7 @@ export function WorkshopPage({
                             onChange={(e) =>
                               setCollocSelections((p) => ({ ...p, [item.id]: e.target.value }))
                             }
-                            className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                            className="w-full px-2 py-1.5 min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)]"
                           >
                             <option value="">Select…</option>
                             {rights.map((r) => (
@@ -1783,6 +1798,13 @@ export function WorkshopPage({
                             <span className="text-[var(--seal-text)] font-semibold">【{wc}】→</span>
                             <input
                               type="text"
+                              lang="zh-CN"
+                              inputMode="text"
+                              enterKeyHint="done"
+                              autoCorrect="off"
+                              autoCapitalize="off"
+                              spellCheck={false}
+                              autoComplete="off"
                               maxLength={2}
                               value={cur[wIdx] ?? ''}
                               onChange={(e) => {
@@ -1791,7 +1813,7 @@ export function WorkshopPage({
                                 setTypoInputs((p) => ({ ...p, [item.id]: next }));
                               }}
                               placeholder="改"
-                              className="w-12 text-center px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-hanzi text-base"
+                              className="w-12 text-center px-2 py-1 min-h-[44px] min-w-[48px] rounded-lg border border-[var(--border)] bg-[var(--surface)] font-hanzi text-base"
                             />
                           </label>
                         ))}
@@ -1800,7 +1822,7 @@ export function WorkshopPage({
                           onClick={() =>
                             setTypoHints((p) => ({ ...p, [item.id]: !p[item.id] }))
                           }
-                          className="ml-auto text-[0.6875rem] text-[var(--ink-muted)] underline"
+                          className="ml-auto min-h-[44px] inline-flex items-center px-1 text-[0.6875rem] text-[var(--ink-muted)] underline"
                         >
                           {showHint ? 'Hide Hint & Answer' : 'Hint & Answer'}
                         </button>
@@ -1864,7 +1886,7 @@ export function WorkshopPage({
                             onChange={(e) =>
                               setMwAnswers((p) => ({ ...p, [item.id]: e.target.value }))
                             }
-                            className="mx-1.5 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-semibold"
+                            className="mx-1.5 px-2 py-1 min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] font-semibold"
                           >
                             <option value="">__</option>
                             {group.bank.map((mw) => (
@@ -2037,7 +2059,7 @@ export function WorkshopPage({
                                   [item.id]: [...pickedIndices, origIdx],
                                 }))
                               }
-                              className={`px-3 py-1.5 rounded-xl border text-xs font-medium ${
+                              className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-medium ${
                                 used
                                   ? 'opacity-35 border-[var(--border)] bg-[var(--surface-muted)]'
                                   : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)]'
@@ -2068,7 +2090,8 @@ export function WorkshopPage({
                                 voice: settings.voiceGender,
                               })
                             }
-                            className="p-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]"
+                            aria-label={`Play sentence: ${item.correctSentence}`}
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center shrink-0 rounded-lg bg-[var(--surface)] border border-[var(--border)]"
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                           </button>
@@ -2112,20 +2135,29 @@ export function WorkshopPage({
                       </div>
                       <div className="flex flex-col sm:flex-row gap-2">
                         <input
+                          id={`workshop-correction-${item.id}`}
                           type="text"
+                          aria-label={`Corrected sentence ${idx + 1}`}
+                          lang="zh-CN"
+                          inputMode="text"
+                          enterKeyHint="done"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          autoComplete="off"
                           value={val}
                           onChange={(e) =>
                             setCorrectionInputs((p) => ({ ...p, [item.id]: e.target.value }))
                           }
                           placeholder="Type the corrected sentence..."
-                          className="flex-1 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm"
+                          className="flex-1 px-3 py-1.5 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm"
                         />
                         <button
                           type="button"
                           onClick={() =>
                             setCorrectionRevealed((p) => ({ ...p, [item.id]: !p[item.id] }))
                           }
-                          className="px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold shrink-0"
+                          className="min-h-[44px] px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold shrink-0"
                         >
                           {revealed ? 'Hide Model' : 'Compare Model'}
                         </button>
@@ -2153,6 +2185,8 @@ export function WorkshopPage({
                                   voice: settings.voiceGender,
                                 })
                               }
+                              aria-label={`Play model correction ${idx + 1}`}
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] text-[var(--jade-text)] shrink-0"
                             >
                               <Volume2 className="w-3.5 h-3.5" />
                             </button>
@@ -2194,21 +2228,30 @@ export function WorkshopPage({
                       <div className="text-xs text-[var(--amber-text)] font-medium">{item.cue}</div>
                       <div className="flex flex-col sm:flex-row gap-2">
                         <input
+                          id={`workshop-rewrite-${item.id}`}
                           type="text"
+                          aria-label={`Rewritten sentence ${idx + 1}`}
+                          lang="zh-CN"
+                          inputMode="text"
+                          enterKeyHint="done"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          autoComplete="off"
                           value={val}
                           onChange={(e) => {
                             setRewriteInputs((p) => ({ ...p, [item.id]: e.target.value }));
                             setRewriteConfirmed((p) => ({ ...p, [item.id]: false }));
                           }}
                           placeholder="Write your transformation..."
-                          className="flex-1 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm"
+                          className="flex-1 px-3 py-1.5 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm"
                         />
                         <button
                           type="button"
                           onClick={() =>
                             setRewriteRevealed((p) => ({ ...p, [item.id]: !p[item.id] }))
                           }
-                          className="px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold shrink-0"
+                          className="min-h-[44px] px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold shrink-0"
                         >
                           {revealed ? 'Hide Model' : 'Show Model'}
                         </button>
@@ -2231,9 +2274,13 @@ export function WorkshopPage({
                           </p>
                           <div className="space-y-1">
                             {REWRITE_RUBRIC.map((criterion, cIdx) => (
-                              <label key={criterion} className="flex items-center gap-2">
+                              <label
+                                key={criterion}
+                                className="min-h-[44px] flex items-center gap-2.5 py-1.5 cursor-pointer"
+                              >
                                 <input
                                   type="checkbox"
+                                  className="w-4 h-4 shrink-0"
                                   checked={rubric[cIdx] ?? false}
                                   onChange={(e) => {
                                     const next = [...rubric];
@@ -2252,7 +2299,7 @@ export function WorkshopPage({
                             onClick={() =>
                               setRewriteConfirmed((p) => ({ ...p, [item.id]: true }))
                             }
-                            className="px-3 py-1.5 rounded-lg bg-[var(--jade-fill)] text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="min-h-[44px] px-3 py-1.5 rounded-lg bg-[var(--jade-fill)] text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             Confirm my rewrite
                           </button>
@@ -2270,6 +2317,8 @@ export function WorkshopPage({
                                   voice: settings.voiceGender,
                                 })
                               }
+                              aria-label={`Play model rewrite ${idx + 1}`}
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] text-[var(--jade-text)] shrink-0"
                             >
                               <Volume2 className="w-3.5 h-3.5" />
                             </button>
@@ -2430,7 +2479,7 @@ export function WorkshopPage({
                       onChange={(e) =>
                         setClozePassageAnswers((p) => ({ ...p, [b.id]: e.target.value }))
                       }
-                      className={`mx-1 px-2 py-0.5 rounded-lg border font-semibold text-xs ${
+                      className={`mx-1 px-2 py-2 min-h-[44px] rounded-lg border font-semibold text-xs ${
                         picked
                           ? ok
                             ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'

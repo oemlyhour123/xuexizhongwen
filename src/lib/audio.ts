@@ -27,15 +27,50 @@ export interface PlayMandarinAudioOptions {
   rate?: number;
   onProgress?: (info: AudioProgressInfo) => void;
   onStart?: () => void;
+  onError?: (code: AudioErrorCode, message: string) => void;
 }
+
+export type AudioErrorCode =
+  | 'interrupted'
+  | 'not-allowed'
+  | 'synthesis-unavailable'
+  | 'timeout'
+  | 'network';
 
 // Keep active audio & utterance pinned at module scope to prevent Chrome GC mid-sentence cutoff
 let activeAudioEl: HTMLAudioElement | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeToken = 0;
 let activeCleanup: (() => void) | null = null;
+let activeOnError: ((code: AudioErrorCode, message: string) => void) | null = null;
+let audioLifecycleBound = false;
 const timingManifestCache = new Map<string, KaraokeTimingManifest | null>();
 const failedAudioUrls = new Set<string>();
+
+function ensureAudioLifecycleListeners(): void {
+  if (audioLifecycleBound) return;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  audioLifecycleBound = true;
+  const handleBackground = () => {
+    if (!hasActiveSpeech()) return;
+    const notify = activeOnError;
+    stopAllAudio();
+    notify?.('interrupted', 'Playback paused because the app moved to the background.');
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') handleBackground();
+  });
+  window.addEventListener('pagehide', handleBackground);
+  if ('speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        window.speechSynthesis.getVoices();
+      });
+    } catch {
+      // ignore engines without EventTarget speechSynthesis
+    }
+  }
+}
 
 function resolveAudioBaseUrl(): string {
   const raw = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_AUDIO_BASE_URL : undefined;
@@ -78,8 +113,10 @@ export function hasActiveSpeech(): boolean {
 export function stopAllAudio(): void {
   activeToken += 1;
   runActiveCleanup();
+  activeOnError = null;
   if (activeAudioEl) {
     try {
+      activeAudioEl.onpause = null;
       activeAudioEl.pause();
       activeAudioEl.currentTime = 0;
     } catch {
@@ -121,10 +158,12 @@ function speakWithWebSpeech(
   hooks: {
     onStart?: () => void;
     onProgress?: (charIndex: number, timingSource: 'boundary' | 'estimate') => void;
+    onError?: (code: AudioErrorCode, message: string) => void;
   }
 ): Promise<void> {
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      hooks.onError?.('synthesis-unavailable', 'Speech synthesis is not available in this browser.');
       resolve();
       return;
     }
@@ -168,6 +207,7 @@ function speakWithWebSpeech(
       if (activeToken === token) {
         activeUtterance = null;
         activeCleanup = null;
+        activeOnError = null;
       }
       resolve();
     };
@@ -181,6 +221,7 @@ function speakWithWebSpeech(
     };
 
     activeUtterance = utt;
+    activeOnError = hooks.onError ?? null;
     activeCleanup = () => {
       stopTimer();
       finish();
@@ -189,6 +230,7 @@ function speakWithWebSpeech(
     // If the engine is blocked (e.g. no voices or autoplay restriction) resolve instead of hanging.
     startWatchdog = setTimeout(() => {
       if (resolved || startedAt !== 0) return;
+      hooks.onError?.('timeout', 'Voice did not start in time. Tap Play to retry.');
       try {
         window.speechSynthesis.cancel();
       } catch {
@@ -228,7 +270,30 @@ function speakWithWebSpeech(
       reportChar(ev.charIndex, 'boundary');
     };
     utt.onend = finish;
-    utt.onerror = finish;
+    utt.onerror = (ev) => {
+      if (resolved) return;
+      const code = ev.error;
+      if (code === 'canceled' && activeToken !== token) return;
+      if (activeToken === token) {
+        if (code === 'interrupted') {
+          hooks.onError?.('interrupted', 'Audio playback was interrupted.');
+        } else if (code === 'not-allowed') {
+          hooks.onError?.(
+            'not-allowed',
+            'Audio playback was blocked. Tap Play to allow sound.'
+          );
+        } else if (
+          code === 'synthesis-unavailable' ||
+          code === 'voice-unavailable' ||
+          code === 'language-unavailable'
+        ) {
+          hooks.onError?.('synthesis-unavailable', 'Mandarin voice is unavailable on this device.');
+        } else if (code === 'network') {
+          hooks.onError?.('network', 'Network error while loading speech voice.');
+        }
+      }
+      finish();
+    };
     try {
       window.speechSynthesis.speak(utt);
     } catch {
@@ -238,7 +303,8 @@ function speakWithWebSpeech(
 }
 
 export async function playMandarinAudio(options: PlayMandarinAudioOptions): Promise<void> {
-  const { text, audioKey, voice = 'female', rate = 1.0, onProgress, onStart } = options;
+  const { text, audioKey, voice = 'female', rate = 1.0, onProgress, onStart, onError } = options;
+  ensureAudioLifecycleListeners();
   stopAllAudio();
   const token = activeToken;
 
@@ -283,6 +349,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
           (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
         }
         activeAudioEl = el;
+        activeOnError = onError ?? null;
 
         let done = false;
         let fallbackTimer: ReturnType<typeof setInterval> | null = null;
@@ -307,6 +374,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
           if (activeToken === token) {
             activeAudioEl = null;
             activeCleanup = null;
+            activeOnError = null;
           }
           resolve(ok);
         };
@@ -340,6 +408,12 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
         };
         el.onended = () => finish(true, false);
         el.onerror = () => finish(false, true);
+        el.onpause = () => {
+          if (!el.ended && !done && activeToken === token) {
+            onError?.('interrupted', 'Audio playback was paused by the system.');
+            finish(true, false);
+          }
+        };
         el.play().catch((err) => {
           const isAbort = err instanceof DOMException && err.name === 'AbortError';
           finish(false, !isAbort && activeToken === token);
@@ -352,6 +426,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   if (activeToken !== token) return;
   await speakWithWebSpeech(text, voice, rate, token, {
     onStart,
+    onError,
     onProgress: onProgress
       ? (charIndex, timingSource) => {
           if (activeToken !== token) return;
@@ -365,6 +440,36 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   });
 }
 
+const RECORDER_MIME_CANDIDATES = [
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+  'audio/webm;codecs=opus',
+  'audio/webm',
+];
+
+/**
+ * Pick the best MediaRecorder container/codec for this browser, preferring
+ * MP4/AAC on iOS Safari (which cannot reliably play back its own WebM).
+ */
+export function pickSupportedRecorderMimeType(
+  isTypeSupported?: (mime: string) => boolean
+): string | undefined {
+  const supports =
+    isTypeSupported ??
+    (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+      ? (mime: string) => MediaRecorder.isTypeSupported(mime)
+      : null);
+  if (!supports) return undefined;
+  for (const candidate of RECORDER_MIME_CANDIDATES) {
+    try {
+      if (supports(candidate)) return candidate;
+    } catch {
+      // ignore probes that throw
+    }
+  }
+  return undefined;
+}
+
 export interface ShadowingRecorder {
   isSupported: boolean;
   start: () => Promise<void>;
@@ -372,7 +477,7 @@ export interface ShadowingRecorder {
   cancel: () => void;
 }
 
-export function createShadowingRecorder(): ShadowingRecorder {
+export function createShadowingRecorder(onInterrupt?: (reason: string) => void): ShadowingRecorder {
   const isSupported =
     typeof window !== 'undefined' &&
     typeof navigator !== 'undefined' &&
@@ -382,6 +487,15 @@ export function createShadowingRecorder(): ShadowingRecorder {
   let recorder: MediaRecorder | null = null;
   let stream: MediaStream | null = null;
   let chunks: BlobPart[] = [];
+  let preferredMime: string | undefined;
+  let onVisibilityChange: (() => void) | null = null;
+
+  const detachVisibilityListener = () => {
+    if (onVisibilityChange && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    onVisibilityChange = null;
+  };
 
   const releaseStream = () => {
     stream?.getTracks().forEach((tr) => tr.stop());
@@ -389,6 +503,8 @@ export function createShadowingRecorder(): ShadowingRecorder {
   };
 
   const cancel = () => {
+    detachVisibilityListener();
+    preferredMime = undefined;
     chunks = [];
     if (recorder) {
       recorder.onstop = null;
@@ -415,11 +531,23 @@ export function createShadowingRecorder(): ShadowingRecorder {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         chunks = [];
         const activeStream = stream;
-        const mr = new MediaRecorder(activeStream);
+        preferredMime = pickSupportedRecorderMimeType();
+        const mr = preferredMime
+          ? new MediaRecorder(activeStream, { mimeType: preferredMime })
+          : new MediaRecorder(activeStream);
         recorder = mr;
         mr.ondataavailable = (ev) => {
           if (ev.data.size > 0) chunks.push(ev.data);
         };
+        if (typeof document !== 'undefined') {
+          onVisibilityChange = () => {
+            if (document.visibilityState === 'hidden') {
+              cancel();
+              onInterrupt?.('Recording stopped because the app moved to the background.');
+            }
+          };
+          document.addEventListener('visibilitychange', onVisibilityChange);
+        }
         mr.start();
       } catch (err) {
         cancel();
@@ -437,7 +565,9 @@ export function createShadowingRecorder(): ShadowingRecorder {
         }
         const activeStream = stream;
         mr.onstop = () => {
-          const mimeType = mr.mimeType || 'audio/webm';
+          detachVisibilityListener();
+          const mimeType = mr.mimeType || preferredMime || 'audio/mp4';
+          preferredMime = undefined;
           const blob = new Blob(chunks, { type: mimeType });
           activeStream?.getTracks().forEach((tr) => tr.stop());
           if (stream === activeStream) stream = null;

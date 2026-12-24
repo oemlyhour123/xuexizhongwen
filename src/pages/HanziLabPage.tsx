@@ -733,13 +733,19 @@ export function HanziLabPage({
           <div
             role="tablist"
             aria-label="Hanzi Lab modes"
-            className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] grid grid-cols-1 sm:grid-cols-3 gap-1 w-full sm:w-auto"
+            className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] grid grid-cols-3 gap-1 w-full sm:w-auto"
           >
             {(
               [
                 {
                   id: 'stroke' as const,
                   label: 'Stroke Lab (写一写)',
+                  display: (
+                    <>
+                      <span>Stroke Lab</span>
+                      <span className="hidden sm:inline"> (写一写)</span>
+                    </>
+                  ),
                   onSelect: () => {
                     setLabView('stroke');
                     onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
@@ -748,6 +754,12 @@ export function HanziLabPage({
                 {
                   id: 'wordweb' as const,
                   label: 'Word-Web (读一读)',
+                  display: (
+                    <>
+                      <span>Word-Web</span>
+                      <span className="hidden sm:inline"> (读一读)</span>
+                    </>
+                  ),
                   onSelect: () => {
                     setLabView('wordweb');
                     onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
@@ -756,6 +768,12 @@ export function HanziLabPage({
                 {
                   id: 'contrast' as const,
                   label: 'Contrast Trainer (比一比 & 多音字)',
+                  display: (
+                    <>
+                      <span>Contrast</span>
+                      <span className="hidden sm:inline"> Trainer (比一比 &amp; 多音字)</span>
+                    </>
+                  ),
                   onSelect: () => {
                     setLabView('contrast');
                     onStateChange?.({
@@ -775,14 +793,15 @@ export function HanziLabPage({
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-label={tab.label}
                   onClick={tab.onSelect}
-                  className={`min-h-[44px] rounded-lg text-xs px-3 py-1.5 leading-tight transition-colors inline-flex items-center justify-center text-center ${
+                  className={`min-h-[44px] rounded-lg text-xs px-2 sm:px-3 py-1.5 leading-tight transition-colors inline-flex items-center justify-center text-center ${
                     active
                       ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
                   }`}
                 >
-                  {tab.label}
+                  {tab.display}
                 </button>
               );
             })}
@@ -1563,9 +1582,9 @@ export function HanziLabPage({
         </div>
       ) : (
         /* View 1: Stroke Lab (写一写) — Sticky Split-Pane Workspace */
-        <div className="space-y-3">
+        <div className="@container space-y-3">
           {/* Mobile-only compact horizontal character carousel directly above the canvas */}
-          <div className="lg:hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-2.5">
+          <div className="@[860px]:hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-2.5">
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -1598,9 +1617,9 @@ export function HanziLabPage({
           </div>
 
           {/* Sticky Split-Pane Workspace (lg+) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-4 items-start">
             {/* Left: Sticky Character Rail (desktop) */}
-            <aside className="hidden lg:block lg:col-span-3 lg:sticky lg:top-4">
+            <aside className="hidden @[860px]:block @[860px]:col-span-3 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)]">
               <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-1">
                   <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
@@ -1611,7 +1630,7 @@ export function HanziLabPage({
                       type="button"
                       onClick={() => stepLessonChar(-1)}
                       aria-label="Previous character"
-                      className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
@@ -1619,13 +1638,13 @@ export function HanziLabPage({
                       type="button"
                       onClick={() => stepLessonChar(1)}
                       aria-label="Next character"
-                      className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
-                <div className="lg:max-h-[calc(100vh-9.5rem)] overflow-y-auto pr-1 space-y-2">
+                <div className="@[860px]:max-h-[calc(100dvh-9.5rem)] overflow-y-auto overscroll-contain pr-1 space-y-2">
                   <div className="grid grid-cols-2 gap-1.5">
                     {activeLesson.hanzi.map((h) => renderLessonCharTile(h, 'rail'))}
                   </div>
@@ -1644,8 +1663,8 @@ export function HanziLabPage({
             </aside>
 
             {/* Center: Sticky 米字格 Canvas & 3-Stage Workbook Drill */}
-            <section className="lg:col-span-4 lg:sticky lg:top-4">
-              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 flex flex-col items-center space-y-3">
+            <section className="@[860px]:col-span-4 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)]">
+              <div className="@container rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 flex flex-col items-center space-y-3">
                 <div className="w-full flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)]">
                   <span>Interactive 米字格 Canvas</span>
                   <span className="flex items-center gap-1.5">
@@ -1718,7 +1737,7 @@ export function HanziLabPage({
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full">
+              <div className="grid grid-cols-2 @[340px]:grid-cols-4 gap-2 w-full">
                 <button
                   type="button"
                   onClick={handleAnimate}
@@ -1769,7 +1788,7 @@ export function HanziLabPage({
             </section>
 
             {/* Right: Etymology, Component Tree, Tone-Pinyin Drill & 读一读 Preview */}
-            <div className="lg:col-span-5 space-y-4">
+            <div className="@[860px]:col-span-5 space-y-4">
               <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -1926,8 +1945,12 @@ export function HanziLabPage({
                         setPinyinFeedback(null);
                       }}
                       placeholder="Type pinyin + tone 1-5 (e.g. chao1)"
+                      inputMode="text"
+                      enterKeyHint="done"
                       autoCapitalize="none"
                       autoCorrect="off"
+                      spellCheck={false}
+                      autoComplete="off"
                       className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
                     />
                     <button

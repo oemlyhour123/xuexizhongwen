@@ -12,6 +12,8 @@ import {
   LogOut,
   Moon,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   PenTool,
   RefreshCw,
   RotateCcw,
@@ -37,6 +39,8 @@ import {
   signInWithGoogle,
   signInWithMagicLink,
 } from '../lib/supabaseSync.ts';
+import { useVisualViewport } from '../lib/useVisualViewport.ts';
+import { Sheet } from './Sheet.tsx';
 
 export type NavTab = AppTab;
 
@@ -78,12 +82,26 @@ const PRIMARY_MOBILE_TABS: Array<{
   icon: typeof Home;
 }> = [
   { tab: 'dashboard', label: 'Learn', zh: '首页', icon: Home },
+  { tab: 'review', label: 'Review', zh: '复习', icon: RotateCcw },
   { tab: 'reader', label: 'Read', zh: '课文', icon: BookOpen },
   { tab: 'hanzi', label: 'Write', zh: '生字', icon: Layers },
-  { tab: 'quiz', label: 'Quiz', zh: '测验', icon: ListChecks },
 ];
 
-const MORE_MOBILE_TABS: NavTab[] = ['review', 'workshop', 'diagnostic'];
+const MORE_MOBILE_TABS: NavTab[] = ['quiz', 'workshop', 'diagnostic'];
+
+const SIDEBAR_STORAGE_KEY = 'zhongwen5-sidebar-collapsed';
+
+function readInitialSidebarCollapsed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (saved === '1') return true;
+    if (saved === '0') return false;
+  } catch {
+    // ignore storage access failures
+  }
+  return window.innerWidth >= 768 && window.innerWidth < 1100;
+}
 
 type MoreNavOpts = {
   workshopTab?: 'grammar' | 'zaoju' | 'reviews';
@@ -144,30 +162,91 @@ export function Layout({
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readInitialSidebarCollapsed);
+  const userPinnedSidebarRef = useRef(false);
 
   const supabaseEnabled = isSupabaseConfigured();
   const isMoreActive = MORE_MOBILE_TABS.includes(activeTab) || moreOpen;
 
-  // Escape closes the drawer/modal; either one locks background scrolling.
+  // Publish the iOS software-keyboard inset (--kb-inset / data-kb-open) for the shell.
+  useVisualViewport();
+
+  // Publish immersive mode so `immersive:` utilities can hide global chrome.
   useEffect(() => {
-    if (!moreOpen && !settingsOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMoreOpen(false);
-        setSettingsOpen(false);
-      }
-    };
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.addEventListener('keydown', handleKeyDown);
-
+    const root = document.documentElement;
+    if (immersiveMode) {
+      root.dataset.immersive = 'true';
+    } else {
+      delete root.dataset.immersive;
+    }
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = previousOverflow;
+      delete root.dataset.immersive;
     };
-  }, [moreOpen, settingsOpen]);
+  }, [immersiveMode]);
+
+  // Auto-adapt the collapsible desktop sidebar between the 68px icon rail (768–1099px
+  // iPad Split/Portrait) and the 256px expanded sidebar (>=1100px) when the user
+  // has not pinned an explicit preference.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      if (userPinnedSidebarRef.current) return;
+      try {
+        if (window.localStorage.getItem(SIDEBAR_STORAGE_KEY) !== null) return;
+      } catch {
+        // ignore storage access failures
+      }
+      setSidebarCollapsed(window.innerWidth >= 768 && window.innerWidth < 1100);
+    };
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Publish collapsed sidebar state so :root[data-sidebar-collapsed="true"] updates
+  // --sidebar-w and --main-left-offset (Reader audio pill stays centered over <main>).
+  useEffect(() => {
+    const root = document.documentElement;
+    if (sidebarCollapsed && !immersiveMode) {
+      root.dataset.sidebarCollapsed = 'true';
+    } else {
+      delete root.dataset.sidebarCollapsed;
+    }
+    return () => {
+      delete root.dataset.sidebarCollapsed;
+    };
+  }, [sidebarCollapsed, immersiveMode]);
+
+  // Auto-close mobile More sheet when entering shell-desktop (>=768px x >=560px) so
+  // hiding it via CSS never leaves #root inert or body scroll locked on Split View resize.
+  useEffect(() => {
+    if (!moreOpen || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(min-width: 768px) and (min-height: 560px)');
+    if (mq.matches) {
+      setMoreOpen(false);
+      return;
+    }
+    const handleChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setMoreOpen(false);
+    };
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, [moreOpen]);
+
+  const toggleSidebar = () => {
+    userPinnedSidebarRef.current = true;
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage access failures
+      }
+      return next;
+    });
+  };
 
   // Keep --mobile-header-h in sync with the real mobile header height (standalone safe-area,
   // Dynamic Type wrapping) and restore the CSS fallback whenever the header is hidden.
@@ -393,94 +472,189 @@ export function Layout({
 
   return (
     <div className="app-shell flex flex-col shell-desktop:flex-row bg-[var(--bg)] text-[var(--ink)]">
-      {/* Desktop Sidebar */}
+      {/* Desktop Sidebar (collapsible 68px icon rail <-> 256px expanded sidebar) */}
       {!immersiveMode && (
-        <aside className="hidden shell-desktop:flex shell-desktop:w-[calc(16rem+var(--safe-left))] shell-desktop:flex-col shell-desktop:sticky shell-desktop:top-0 shell-desktop:h-[100dvh] shell-desktop:pl-[var(--safe-left)] shell-desktop:pt-[var(--safe-top)] shell-desktop:pb-[var(--safe-bottom)] border-r border-[var(--border)] bg-[var(--surface)] shrink-0 overflow-hidden">
-        <div className="px-5 py-5 border-b border-[var(--border)] flex items-center gap-3 shrink-0">
-          <div className="w-9 h-9 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2">
-            文
-          </div>
-          <div>
-            <div className="font-songti font-bold text-sm tracking-tight">中文·第五册 Studio</div>
-            <div className="text-xs text-[var(--ink-muted)]">Book 5 (12 Lessons, FSRS)</div>
-          </div>
-        </div>
-
-        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <a
-                key={item.id}
-                href={navHref(item.id)}
-                onClick={handleNavClick(item.id)}
-                aria-current={active ? 'page' : undefined}
-                className={`relative w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
-                  active
-                    ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold before:content-[""] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-[var(--seal-fill)]'
-                    : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.zh}</span>
-                  <span className="text-xs opacity-80 font-normal">{item.en}</span>
-                </span>
-                {item.id === 'review' && dueCount > 0 && (
-                  <span className="px-1.5 py-0.5 text-[0.6875rem] rounded-full bg-[var(--seal-fill)] text-white font-mono">
-                    {dueCount > 99 ? '99+' : dueCount}
-                  </span>
-                )}
-              </a>
-            );
-          })}
-        </nav>
-
-        <div
-          className="px-4 py-2 border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)] shrink-0"
-          title={
-            cloudEmail
-              ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
-              : storagePersisted
-                ? 'Storage persisted on this device'
-                : 'Stored locally in IndexedDB'
-          }
+        <aside
+          id="studio-sidebar"
+          aria-label="Studio navigation"
+          className="hidden shell-desktop:flex shell-desktop:w-[var(--sidebar-w)] shell-desktop:flex-col shell-desktop:sticky shell-desktop:top-0 shell-desktop:h-[100dvh] shell-desktop:pl-[var(--safe-left)] shell-desktop:pt-[var(--safe-top)] shell-desktop:pb-[var(--safe-bottom)] border-r border-[var(--border)] bg-[var(--surface)] shrink-0 overflow-hidden transition-[width] duration-200 motion-reduce:transition-none"
         >
-          <span
-            className={`w-[7px] h-[7px] rounded-full shrink-0 ${
-              cloudSyncing
-                ? 'bg-[var(--amber)]'
-                : cloudEmail || storagePersisted
-                  ? 'bg-[var(--jade)]'
-                  : 'bg-[var(--ink-muted)]/60'
-            }`}
-            aria-hidden="true"
-          />
-          <span className="truncate">
-            {cloudSyncing ? 'Syncing...' : cloudEmail ? 'Supabase Synced' : 'Local IndexedDB'}
-          </span>
-        </div>
+          {sidebarCollapsed ? (
+            <div className="px-2 py-3 border-b border-[var(--border)] flex flex-col items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-label="Expand sidebar"
+                aria-expanded={false}
+                aria-controls="studio-sidebar"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+              <div className="w-9 h-9 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2">
+                文
+              </div>
+            </div>
+          ) : (
+            <div className="px-3 py-4 border-b border-[var(--border)] flex items-center gap-2.5 shrink-0">
+              <div className="w-9 h-9 shrink-0 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2">
+                文
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="font-songti font-bold text-sm tracking-tight truncate">
+                  中文·第五册 Studio
+                </div>
+                <div className="text-xs text-[var(--ink-muted)] truncate">
+                  Book 5 (12 Lessons, FSRS)
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-label="Collapse sidebar"
+                aria-expanded={true}
+                aria-controls="studio-sidebar"
+                className="min-w-[44px] min-h-[44px] shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
-        <div className="p-3 border-t border-[var(--border)] flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleTheme}
-            className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium hover:bg-[var(--surface-muted)]"
-            aria-label="Toggle color theme"
+          <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              const dueBadge = item.id === 'review' && dueCount > 0;
+              return (
+                <a
+                  key={item.id}
+                  href={navHref(item.id)}
+                  onClick={handleNavClick(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  aria-label={`${item.en} · ${item.zh}${dueBadge ? ` (${dueCount} due)` : ''}`}
+                  className={`relative w-full min-h-[44px] flex items-center rounded-lg text-sm transition-colors ${
+                    sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3 py-2.5'
+                  } ${
+                    active
+                      ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold before:content-[""] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-[var(--seal-fill)]'
+                      : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {sidebarCollapsed ? (
+                    <span className="relative inline-flex items-center justify-center">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {dueBadge && (
+                        <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] leading-none font-mono tabular-nums flex items-center justify-center">
+                          {dueCount > 99 ? '99+' : dueCount}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.zh}</span>
+                        <span className="text-xs opacity-80 font-normal">{item.en}</span>
+                      </span>
+                      {dueBadge && (
+                        <span className="px-1.5 py-0.5 text-[0.6875rem] rounded-full bg-[var(--seal-fill)] text-white font-mono shrink-0">
+                          {dueCount > 99 ? '99+' : dueCount}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </a>
+              );
+            })}
+          </nav>
+
+          {sidebarCollapsed ? (
+            <div
+              className="px-2 py-3 border-t border-[var(--border)] flex items-center justify-center shrink-0"
+              title={
+                cloudEmail
+                  ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
+                  : storagePersisted
+                    ? 'Storage persisted on this device'
+                    : 'Stored locally in IndexedDB'
+              }
+            >
+              <span
+                role="status"
+                aria-label={
+                  cloudSyncing
+                    ? 'Syncing...'
+                    : cloudEmail
+                      ? 'Supabase Synced'
+                      : storagePersisted
+                        ? 'Storage Persisted'
+                        : 'Local IndexedDB'
+                }
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  cloudSyncing
+                    ? 'bg-[var(--amber)]'
+                    : cloudEmail || storagePersisted
+                      ? 'bg-[var(--jade)]'
+                      : 'bg-[var(--ink-muted)]/60'
+                }`}
+              />
+            </div>
+          ) : (
+            <div
+              className="px-4 py-2 border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)] shrink-0"
+              title={
+                cloudEmail
+                  ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
+                  : storagePersisted
+                    ? 'Storage persisted on this device'
+                    : 'Stored locally in IndexedDB'
+              }
+            >
+              <span
+                className={`w-[7px] h-[7px] rounded-full shrink-0 ${
+                  cloudSyncing
+                    ? 'bg-[var(--amber)]'
+                    : cloudEmail || storagePersisted
+                      ? 'bg-[var(--jade)]'
+                      : 'bg-[var(--ink-muted)]/60'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                {cloudSyncing ? 'Syncing...' : cloudEmail ? 'Supabase Synced' : 'Local IndexedDB'}
+              </span>
+            </div>
+          )}
+
+          <div
+            className={`p-3 border-t border-[var(--border)] flex gap-2 shrink-0 ${
+              sidebarCollapsed ? 'flex-col items-center' : 'items-center'
+            }`}
           >
-            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{isDark ? 'Paper' : 'Ink'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium hover:bg-[var(--surface-muted)]"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>Settings</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              className={`${
+                sidebarCollapsed ? 'w-11 px-0' : 'flex-1 px-3 py-2.5'
+              } min-w-[44px] min-h-[44px] flex items-center justify-center gap-2 rounded-lg border border-[var(--border)] text-xs font-medium hover:bg-[var(--surface-muted)]`}
+              aria-label="Toggle color theme"
+            >
+              {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {!sidebarCollapsed && <span>{isDark ? 'Paper' : 'Ink'}</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className={`${
+                sidebarCollapsed ? 'w-11 px-0' : 'flex-1 px-3 py-2.5'
+              } min-w-[44px] min-h-[44px] flex items-center justify-center gap-2 rounded-lg border border-[var(--border)] text-xs font-medium hover:bg-[var(--surface-muted)]`}
+              aria-label="Open settings"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              {!sidebarCollapsed && <span>Settings</span>}
+            </button>
+          </div>
         </aside>
       )}
 
@@ -500,7 +674,7 @@ export function Layout({
           <button
             type="button"
             onClick={handleToggleTheme}
-            className="p-2 rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
             aria-label="Toggle color theme"
           >
             {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -508,7 +682,7 @@ export function Layout({
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="p-2 rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
             aria-label="Open settings"
           >
             <Settings className="w-4 h-4" />
@@ -519,7 +693,7 @@ export function Layout({
 
       {/* Main Content */}
       <main
-        className={`flex-1 min-w-0 pr-[var(--safe-right)] ${
+        className={`flex-1 min-w-0 pr-[var(--safe-right)] kb-open:pb-[calc(var(--kb-inset)+1.5rem)] ${
           immersiveMode
             ? 'pt-[var(--safe-top)] pl-[var(--safe-left)]'
             : 'pl-[var(--safe-left)] shell-desktop:pl-0 shell-desktop:pt-[var(--safe-top)]'
@@ -544,11 +718,12 @@ export function Layout({
       {!(hideMobileNav || immersiveMode) && (
         <nav
           aria-label="Primary mobile navigation"
-          className="shell-desktop:hidden fixed bottom-0 inset-x-0 z-30 pb-safe pl-[var(--safe-left)] pr-[var(--safe-right)] bg-[var(--surface)]/85 backdrop-blur-xl border-t border-[var(--border)] grid grid-cols-5"
+          className="shell-desktop:hidden kb-open:hidden fixed bottom-0 inset-x-0 z-30 pb-safe pl-[var(--safe-left)] pr-[var(--safe-right)] bg-[var(--surface)]/85 backdrop-blur-xl border-t border-[var(--border)] grid grid-cols-5"
         >
           {PRIMARY_MOBILE_TABS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.tab;
+            const showDueBadge = item.tab === 'review' && dueCount > 0;
             return (
               <a
                 key={item.tab}
@@ -557,13 +732,25 @@ export function Layout({
                   setMoreOpen(false);
                   handleNavClick(item.tab)(e);
                 }}
-                aria-label={`${item.label} · ${item.zh}`}
+                aria-label={`${item.label} · ${item.zh}${
+                  showDueBadge ? ` (${dueCount} due)` : ''
+                }`}
                 aria-current={active ? 'page' : undefined}
                 className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[49px] text-[0.6875rem] leading-tight ${
                   active ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--ink-muted)]'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon className="w-5 h-5" />
+                  {showDueBadge && (
+                    <span
+                      className="absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] leading-none font-mono tabular-nums flex items-center justify-center"
+                      aria-hidden="true"
+                    >
+                      {dueCount > 99 ? '99+' : dueCount}
+                    </span>
+                  )}
+                </span>
                 <span>{item.label}</span>
               </a>
             );
@@ -579,48 +766,37 @@ export function Layout({
           >
             <MoreHorizontal className="w-5 h-5" />
             <span>More</span>
-            {dueCount > 0 && (
-              <span
-                className="absolute top-1.5 right-4 w-2 h-2 rounded-full bg-[var(--seal-fill)]"
-                aria-hidden="true"
-              />
-            )}
           </button>
         </nav>
       )}
 
       {/* Native iOS More Bottom Sheet */}
-      {moreOpen && !hideMobileNav && !immersiveMode && (
-        <div className="shell-desktop:hidden fixed inset-0 z-40 flex items-end">
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Close menu"
-            onClick={() => setMoreOpen(false)}
-            className="absolute inset-0 bg-black/40"
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="more-drawer-title"
-            className="relative w-full bg-[var(--surface-muted)] border-t border-[var(--border)] rounded-t-3xl max-h-[85dvh] overflow-y-auto pl-[var(--safe-left)] pr-[var(--safe-right)] pb-[calc(1.5rem+var(--safe-bottom))] shadow-[var(--shadow-popover)]"
-          >
-            <div className="flex justify-center pt-2.5 pb-1" aria-hidden="true">
-              <span className="w-9 h-1 rounded-full bg-[var(--ink-muted)]/35" />
-            </div>
-            <div className="px-4 pb-3 flex items-center justify-between">
-              <h2 id="more-drawer-title" className="text-sm font-semibold text-[var(--ink)]">
-                More · 更多
-              </h2>
-              <button
-                type="button"
-                onClick={() => setMoreOpen(false)}
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg hover:bg-[var(--surface)]/70"
-                aria-label="Close menu"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <Sheet
+        open={moreOpen && !hideMobileNav && !immersiveMode}
+        onClose={() => setMoreOpen(false)}
+        titleId="more-drawer-title"
+        backdropLabel="Close menu"
+        variant="bottom-sheet"
+        zIndexClass="z-40"
+        containerClassName="shell-desktop:hidden"
+        surfaceClassName="bg-[var(--surface-muted)]"
+        header={
+          <div className="pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] pb-3 flex items-center justify-between">
+            <h2 id="more-drawer-title" className="text-sm font-semibold text-[var(--ink)]">
+              More · 更多
+            </h2>
+            <button
+              type="button"
+              onClick={() => setMoreOpen(false)}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg hover:bg-[var(--surface)]/70"
+              aria-label="Close menu"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        }
+      >
+        <div className="pl-[var(--safe-left)] pr-[var(--safe-right)] pb-[calc(1.5rem+var(--safe-bottom))]">
             <div className="px-4 pb-2 space-y-5">
               {/* Section 1: Study Tools */}
               <div>
@@ -629,36 +805,31 @@ export function Layout({
                 </div>
                 <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
                   <a
-                    href={buildAppPath({ tab: 'review', bookId: 'b5' })}
-                    onClick={handleMoreLinkClick('review')}
-                    aria-current={activeTab === 'review' ? 'page' : undefined}
+                    href={buildAppPath({ tab: 'quiz', bookId: 'b5' })}
+                    onClick={handleMoreLinkClick('quiz')}
+                    aria-current={activeTab === 'quiz' ? 'page' : undefined}
                     className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <RotateCcw
+                      <ListChecks
                         className={`w-5 h-5 shrink-0 ${
-                          activeTab === 'review' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                          activeTab === 'quiz' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
                         }`}
                       />
                       <div className="min-w-0">
                         <div
                           className={`text-sm font-medium ${
-                            activeTab === 'review' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
+                            activeTab === 'quiz' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
                           }`}
                         >
-                          FSRS Daily Review
+                          Lesson &amp; HSK Quizzes
                         </div>
                         <div className="text-xs text-[var(--ink-muted)] truncate">
-                          复习 · Spaced repetition queue
+                          测验 · Lesson, review &amp; HSK mocks
                         </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {dueCount > 0 && (
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] font-mono tabular-nums">
-                          {dueCount > 99 ? '99+' : dueCount}
-                        </span>
-                      )}
                       <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
                     </div>
                   </a>
@@ -870,52 +1041,45 @@ export function Layout({
                 </div>
               </div>
             </div>
-          </div>
         </div>
-      )}
+      </Sheet>
 
       {/* Settings & Backup Modal */}
-      {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Close settings"
-            onClick={() => {
-              setSettingsOpen(false);
-              setBackupMessage(null);
-            }}
-            className="absolute inset-0 bg-black/50"
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="settings-title"
-            className="relative w-full sm:max-w-lg bg-[var(--surface)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl shadow-[var(--shadow-popover)] max-h-[90dvh] overflow-y-auto p-5 space-y-5"
-          >
-            <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
-              <div>
-                <h2 id="settings-title" className="text-base font-semibold">
-                  Studio Settings &amp; Backup
-                </h2>
-                <p className="text-xs text-[var(--ink-muted)]">
-                  Local-first IndexedDB storage for FSRS limits, audio, and optional AI Coach
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsOpen(false);
-                  setBackupMessage(null);
-                }}
-                className="p-1.5 rounded-lg hover:bg-[var(--surface-muted)]"
-                aria-label="Close settings"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      <Sheet
+        open={settingsOpen}
+        onClose={() => {
+          setSettingsOpen(false);
+          setBackupMessage(null);
+        }}
+        titleId="settings-title"
+        backdropLabel="Close settings"
+        variant="responsive-modal"
+        zIndexClass="z-50"
+        header={
+          <div className="pl-[calc(1.25rem+var(--safe-left))] pr-[calc(1.25rem+var(--safe-right))] sm:px-5 pt-1 pb-3 flex items-start justify-between gap-3 border-b border-[var(--border)]">
+            <div className="min-w-0">
+              <h2 id="settings-title" className="text-base font-semibold">
+                Studio Settings &amp; Backup
+              </h2>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Local-first IndexedDB storage for FSRS limits, audio, and optional AI Coach
+              </p>
             </div>
-
-            <div className="space-y-4 text-sm">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen(false);
+                setBackupMessage(null);
+              }}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] shrink-0"
+              aria-label="Close settings"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4 text-sm pt-4 pb-[calc(1.25rem+var(--safe-bottom))] sm:pb-5 pl-[calc(1.25rem+var(--safe-left))] pr-[calc(1.25rem+var(--safe-right))] sm:px-5">
               <div id="settings-section-appearance" className="space-y-2 scroll-mt-4">
                 <div>
                   <div className="font-medium">Appearance</div>
@@ -959,9 +1123,11 @@ export function Layout({
                     type="number"
                     min={1}
                     max={50}
+                    inputMode="numeric"
+                    enterKeyHint="done"
                     value={settings.newPerDay}
                     onChange={(e) => onUpdateSettings({ newPerDay: Number(e.target.value) || 12 })}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                   />
                 </label>
                 <label className="space-y-1">
@@ -970,11 +1136,13 @@ export function Layout({
                     type="number"
                     min={10}
                     max={250}
+                    inputMode="numeric"
+                    enterKeyHint="done"
                     value={settings.maxReviewsPerDay}
                     onChange={(e) =>
                       onUpdateSettings({ maxReviewsPerDay: Number(e.target.value) || 60 })
                     }
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                   />
                 </label>
               </div>
@@ -1003,7 +1171,7 @@ export function Layout({
                     onChange={(e) =>
                       onUpdateSettings({ voiceGender: e.target.value as 'female' | 'male' })
                     }
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                   >
                     <option value="female">Voice A (Female)</option>
                     <option value="male">Voice B (Male)</option>
@@ -1094,10 +1262,15 @@ export function Layout({
                   <input
                     id="settings-ai-endpoint"
                     type="url"
+                    inputMode="url"
+                    enterKeyHint="done"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     placeholder="https://api.openai.com/v1"
                     value={settings.aiEndpoint ?? ''}
                     onChange={(e) => onUpdateSettings({ aiEndpoint: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -1111,10 +1284,15 @@ export function Layout({
                     <input
                       id="settings-ai-api-key"
                       type="password"
+                      autoComplete="off"
+                      enterKeyHint="done"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       placeholder="sk-…"
                       value={settings.aiApiKey ?? ''}
                       onChange={(e) => onUpdateSettings({ aiApiKey: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                     />
                   </div>
                   <div className="space-y-1">
@@ -1127,10 +1305,15 @@ export function Layout({
                     <input
                       id="settings-ai-model"
                       type="text"
+                      inputMode="text"
+                      enterKeyHint="done"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       placeholder="gpt-4o-mini"
                       value={settings.aiModel ?? 'gpt-4o-mini'}
                       onChange={(e) => onUpdateSettings({ aiModel: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                     />
                   </div>
                 </div>
@@ -1182,7 +1365,7 @@ export function Layout({
               <button
                 type="button"
                 onClick={() => void handleClearClips()}
-                className="text-xs text-[var(--seal-text)] underline text-left"
+                className="min-h-[44px] inline-flex items-center text-xs text-[var(--seal-text)] underline text-left"
               >
                 Delete all saved shadowing recordings
               </button>
@@ -1238,7 +1421,7 @@ export function Layout({
                         type="button"
                         disabled={cloudSyncing}
                         onClick={() => onCloudSyncNow?.()}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold disabled:opacity-50"
+                        className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
                         {cloudSyncing ? 'Syncing...' : 'Sync Now'}
@@ -1246,7 +1429,7 @@ export function Layout({
                       <button
                         type="button"
                         onClick={() => onCloudSignOut?.()}
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] font-semibold"
+                        className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] font-semibold"
                       >
                         <LogOut className="w-3.5 h-3.5" />
                         Sign Out
@@ -1268,16 +1451,21 @@ export function Layout({
                         id="settings-magic-link-email"
                         type="email"
                         required
+                        inputMode="email"
+                        enterKeyHint="send"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         placeholder="you@example.com"
                         autoComplete="email"
                         value={authEmail}
                         onChange={(e) => setAuthEmail(e.target.value)}
-                        className="flex-1 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                        className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
                       />
                       <button
                         type="submit"
                         disabled={authLoading}
-                        className="px-3 py-2 rounded-lg bg-[var(--seal-fill)] text-white font-semibold shrink-0 disabled:opacity-50"
+                        className="min-h-[44px] px-3 py-2 rounded-lg bg-[var(--seal-fill)] text-white font-semibold shrink-0 disabled:opacity-50"
                       >
                         Magic Link
                       </button>
@@ -1286,7 +1474,7 @@ export function Layout({
                       type="button"
                       disabled={authLoading}
                       onClick={() => void handleGoogleLogin()}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] font-semibold disabled:opacity-50"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] font-semibold disabled:opacity-50"
                     >
                       Continue with Google
                     </button>
@@ -1297,9 +1485,10 @@ export function Layout({
 
               <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
                 <div className="font-medium">Data Backup &amp; Restore</div>
-                <label className="flex items-center gap-2 text-xs">
+                <label className="min-h-[44px] flex items-center gap-2.5 py-1.5 text-xs cursor-pointer">
                   <input
                     type="checkbox"
+                    className="w-4 h-4 shrink-0"
                     checked={encryptBackups}
                     onChange={(e) => setEncryptBackups(e.target.checked)}
                   />
@@ -1315,18 +1504,22 @@ export function Layout({
                   <input
                     id="settings-backup-passphrase"
                     type="password"
+                    enterKeyHint="done"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     placeholder="Needed for encrypted export and import"
                     autoComplete="new-password"
                     value={passphrase}
                     onChange={(e) => setPassphrase(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                   />
                 </div>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={handleExport}
-                    className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
+                    className="flex-1 min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
                   >
                     <Download className="w-3.5 h-3.5" />
                     {encryptBackups ? 'Export encrypted' : 'Export JSON'}
@@ -1334,7 +1527,7 @@ export function Layout({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
+                    className="flex-1 min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Import JSON
@@ -1359,7 +1552,7 @@ export function Layout({
               </div>
 
               <details className="pt-2 border-t border-[var(--border)] space-y-2.5">
-                <summary className="cursor-pointer font-medium text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] select-none">
+                <summary className="min-h-[44px] flex items-center cursor-pointer font-medium text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] select-none">
                   Advanced: Manual WebDAV File Sync
                 </summary>
                 <p className="text-xs text-[var(--ink-muted)] pt-2">
@@ -1379,10 +1572,15 @@ export function Layout({
                   <input
                     id="settings-webdav-url"
                     type="url"
+                    inputMode="url"
+                    enterKeyHint="done"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     placeholder="https://cloud.example.com/.../zhongwen5-backup.json"
                     value={settings.syncEndpoint ?? ''}
                     onChange={(e) => onUpdateSettings({ syncEndpoint: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -1396,11 +1594,16 @@ export function Layout({
                     <input
                       id="settings-webdav-username"
                       type="text"
+                      inputMode="text"
+                      enterKeyHint="next"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       placeholder="username"
                       autoComplete="username"
                       value={settings.syncUsername ?? ''}
                       onChange={(e) => onUpdateSettings({ syncUsername: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                     />
                   </div>
                   <div className="space-y-1">
@@ -1413,11 +1616,12 @@ export function Layout({
                     <input
                       id="settings-webdav-password"
                       type="password"
+                      enterKeyHint="done"
                       placeholder="password"
                       autoComplete="current-password"
                       value={settings.syncPassword ?? ''}
                       onChange={(e) => onUpdateSettings({ syncPassword: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
                     />
                   </div>
                 </div>
@@ -1426,7 +1630,7 @@ export function Layout({
                     type="button"
                     disabled={syncing}
                     onClick={() => void handleCloudSync('upload')}
-                    className="flex-1 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
                   >
                     Upload backup
                   </button>
@@ -1434,7 +1638,7 @@ export function Layout({
                     type="button"
                     disabled={syncing}
                     onClick={() => void handleCloudSync('download')}
-                    className="flex-1 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
                   >
                     Download &amp; restore
                   </button>
@@ -1443,10 +1647,8 @@ export function Layout({
                   <p className="text-xs text-[var(--jade-text)] font-medium">{syncMessage}</p>
                 )}
               </details>
-            </div>
-          </div>
         </div>
-      )}
+      </Sheet>
     </div>
   );
 }
