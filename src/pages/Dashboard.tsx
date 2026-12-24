@@ -314,10 +314,16 @@ export function Dashboard({
             <span className="hidden shell-desktop:inline" aria-hidden="true">
               ·
             </span>
-            <span className="inline-flex items-center gap-1.5" title={syncTitle}>
+            <button
+              type="button"
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-2 -ml-2 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors text-left"
+              aria-label={`${syncTitle}. Open sync and storage settings`}
+              title={syncTitle}
+              onClick={() => window.dispatchEvent(new Event('zhongwen5-open-sync-settings'))}
+            >
               <span className={`w-2 h-2 rounded-full ${syncDotClass}`} aria-hidden="true" />
               <span>{syncLabel}</span>
-            </span>
+            </button>
           </div>
         </div>
 
@@ -461,7 +467,7 @@ export function Dashboard({
                     />
                     <div className="min-w-0 flex-1">
                       <div
-                        className="text-xs text-[var(--ink)] line-clamp-2 leading-snug"
+                        className="text-xs text-[var(--ink)] leading-snug break-words"
                         title={entry.gloss}
                       >
                         {entry.gloss}

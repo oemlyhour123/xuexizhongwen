@@ -3569,3 +3569,183 @@ test('Phase 3 Wave 3B iPhone/iPad UX invariants: Review fold & dual-pane, Diagno
     'QuizPage exam bar and keyboard-aware sticky bars must be preserved'
   );
 });
+
+test('Phase 4 iPhone/iPad UX invariants: touch tooltips, token hit expanders, unified hover, anchor press feedback & 11px floor', async () => {
+  const { readdirSync } = await import('node:fs');
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+
+  // index.css: unified hover contract, anchor press feedback, touch-callout suppression & Reader hit expander.
+  const css = read('src/index.css');
+  const hoverVariantMatch = css.match(/@custom-variant hover \{[\s\S]*?\n\}/);
+  assert.ok(hoverVariantMatch, 'index.css must declare @custom-variant hover');
+  assert.ok(
+    hoverVariantMatch[0].includes('@media (hover: hover) and (pointer: fine)'),
+    'hover variant must gate on (hover: hover) and (pointer: fine)'
+  );
+  const darkIdx = css.indexOf('@custom-variant dark');
+  const hoverIdx = css.indexOf('@custom-variant hover');
+  const shellIdx = css.indexOf('@custom-variant shell-desktop');
+  const fineIdx = css.indexOf('@custom-variant fine-pointer');
+  const kbIdx = css.indexOf('@custom-variant kb-open');
+  const immersiveIdx = css.indexOf('@custom-variant immersive');
+  assert.ok(
+    darkIdx < hoverIdx && hoverIdx < shellIdx && shellIdx < fineIdx && fineIdx < kbIdx && kbIdx < immersiveIdx,
+    'custom variants must stay ordered dark < hover < shell-desktop < fine-pointer < kb-open < immersive'
+  );
+  assert.ok(
+    css.includes('@media (hover: hover) and (pointer: fine)') &&
+      /\.hover-lift:hover/.test(css) &&
+      /\.book-volume-card:hover/.test(css),
+    'hover-lift and book-volume-card hover rules must stay fine-pointer gated'
+  );
+
+  const baseMatch = css.match(/@layer base \{[\s\S]*?\n\}/);
+  assert.ok(baseMatch, 'index.css must keep @layer base');
+  const baseBlock = baseMatch[0];
+  assert.ok(baseBlock.includes('a[href] {'), 'base press feedback must include a[href]');
+  assert.ok(baseBlock.includes('a[href]:active {'), 'base press feedback must include a[href]:active');
+  assert.ok(
+    baseBlock.includes('-webkit-touch-callout: none;'),
+    'base layer must suppress iOS touch callouts'
+  );
+  for (const selector of ['nav a[href]', 'aside a[href]', '[role="dialog"] a[href]']) {
+    assert.ok(
+      baseBlock.includes(selector),
+      `touch-callout suppression must cover ${selector}`
+    );
+  }
+  const reducedMotionMatch = css.match(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*$/);
+  assert.ok(reducedMotionMatch, 'index.css must keep prefers-reduced-motion block');
+  const reducedBlock = reducedMotionMatch[0];
+  assert.ok(
+    /button,\s*\[role="button"\],\s*a\[href\] \{\s*transition: none;\s*\}/.test(reducedBlock),
+    'reduced motion must reset transition on a[href]'
+  );
+  assert.ok(
+    /a\[href\]:active \{\s*transform: none;\s*\}/.test(reducedBlock),
+    'reduced motion must reset transform on a[href]:active'
+  );
+  assert.ok(
+    /\.reader-token-hit::before \{[\s\S]*?inset: 0;[\s\S]*?z-index: 2;/.test(css),
+    'index.css must define .reader-token-hit::before with inset 0 and z-index 2'
+  );
+  assert.ok(
+    /\.reader-token-hit::after \{[\s\S]*?inset: -4px -6px;[\s\S]*?z-index: 1;/.test(css),
+    'index.css must define .reader-token-hit::after with inset -4px -6px and z-index 1'
+  );
+
+  // Layout.tsx: sidebar sync status is a focusable 44px button opening sync settings; listens for cross-page event.
+  const layout = read('src/components/Layout.tsx');
+  assert.ok(
+    layout.includes("onClick={() => openSettingsAt('settings-section-sync')}"),
+    'Layout sidebar status must open sync settings on click'
+  );
+  assert.ok(
+    layout.includes('zhongwen5-open-sync-settings') &&
+      layout.includes("addEventListener('zhongwen5-open-sync-settings'") &&
+      layout.includes("removeEventListener('zhongwen5-open-sync-settings'"),
+    'Layout must listen for zhongwen5-open-sync-settings and clean up'
+  );
+  assert.ok(
+    layout.includes('const syncDetailText = cloudEmail'),
+    'Layout must compute one shared syncDetailText string'
+  );
+  const collapsedSyncIdx = layout.indexOf('aria-label={`Storage and sync: ${syncDetailText}. Open settings`}');
+  assert.ok(collapsedSyncIdx !== -1, 'Layout sidebar status must expose descriptive aria-label');
+  assert.ok(
+    layout.includes('className="w-full px-2 py-2 min-h-[44px] border-t border-[var(--border)] flex items-center justify-center shrink-0 hover:bg-[var(--surface-muted)] transition-colors"'),
+    'Layout collapsed sidebar status must be a min-h-[44px] button'
+  );
+  assert.ok(
+    layout.includes('className="w-full px-4 py-2 min-h-[44px] border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors shrink-0 text-left"'),
+    'Layout expanded sidebar status must be a min-h-[44px] button'
+  );
+
+  // Dashboard.tsx: sync indicator is a 44px button dispatching the sync-settings event; queued gloss is unclamped.
+  const dashboard = read('src/pages/Dashboard.tsx');
+  assert.ok(
+    dashboard.includes('className="min-h-[44px] inline-flex items-center gap-1.5 px-2 -ml-2 rounded-lg hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors text-left"'),
+    'Dashboard sync indicator must be a min-h-[44px] button'
+  );
+  assert.ok(
+    dashboard.includes('aria-label={`${syncTitle}. Open sync and storage settings`}') &&
+      dashboard.includes("window.dispatchEvent(new Event('zhongwen5-open-sync-settings'))"),
+    'Dashboard sync indicator must dispatch zhongwen5-open-sync-settings with descriptive aria-label'
+  );
+  assert.ok(
+    dashboard.includes('text-xs text-[var(--ink)] leading-snug break-words') &&
+      !dashboard.includes('line-clamp-2'),
+    'Dashboard queued word gloss must remove line-clamp-2 for touch readability'
+  );
+
+  // ReaderPage.tsx: token hit expanders, 44px Study tokens, readable sandhi callout & origin disclosure.
+  const reader = read('src/pages/ReaderPage.tsx');
+  assert.ok(
+    reader.includes('relative z-[1] font-editorial-zh'),
+    'Reader Book prose container must create a shared relative z-[1] stacking context'
+  );
+  assert.ok(
+    reader.includes('relative z-[2] inline-flex items-center justify-center align-baseline'),
+    'Reader Book sentence focus badge must sit at relative z-[2] above token expanders'
+  );
+  assert.ok(
+    reader.includes('group relative inline-flex flex-col items-center align-bottom reader-token-hit min-w-[32px] min-h-[44px] justify-end px-[3px]'),
+    'Reader Book tokens must not create per-token z-[1] stacking contexts and must use reader-token-hit min-w-[32px] min-h-[44px]'
+  );
+  assert.ok(
+    reader.includes('min-w-[44px] min-h-[44px] justify-center px-1 py-0.5 rounded-lg'),
+    'Reader Study tokens must have a genuine 44x44 hit box'
+  );
+  assert.ok(
+    reader.includes('Tone sandhi: {selected.token.pinyin} → {selected.token.sandhi}'),
+    'Reader inspector must expose readable Tone sandhi callout'
+  );
+  assert.ok(
+    reader.includes('const [expandedOriginChar, setExpandedOriginChar] = useState<string | null>(null)') &&
+      reader.includes('aria-expanded={expandedOriginChar === o.char}') &&
+      reader.includes('setExpandedOriginChar(null)'),
+    'Reader Books 1-4 origin pills must be interactive 44px disclosures reset on token change'
+  );
+
+  // DiagnosticPage.tsx: visible provenance badge, descriptive audio aria-label & unclamped tile gloss.
+  const diag = read('src/pages/DiagnosticPage.tsx');
+  assert.ok(
+    diag.includes('B{item.book}·L{item.lesson}') &&
+      diag.includes('px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[0.6875rem] font-mono text-[var(--ink-muted)] shrink-0'),
+    'Diagnostic catalog tiles must show a visible provenance badge'
+  );
+  assert.ok(
+    diag.includes('aria-label={`Hear ${item.char}, ${item.pinyin}, Book ${item.book} Lesson ${item.lesson}`}') &&
+      !diag.includes('title="Hear pronunciation"'),
+    'Diagnostic tile Hanzi button must use a descriptive aria-label'
+  );
+  assert.ok(
+    diag.includes('text-[0.6875rem] text-[var(--ink-muted)] leading-snug break-words mt-2') &&
+      !diag.includes('line-clamp-2'),
+    'Diagnostic tile gloss must remove line-clamp-2'
+  );
+
+  // Full src/ 11px floor sweep.
+  const sub11Pattern = /text-\[0\.(5\d*|6[0-7]\d*|68[0-6]\d*)rem\]|text-\[([0-9]|10)px\]/;
+  const walk = (dirRel) => {
+    const dirUrl = new URL(`../${dirRel}/`, import.meta.url);
+    const out = [];
+    for (const entry of readdirSync(dirUrl, { withFileTypes: true })) {
+      const childRel = `${dirRel}/${entry.name}`;
+      if (entry.isDirectory()) out.push(...walk(childRel));
+      else if (/\.(ts|tsx|css)$/.test(entry.name)) out.push(childRel);
+    }
+    return out;
+  };
+  const srcFiles = walk('src');
+  assert.ok(srcFiles.length > 0, 'src sweep must discover source files');
+  for (const rel of srcFiles) {
+    const source = read(rel);
+    const match = source.match(sub11Pattern);
+    assert.equal(
+      match,
+      null,
+      `${rel} must not contain sub-11px text classes (${match ? match[0] : ''})`
+    );
+  }
+});

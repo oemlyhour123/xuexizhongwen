@@ -393,6 +393,19 @@ export function Layout({
     setSettingsOpen(true);
   };
 
+  // Allow pages (e.g. Dashboard sync indicator) to open the exact same sync settings section.
+  useEffect(() => {
+    const onOpenSyncSettings = () => openSettingsAt('settings-section-sync');
+    window.addEventListener('zhongwen5-open-sync-settings', onOpenSyncSettings);
+    return () => window.removeEventListener('zhongwen5-open-sync-settings', onOpenSyncSettings);
+  }, []);
+
+  const syncDetailText = cloudEmail
+    ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
+    : storagePersisted
+      ? 'Storage persisted on this device'
+      : 'Stored locally in IndexedDB';
+
   const handleMagicLink = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthLoading(true);
@@ -615,27 +628,14 @@ export function Layout({
           </nav>
 
           {sidebarCollapsed ? (
-            <div
-              className="px-2 py-3 border-t border-[var(--border)] flex items-center justify-center shrink-0"
-              title={
-                cloudEmail
-                  ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
-                  : storagePersisted
-                    ? 'Storage persisted on this device'
-                    : 'Stored locally in IndexedDB'
-              }
+            <button
+              type="button"
+              onClick={() => openSettingsAt('settings-section-sync')}
+              className="w-full px-2 py-2 min-h-[44px] border-t border-[var(--border)] flex items-center justify-center shrink-0 hover:bg-[var(--surface-muted)] transition-colors"
+              aria-label={`Storage and sync: ${syncDetailText}. Open settings`}
+              title={syncDetailText}
             >
               <span
-                role="status"
-                aria-label={
-                  cloudSyncing
-                    ? 'Syncing...'
-                    : cloudEmail
-                      ? 'Supabase Synced'
-                      : storagePersisted
-                        ? 'Storage Persisted'
-                        : 'Local IndexedDB'
-                }
                 className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                   cloudSyncing
                     ? 'bg-[var(--amber)]'
@@ -643,18 +643,16 @@ export function Layout({
                       ? 'bg-[var(--jade)]'
                       : 'bg-[var(--ink-muted)]/60'
                 }`}
+                aria-hidden="true"
               />
-            </div>
+            </button>
           ) : (
-            <div
-              className="px-4 py-2 border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)] shrink-0"
-              title={
-                cloudEmail
-                  ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
-                  : storagePersisted
-                    ? 'Storage persisted on this device'
-                    : 'Stored locally in IndexedDB'
-              }
+            <button
+              type="button"
+              onClick={() => openSettingsAt('settings-section-sync')}
+              className="w-full px-4 py-2 min-h-[44px] border-t border-[var(--border)] flex items-center gap-2 text-[0.6875rem] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors shrink-0 text-left"
+              aria-label={`Storage and sync: ${syncDetailText}. Open settings`}
+              title={syncDetailText}
             >
               <span
                 className={`w-[7px] h-[7px] rounded-full shrink-0 ${
@@ -669,7 +667,7 @@ export function Layout({
               <span className="truncate">
                 {cloudSyncing ? 'Syncing...' : cloudEmail ? 'Supabase Synced' : 'Local IndexedDB'}
               </span>
-            </div>
+            </button>
           )}
 
           <div

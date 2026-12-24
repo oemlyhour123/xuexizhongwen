@@ -111,7 +111,7 @@ export function BookSeriesShelf({
                 {meta.titleZh}
               </span>
               <span
-                className="px-1.5 py-0.5 rounded-md text-[0.625rem] font-semibold leading-none whitespace-nowrap"
+                className="px-1.5 py-0.5 rounded-md text-[0.6875rem] font-semibold leading-none whitespace-nowrap"
                 style={{
                   backgroundColor: `var(${meta.softVar})`,
                   color: `var(${meta.textVar})`,

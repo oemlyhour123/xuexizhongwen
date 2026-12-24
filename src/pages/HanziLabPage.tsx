@@ -2103,7 +2103,7 @@ export function HanziLabPage({
                           <span className="text-[var(--ink-muted)]">{c.hint}</span>
                           {c.origin && (
                             <span
-                              className={`px-1.5 py-0.5 rounded-md text-[0.625rem] font-mono font-semibold ${originBadgeClass}`}
+                              className={`px-1.5 py-0.5 rounded-md text-[0.6875rem] font-mono font-semibold ${originBadgeClass}`}
                             >
                               B{c.origin.book}·L{c.origin.lesson}
                             </span>

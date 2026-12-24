@@ -630,7 +630,7 @@ export function DiagnosticPage({
                     <span className="text-xs font-semibold text-[var(--ink)]">{vol.titleEn}</span>
                   </div>
                   {flagged > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.625rem] font-semibold tabular-nums whitespace-nowrap">
+                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-semibold tabular-nums whitespace-nowrap">
                       {flagged} flagged
                     </span>
                   )}
@@ -1050,7 +1050,7 @@ export function DiagnosticPage({
                 onClick={() => selectPlacementOption(UNSURE_ANSWER)}
                 className="w-full flex items-center gap-3 text-left px-4 py-3 min-h-11 rounded-xl border border-dashed border-[var(--amber)] bg-[var(--amber-soft)]/50 hover:bg-[var(--amber-soft)] transition-colors"
               >
-                <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--amber)] flex items-center justify-center text-[0.625rem] font-mono font-semibold text-[var(--amber-text)]">
+                <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--amber)] flex items-center justify-center text-[0.6875rem] font-mono font-semibold text-[var(--amber-text)]">
                   0
                 </span>
                 <span className="text-sm font-semibold text-[var(--amber-text)]">
@@ -1433,7 +1433,7 @@ export function DiagnosticPage({
                           playMandarinAudio({ text: item.char, voice: settings.voiceGender })
                         }
                         className="min-w-[44px] min-h-[44px] flex flex-col justify-center text-left"
-                        title="Hear pronunciation"
+                        aria-label={`Hear ${item.char}, ${item.pinyin}, Book ${item.book} Lesson ${item.lesson}`}
                       >
                         <span className="font-hanzi text-2xl font-bold">{item.char}</span>
                         <span className="block text-[0.6875rem] font-mono text-[var(--seal-text)]">
@@ -1451,9 +1451,12 @@ export function DiagnosticPage({
                         <Volume2 className="w-3 h-3" />
                       </button>
                     </div>
+                    <span className="mt-1.5 inline-block px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[0.6875rem] font-mono text-[var(--ink-muted)] shrink-0">
+                      B{item.book}·L{item.lesson}
+                    </span>
 
                     <div
-                      className="text-[0.6875rem] text-[var(--ink-muted)] line-clamp-2 mt-2"
+                      className="text-[0.6875rem] text-[var(--ink-muted)] leading-snug break-words mt-2"
                       title={item.gloss}
                     >
                       {item.gloss}

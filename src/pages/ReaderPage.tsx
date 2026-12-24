@@ -308,6 +308,11 @@ export function ReaderPage({
     lexemeId?: string;
     tapNotice?: string;
   } | null>(null);
+  const [expandedOriginChar, setExpandedOriginChar] = useState<string | null>(null);
+
+  useEffect(() => {
+    setExpandedOriginChar(null);
+  }, [selectedToken]);
 
   // Shadowing local recorder state
   const recorderRef = useRef<ShadowingRecorder | null>(null);
@@ -1066,8 +1071,8 @@ export function ReaderPage({
               {selected.token.pinyin}
             </span>
             {selected.token.sandhi && (
-              <span className="px-1.5 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-mono">
-                spoken: {selected.token.sandhi}
+              <span className="px-2 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-mono leading-snug">
+                Tone sandhi: {selected.token.pinyin} → {selected.token.sandhi}
               </span>
             )}
           </div>
@@ -1106,16 +1111,40 @@ export function ReaderPage({
           tokenProvenance.glossaryWords.length > 0) && (
           <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] space-y-1.5">
             {tokenProvenance.charOrigins.length > 1 && (
-              <div className="flex flex-wrap gap-1">
-                {tokenProvenance.charOrigins.map((o) => (
-                  <span
-                    key={o.char}
-                    title={`Book ${o.book} · L${o.lesson} 《${o.lessonTitle}》 (${o.pinyin}: ${o.gloss})`}
-                    className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] font-hanzi"
-                  >
-                    {formatScript(o.char, scriptMode)} B{o.book}·L{o.lesson}
-                  </span>
-                ))}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap gap-1">
+                  {tokenProvenance.charOrigins.map((o) => (
+                    <button
+                      key={o.char}
+                      type="button"
+                      aria-expanded={expandedOriginChar === o.char}
+                      onClick={() =>
+                        setExpandedOriginChar((cur) => (cur === o.char ? null : o.char))
+                      }
+                      title={`Book ${o.book} · L${o.lesson} 《${o.lessonTitle}》 (${o.pinyin}: ${o.gloss})`}
+                      className={`min-h-[44px] px-2.5 py-1 rounded border font-hanzi text-left transition-colors ${
+                        expandedOriginChar === o.char
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
+                          : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+                      }`}
+                    >
+                      {formatScript(o.char, scriptMode)} B{o.book}·L{o.lesson}
+                    </button>
+                  ))}
+                </div>
+                {expandedOriginChar &&
+                  (() => {
+                    const origin = tokenProvenance.charOrigins.find(
+                      (o) => o.char === expandedOriginChar
+                    );
+                    if (!origin) return null;
+                    return (
+                      <div className="rounded-lg bg-[var(--surface)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] text-[var(--ink)] leading-snug break-words">
+                        Book {origin.book} · L{origin.lesson} 《{origin.lessonTitle}》 —{' '}
+                        {origin.pinyin}: {origin.gloss}
+                      </div>
+                    );
+                  })()}
               </div>
             )}
             {tokenProvenance.glossaryWords.length > 0 && (
@@ -1819,7 +1848,7 @@ export function ReaderPage({
                       )}
 
                       <div
-                        className={`font-editorial-zh leading-[2.15] text-[var(--ink)] ${readerTextClass} ${
+                        className={`relative z-[1] font-editorial-zh leading-[2.15] text-[var(--ink)] ${readerTextClass} ${
                           register === 'main' || register === 'reading' ? 'indent-0' : ''
                         }`}
                       >
@@ -1849,7 +1878,7 @@ export function ReaderPage({
                                 aria-pressed={isFocused}
                                 aria-label={`Focus sentence ${sIdx + 1}`}
                                 title={`Sentence ${sIdx + 1} — click for audio & translation`}
-                                className={`relative z-[1] inline-flex items-center justify-center align-baseline mr-1 text-[0.75rem] font-sans leading-none px-1 py-0.5 rounded-md transition-colors ${
+                                className={`relative z-[2] inline-flex items-center justify-center align-baseline mr-1 text-[0.75rem] font-sans leading-none px-1 py-0.5 rounded-md transition-colors ${
                                   isPlaying || isFocused
                                     ? 'text-[var(--accent-text)] bg-[var(--accent-soft)] font-semibold'
                                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
@@ -1908,7 +1937,7 @@ export function ReaderPage({
                                         ? `Tone sandhi: ${tok.pinyin} → ${tok.sandhi}`
                                         : undefined
                                     }
-                                    className={`group relative z-[1] inline-flex flex-col items-center align-bottom px-[1px] rounded-md transition-colors leading-none ${
+                                    className={`group relative inline-flex flex-col items-center align-bottom reader-token-hit min-w-[32px] min-h-[44px] justify-end px-[3px] rounded-md transition-colors leading-none ${
                                       isSelected
                                         ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
                                         : 'hover:bg-[var(--surface-muted)]'
@@ -1916,7 +1945,7 @@ export function ReaderPage({
                                   >
                                     {(showPy || isSelected) && (
                                       <span
-                                        className={`text-[0.65rem] font-mono leading-none mb-0.5 whitespace-nowrap ${
+                                        className={`text-[0.6875rem] font-mono leading-none mb-0.5 whitespace-nowrap ${
                                           settings.toneColors
                                             ? `tone-${tok.tones[0] ?? 5}`
                                             : 'text-[var(--ink-muted)]'
@@ -2262,7 +2291,7 @@ export function ReaderPage({
                                 ? `Tone sandhi: ${tok.pinyin} → ${tok.sandhi}`
                                 : undefined
                             }
-                            className={`group relative z-[1] inline-flex flex-col items-center px-1 py-0.5 rounded-lg transition-colors ${
+                            className={`group relative z-[1] inline-flex flex-col items-center min-w-[44px] min-h-[44px] justify-center px-1 py-0.5 rounded-lg transition-colors ${
                               isSelected
                                 ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
                                 : 'hover:bg-[var(--surface-muted)]'
@@ -2788,7 +2817,7 @@ export function ReaderPage({
                           <span key={idx} className="inline-flex flex-col items-center leading-none px-[1px]">
                             {showPy && (
                               <span
-                                className={`text-[0.65rem] font-mono leading-none mb-0.5 ${
+                                className={`text-[0.6875rem] font-mono leading-none mb-0.5 ${
                                   settings.toneColors
                                     ? `tone-${tok.tones[0] ?? 5}`
                                     : 'text-[var(--ink-muted)]'
