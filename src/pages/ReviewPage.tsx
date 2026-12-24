@@ -58,6 +58,19 @@ interface ReviewPageProps {
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
+function useXlViewport() {
+  const [isXlViewport, setIsXlViewport] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(min-width: 1280px)');
+    const onChange = () => setIsXlViewport(mql.matches);
+    onChange();
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+  return isXlViewport;
+}
+
 const RATING_BUTTONS: Array<{
   grade: Grade;
   keyHint: string;
@@ -94,6 +107,7 @@ export function ReviewPage({
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [scratchpadDone, setScratchpadDone] = useState<string | null>(null);
   const [replaySignal, setReplaySignal] = useState(0);
+  const isXlViewport = useXlViewport();
   const cardStartRef = useRef<number>(Date.now());
 
   const isWritableLexeme = useCallback(
@@ -291,6 +305,9 @@ export function ReviewPage({
   );
 
   const currentHasHanzi = lexeme ? extractHanziChars(lexeme.word).length > 0 : false;
+  const showSideStrokePad =
+    isXlViewport &&
+    (activeTrack === 'writing' || (activeTrack === 'recognition' && currentHasHanzi));
 
   // Keyboard shortcuts: Space (flip), 1-4 (grade), R (audio), P (toggle pinyin), W (toggle stroke drawer)
   useEffect(() => {
@@ -312,7 +329,12 @@ export function ReviewPage({
         onUpdateSettings({
           pinyinMode: settings.pinyinMode === 'off' ? 'textbook' : 'off',
         });
-      } else if (e.key.toLowerCase() === 'w' && activeTrack === 'recognition' && currentHasHanzi) {
+      } else if (
+        e.key.toLowerCase() === 'w' &&
+        activeTrack === 'recognition' &&
+        currentHasHanzi &&
+        !showSideStrokePad
+      ) {
         setScratchpadOpen((v) => !v);
       } else if (revealed && currentRecord) {
         if (e.key === '1') handleGrade(Rating.Again);
@@ -327,6 +349,7 @@ export function ReviewPage({
     currentRecord,
     activeTrack,
     currentHasHanzi,
+    showSideStrokePad,
     lexeme,
     revealed,
     settings.pinyinMode,
@@ -470,8 +493,14 @@ export function ReviewPage({
   const sessionProgressRatio =
     sessionTotal > 0 ? Math.min(1, Math.max(0, activeReviewedToday / sessionTotal)) : 0;
 
+  const sidePadIsRecall =
+    activeTrack === 'writing' ||
+    (activeTrack === 'recognition' &&
+      currentRecord.skillStage === 'produce' &&
+      produceMode === 'stroke');
+
   return (
-    <div className="max-w-2xl mx-auto space-y-4">
+    <div className="max-w-2xl xl:max-w-[1080px] mx-auto space-y-4">
       {/* Slim GPU-composited session progress bar */}
       <div
         role="progressbar"
@@ -575,21 +604,32 @@ export function ReviewPage({
             <span>Focus</span>
           </button>
         </div>
-        <div className="hidden sm:flex items-center gap-2 font-mono text-[0.6875rem]">
+        <div className="hidden fine-pointer:flex items-center gap-2 font-mono text-[0.6875rem]">
           <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·
           <span>[P] Pinyin</span>·<span>[W] Write</span>
         </div>
       </div>
 
-      {/* Review Card */}
-      <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 shadow-xs space-y-6">
+      {/* Review Card (dual-pane with Apple Pencil Stroke Pad on xl iPad) */}
+      <div
+        className={
+          showSideStrokePad
+            ? 'grid grid-cols-1 xl:grid-cols-12 gap-5 items-start'
+            : undefined
+        }
+      >
+      <div
+        className={`rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-6 shadow-xs space-y-4 sm:space-y-5 ${
+          showSideStrokePad ? 'xl:col-span-7 min-w-0' : ''
+        }`}
+      >
         {/* PROMPT SECTION BY SKILL STAGE */}
         {activeTrack === 'recognition' && currentRecord.skillStage === 'recognize' && (
           <div className="text-center space-y-3">
             <div className="text-xs font-semibold text-[var(--ink-muted)]">
               Recognition: Recall Pronunciation &amp; Meaning
             </div>
-            <div className="font-hanzi text-6xl sm:text-7xl font-bold tracking-wide">
+            <div className="font-hanzi text-4xl sm:text-6xl font-bold tracking-wide">
               {lexeme.word}
             </div>
             {lexeme.exampleSentence && lexeme.exampleSentence !== lexeme.word && (
@@ -749,6 +789,10 @@ export function ReviewPage({
                   </p>
                 )}
               </form>
+            ) : showSideStrokePad ? (
+              <p className="text-center text-xs text-[var(--ink-muted)]">
+                Write the word on the Apple Pencil Stroke Pad →
+              </p>
             ) : (
               <div className="flex flex-col items-center space-y-2">
                 <StrokeQuizCanvas
@@ -793,21 +837,27 @@ export function ReviewPage({
                 <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
               </div>
             )}
-            <StrokeQuizCanvas
-              key={`${currentRecord.lexemeId}-write`}
-              word={lexeme.word}
-              theme={settings.theme}
-              mode="recall"
-              maskTargetChars
-              size={224}
-              replaySignal={replaySignal}
-              onComplete={handleStrokeComplete}
-            />
+            {showSideStrokePad ? (
+              <p className="text-center text-xs text-[var(--ink-muted)]">
+                Write the characters on the Apple Pencil Stroke Pad →
+              </p>
+            ) : (
+              <StrokeQuizCanvas
+                key={`${currentRecord.lexemeId}-write`}
+                word={lexeme.word}
+                theme={settings.theme}
+                mode="recall"
+                maskTargetChars
+                size={224}
+                replaySignal={replaySignal}
+                onComplete={handleStrokeComplete}
+              />
+            )}
           </div>
         )}
 
         {/* Quick pre-reveal [W] Write Characters drawer on recognition track */}
-        {!revealed && activeTrack === 'recognition' && hasHanzi && (
+        {!revealed && activeTrack === 'recognition' && hasHanzi && !showSideStrokePad && (
           <div className="space-y-2">
             <div className="flex justify-center">
               <button
@@ -821,7 +871,16 @@ export function ReviewPage({
                 }`}
               >
                 <Pencil className="w-3.5 h-3.5" />
-                <span>{scratchpadOpen ? 'Hide Write Drawer' : '[W] Write Characters'}</span>
+                <span>
+                  {scratchpadOpen ? (
+                    'Hide Write Drawer'
+                  ) : (
+                    <>
+                      <span className="hidden fine-pointer:inline">[W] </span>
+                      Write Characters
+                    </>
+                  )}
+                </span>
               </button>
             </div>
             {scratchpadOpen && (
@@ -963,38 +1022,7 @@ export function ReviewPage({
                 </div>
               )}
 
-            {/* 4 FSRS Rating Buttons with Exact Computed Intervals */}
-            {schedulePreview && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {RATING_BUTTONS.map((btn) => {
-                  const previewItem = schedulePreview[btn.grade as (typeof Grades)[number]];
-                  const interval = previewItem
-                    ? formatIntervalShort(previewItem.card.due, now)
-                    : '-';
-                  return (
-                    <button
-                      key={btn.grade}
-                      type="button"
-                      onClick={() => handleGrade(btn.grade)}
-                      className={`relative px-3 py-2.5 min-h-[44px] rounded-xl border text-center transition-colors ${btn.cls}`}
-                    >
-                      {suggestedRating === btn.grade && (
-                        <span className="block mx-auto mb-0.5 w-fit px-1.5 py-0.5 rounded-full bg-[var(--surface)]/80 text-current text-[0.6875rem] font-semibold leading-none">
-                          Suggested
-                        </span>
-                      )}
-                      <div className="text-xs font-bold">
-                        <span className="font-mono opacity-75 mr-1">[{btn.keyHint}]</span>
-                        {btn.label}
-                      </div>
-                      <div className="text-[0.6875rem] font-mono mt-0.5 opacity-90">{interval}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {activeTrack === 'recognition' && hasHanzi && (
+            {activeTrack === 'recognition' && hasHanzi && !showSideStrokePad && (
               <div className="space-y-2">
                 <button
                   type="button"
@@ -1010,11 +1038,19 @@ export function ReviewPage({
                 >
                   <Pencil className="w-3.5 h-3.5" />
                   <span>
-                    {scratchpadOpen
-                      ? 'Hide Write Characters Drawer'
-                      : currentRecord.lapses > 0
-                        ? '[W] Write Characters — Reinforce Lapsed Item'
-                        : '[W] Write Characters'}
+                    {scratchpadOpen ? (
+                      'Hide Write Characters Drawer'
+                    ) : currentRecord.lapses > 0 ? (
+                      <>
+                        <span className="hidden fine-pointer:inline">[W] </span>
+                        Write Characters — Reinforce Lapsed Item
+                      </>
+                    ) : (
+                      <>
+                        <span className="hidden fine-pointer:inline">[W] </span>
+                        Write Characters
+                      </>
+                    )}
                   </span>
                 </button>
                 {scratchpadOpen && (
@@ -1046,6 +1082,61 @@ export function ReviewPage({
         )}
       </div>
 
+      {/* Apple Pencil Stroke Pad side pane (xl iPad) — single canvas host */}
+      {showSideStrokePad && (
+        <div className="xl:col-span-5 xl:sticky xl:top-[calc(var(--safe-top)+1rem)]">
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--ink-muted)] inline-flex items-center gap-1.5">
+                <Pencil className="w-3.5 h-3.5" />
+                Apple Pencil Stroke Pad
+              </div>
+              {sidePadIsRecall && (
+                <span className="text-[0.6875rem] font-mono text-[var(--ink-muted)]">
+                  {activeTrack === 'writing' ? 'Writing' : 'Stroke Recall'}
+                </span>
+              )}
+            </div>
+            {sidePadIsRecall ? (
+              <StrokeQuizCanvas
+                key={`side-recall-${currentRecord.lexemeId}`}
+                word={lexeme.word}
+                theme={settings.theme}
+                mode="recall"
+                maskTargetChars
+                size={320}
+                replaySignal={replaySignal}
+                onComplete={handleStrokeComplete}
+              />
+            ) : (
+              <StrokeQuizCanvas
+                key={`side-guided-${currentRecord.lexemeId}`}
+                word={lexeme.word}
+                theme={settings.theme}
+                mode="guided"
+                size={320}
+                onComplete={(summary) => {
+                  void handleScratchpadComplete(summary);
+                }}
+              />
+            )}
+            {sidePadIsRecall && strokeSummary && (
+              <p className="text-xs text-[var(--jade-text)] font-medium text-center">
+                {strokeSummary.totalMistakes === 0
+                  ? 'Clean stroke recall with no mistakes.'
+                  : `Completed with ${strokeSummary.totalMistakes} stroke ${strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'}.`}
+              </p>
+            )}
+            {!sidePadIsRecall && scratchpadDone && (
+              <p className="text-[0.6875rem] text-[var(--jade-text)] text-center font-medium">
+                {scratchpadDone}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
+
       {/* Dual-Track Stability footer strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] px-1">
         <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
@@ -1070,6 +1161,47 @@ export function ReviewPage({
           Dual-track FSRS &amp; sibling burying active
         </span>
       </div>
+
+      {/* Sticky bottom FSRS rating bar with exact computed intervals */}
+      {revealed && schedulePreview && (
+        <div
+          className={`sticky z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--border)] shadow-[var(--shadow-popover)] p-2.5 sm:p-3 shell-desktop:bottom-[calc(0.75rem+var(--safe-bottom))] ${
+            focusMode
+              ? 'bottom-[calc(0.5rem+var(--safe-bottom))]'
+              : 'bottom-[calc(var(--mobile-nav-h)+0.5rem)]'
+          } kb-open:bottom-[calc(var(--kb-inset)+0.5rem)]`}
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {RATING_BUTTONS.map((btn) => {
+              const previewItem = schedulePreview[btn.grade as (typeof Grades)[number]];
+              const interval = previewItem
+                ? formatIntervalShort(previewItem.card.due, now)
+                : '-';
+              return (
+                <button
+                  key={btn.grade}
+                  type="button"
+                  onClick={() => handleGrade(btn.grade)}
+                  className={`relative px-3 py-2.5 min-h-[44px] rounded-xl border text-center transition-colors ${btn.cls}`}
+                >
+                  {suggestedRating === btn.grade && (
+                    <span className="block mx-auto mb-0.5 w-fit px-1.5 py-0.5 rounded-full bg-[var(--surface)]/80 text-current text-[0.6875rem] font-semibold leading-none">
+                      Suggested
+                    </span>
+                  )}
+                  <div className="text-xs font-bold">
+                    <span className="hidden fine-pointer:inline font-mono opacity-75 mr-1">
+                      [{btn.keyHint}]
+                    </span>
+                    {btn.label}
+                  </div>
+                  <div className="text-[0.6875rem] font-mono mt-0.5 opacity-90">{interval}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

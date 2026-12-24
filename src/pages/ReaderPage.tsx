@@ -1040,6 +1040,204 @@ export function ReaderPage({
     setRate(next);
   };
 
+  type ReaderTokenSelection = NonNullable<typeof selectedToken>;
+  const renderWordInspectorContent = (
+    selected: ReaderTokenSelection,
+    tokenProvenance: ReturnType<typeof getTokenProvenance>,
+    tokenPolyEvolution: ReturnType<typeof getPolyphoneEvolution>
+  ) => (
+    <>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="font-hanzi text-3xl font-bold leading-none">
+              <ToneColoredWord
+                text={formatScript(selected.token.text, scriptMode)}
+                tones={selected.token.tones}
+                enabled={settings.toneColors}
+              />
+            </span>
+            {selectedAlternateScript && (
+              <span className="text-xs font-hanzi text-[var(--ink-muted)]">
+                {selectedAlternateScript.label} {selectedAlternateScript.text}
+              </span>
+            )}
+            <span className="text-sm font-mono font-semibold text-[var(--accent-text)]">
+              {selected.token.pinyin}
+            </span>
+            {selected.token.sandhi && (
+              <span className="px-1.5 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-mono">
+                spoken: {selected.token.sandhi}
+              </span>
+            )}
+          </div>
+          <div className="text-sm font-medium text-[var(--ink)] mt-1.5">
+            {selected.token.gloss}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+            <span
+              className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold ${provenanceBadgeClass(
+                tokenProvenance.kind
+              )}`}
+            >
+              {tokenProvenance.badgeLabel || selected.token.source}
+            </span>
+            {selected.tapNotice && (
+              <span className="text-[0.6875rem] text-[var(--amber-text)] font-medium">
+                {selected.tapNotice}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setSelectedToken(null)}
+          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] shrink-0"
+          aria-label="Close word inspector"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Books 1-4 Origin & Glossary Words */}
+      {tokenProvenance.kind === 'book1-4' &&
+        (tokenProvenance.charOrigins.length > 1 ||
+          tokenProvenance.glossaryWords.length > 0) && (
+          <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] space-y-1.5">
+            {tokenProvenance.charOrigins.length > 1 && (
+              <div className="flex flex-wrap gap-1">
+                {tokenProvenance.charOrigins.map((o) => (
+                  <span
+                    key={o.char}
+                    title={`Book ${o.book} · L${o.lesson} 《${o.lessonTitle}》 (${o.pinyin}: ${o.gloss})`}
+                    className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] font-hanzi"
+                  >
+                    {formatScript(o.char, scriptMode)} B{o.book}·L{o.lesson}
+                  </span>
+                ))}
+              </div>
+            )}
+            {tokenProvenance.glossaryWords.length > 0 && (
+              <div className="text-[var(--ink-muted)]">
+                Books 1-4 例词:{' '}
+                <span className="font-hanzi text-[var(--ink)]">
+                  {tokenProvenance.glossaryWords
+                    .map((w) => formatScript(w, scriptMode))
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+      {/* Polyphone Evolution Callout */}
+      {tokenPolyEvolution && (
+        <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] text-[var(--amber-text)] flex items-start gap-1.5">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>
+            <strong>多音字 Evolution:</strong> {tokenPolyEvolution.summary}
+          </span>
+        </div>
+      )}
+
+      {/* Radical & Component Breakdown */}
+      {tokenHanziInfos.length > 0 && (
+        <div className="space-y-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-2.5">
+          {tokenHanziInfos.map((info) => (
+            <div key={info.char} className="space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {tokenHanziInfos.length > 1 && (
+                  <span className="font-hanzi text-xs font-semibold text-[var(--ink)]">
+                    {formatScript(info.char, scriptMode)}
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink)]">
+                  Radical: {info.radical} ({info.radicalName})
+                </span>
+              </div>
+              {info.components.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {info.components.map((c, cIdx) => (
+                    <span
+                      key={cIdx}
+                      className="px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[0.6875rem] text-[var(--ink-muted)]"
+                    >
+                      {c.part} · {c.hint}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {matchedLexeme?.exampleSentence && (
+        <div className="text-xs bg-[var(--bg)] rounded-xl p-2.5 border border-[var(--border)]">
+          <div className="font-medium font-hanzi text-[var(--ink)]">
+            {formatScript(matchedLexeme.exampleSentence, scriptMode)}
+          </div>
+          <div className="text-[var(--ink-muted)] mt-0.5">{matchedLexeme.exampleEnglish}</div>
+        </div>
+      )}
+
+      {/* Action Row: + Add to FSRS toggle, Speak, Mark Known */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void handleTrackForReview(selected.token, selected.lexemeId)}
+          className={`inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-xl text-xs font-semibold transition-colors ${
+            isSelectedLearning
+              ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+              : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+          }`}
+        >
+          {isSelectedLearning ? (
+            <>
+              <Check className="w-3.5 h-3.5" />
+              <span>In FSRS (Learning)</span>
+            </>
+          ) : (
+            <>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add to FSRS</span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void playMandarinAudio({ text: selected.token.text, voice, rate })}
+          className="inline-flex items-center gap-1 px-2.5 min-h-[44px] rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink)]"
+        >
+          <Volume2 className="w-3.5 h-3.5" />
+          Speak
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleMarkKnown(selected.token, selected.lexemeId)}
+          className="inline-flex items-center gap-1 px-2.5 min-h-[44px] rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]"
+        >
+          <Check className="w-3.5 h-3.5" />
+          Mark Known
+        </button>
+      </div>
+
+      {matchedHanzi && (
+        <button
+          type="button"
+          onClick={() => onOpenInHanziLab(matchedHanzi.char, matchedHanzi.lessonId)}
+          className="inline-flex items-center gap-1 min-h-[44px] text-xs font-medium text-[var(--accent-text)] hover:underline"
+        >
+          <span>Open in Hanzi Lab</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div className="space-y-5">
       {/* Lesson Picker */}
@@ -1068,55 +1266,59 @@ export function ReaderPage({
       <div
         className={`sticky top-[var(--mobile-header-h)] shell-desktop:top-[calc(var(--safe-top)+0.5rem)] ${
           aaOpen ? 'z-40' : 'z-20'
-        } rounded-2xl bg-[var(--surface)]/85 backdrop-blur-xl border border-[var(--border)] shadow-[var(--shadow-subtle)] px-3 py-2 flex flex-wrap items-center justify-between gap-2`}
+        } rounded-2xl bg-[var(--surface)]/85 backdrop-blur-xl border border-[var(--border)] shadow-[var(--shadow-subtle)] px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2`}
       >
         {/* 4-Register Segmented Control */}
         <div
           role="tablist"
           aria-label="Reading registers"
-          className="bg-[var(--surface-muted)] p-1 rounded-xl inline-flex flex-wrap gap-0.5"
+          className="min-w-0 flex-1 sm:flex-initial bg-[var(--surface-muted)] p-1 rounded-xl inline-flex flex-nowrap overflow-x-auto scrollbar-none max-w-full gap-0.5"
         >
           {(
             [
-              { id: 'main', label: `${formatScript('课文', scriptMode)} Text` },
-              { id: 'dialogue', label: `${formatScript('对话', scriptMode)} Dialogue` },
-              { id: 'reading', label: `${formatScript('阅读', scriptMode)} Reading` },
-              { id: 'adult', label: `${formatScript('成人对话', scriptMode)} Adult` },
+              { id: 'main', zh: formatScript('课文', scriptMode), suffix: 'Text' },
+              { id: 'dialogue', zh: formatScript('对话', scriptMode), suffix: 'Dialogue' },
+              { id: 'reading', zh: formatScript('阅读', scriptMode), suffix: 'Reading' },
+              { id: 'adult', zh: formatScript('成人对话', scriptMode), suffix: 'Adult' },
             ] as const
           ).map((tab) => {
             const active = register === tab.id;
+            const label = `${tab.zh} ${tab.suffix}`;
             return (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-label={label}
                 onClick={() => {
                   stopPlayback();
                   setRegister(tab.id);
                 }}
-                className={`min-h-[44px] px-2.5 rounded-lg text-xs inline-flex items-center whitespace-nowrap transition-colors ${
+                className={`min-h-[44px] px-2.5 rounded-lg text-xs inline-flex items-center whitespace-nowrap shrink-0 transition-colors ${
                   active
                     ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
                 }`}
               >
-                {tab.label}
+                {tab.zh}
+                <span className="hidden xl:inline"> {tab.suffix}</span>
               </button>
             );
           })}
         </div>
 
         {/* Right Controls: View Toggle, Script Toggle, English Toggle, Aa Popover */}
-        <div className="flex flex-wrap items-center gap-1.5 relative">
+        <div className="flex items-center gap-1.5 relative shrink-0">
           <div
             role="group"
             aria-label="Reader layout"
-            className="bg-[var(--surface-muted)] p-0.5 rounded-xl inline-flex border border-[var(--border)]"
+            className="hidden sm:inline-flex bg-[var(--surface-muted)] p-0.5 rounded-xl border border-[var(--border)]"
           >
             <button
               type="button"
               aria-pressed={readerView === 'book'}
+              aria-label="Book layout"
               onClick={() => onUpdateSettings({ readerView: 'book' })}
               className={`min-h-[44px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
                 readerView === 'book'
@@ -1125,11 +1327,12 @@ export function ReaderPage({
               }`}
             >
               <span className="font-hanzi">{formatScript('书页', scriptMode)}</span>
-              <span>Book</span>
+              <span className="hidden xl:inline">Book</span>
             </button>
             <button
               type="button"
               aria-pressed={readerView === 'study'}
+              aria-label="Study layout"
               onClick={() => {
                 onUpdateSettings({ readerView: 'study' });
                 if (isPoetryEligible && !forceProseOnLesson7) {
@@ -1143,14 +1346,14 @@ export function ReaderPage({
               }`}
             >
               <span className="font-hanzi">{formatScript('逐句', scriptMode)}</span>
-              <span>Study</span>
+              <span className="hidden xl:inline">Study</span>
             </button>
           </div>
 
           <div
             role="group"
             aria-label="Chinese script"
-            className="bg-[var(--surface-muted)] p-0.5 rounded-xl inline-flex border border-[var(--border)]"
+            className="hidden sm:inline-flex bg-[var(--surface-muted)] p-0.5 rounded-xl border border-[var(--border)]"
           >
             <button
               type="button"
@@ -1181,15 +1384,16 @@ export function ReaderPage({
           <button
             type="button"
             aria-pressed={showAllTranslations}
+            aria-label="Toggle English translations"
             onClick={() => setShowAllTranslations((v) => !v)}
-            className={`min-h-[44px] inline-flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-medium transition-colors ${
+            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-xl border text-xs font-medium transition-colors ${
               showAllTranslations
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
             }`}
           >
             <Languages className="w-3.5 h-3.5" />
-            <span>English</span>
+            <span className="hidden xl:inline">English</span>
           </button>
 
           <div className="relative">
@@ -1214,6 +1418,84 @@ export function ReaderPage({
                 aria-label="Typography and reading options"
                 className="absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-4"
               >
+                  {/* Compact <sm sheet groups for layout & script */}
+                  <div className="sm:hidden space-y-3 pb-3 border-b border-[var(--border)]">
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-medium text-[var(--ink-muted)]">Reader layout</div>
+                      <div
+                        role="group"
+                        aria-label="Reader layout"
+                        className="grid grid-cols-2 gap-1 bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)]"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={readerView === 'book'}
+                          onClick={() => onUpdateSettings({ readerView: 'book' })}
+                          className={`min-h-[44px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                            readerView === 'book'
+                              ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                          }`}
+                        >
+                          <span className="font-hanzi">{formatScript('书页', scriptMode)}</span>
+                          <span>Book</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={readerView === 'study'}
+                          onClick={() => {
+                            onUpdateSettings({ readerView: 'study' });
+                            if (isPoetryEligible && !forceProseOnLesson7) {
+                              setForceProseOnLesson7(true);
+                            }
+                          }}
+                          className={`min-h-[44px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                            readerView === 'study'
+                              ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                          }`}
+                        >
+                          <span className="font-hanzi">{formatScript('逐句', scriptMode)}</span>
+                          <span>Study</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-medium text-[var(--ink-muted)]">Chinese script</div>
+                      <div
+                        role="group"
+                        aria-label="Chinese script"
+                        className="grid grid-cols-2 gap-1 bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)]"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={scriptMode === 'simplified'}
+                          onClick={() => onUpdateSettings({ scriptMode: 'simplified' })}
+                          className={`min-h-[44px] min-w-[44px] px-2.5 rounded-lg text-xs font-medium font-hanzi transition-colors ${
+                            scriptMode === 'simplified'
+                              ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                          }`}
+                        >
+                          简
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={scriptMode === 'traditional'}
+                          onClick={() => onUpdateSettings({ scriptMode: 'traditional' })}
+                          className={`min-h-[44px] min-w-[44px] px-2.5 rounded-lg text-xs font-medium font-hanzi transition-colors ${
+                            scriptMode === 'traditional'
+                              ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                          }`}
+                        >
+                          繁
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Font Size */}
                   <div className="space-y-1.5">
                     <div className="text-xs font-medium text-[var(--ink-muted)]">
@@ -1371,8 +1653,9 @@ export function ReaderPage({
         </div>
       </div>
 
-      {/* Centered Editorial Reading Column */}
-      <div className="max-w-[680px] mx-auto space-y-5 pb-28">
+      {/* Editorial Reading Column + xl Inspector Pane */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,680px)_minmax(300px,1fr)] gap-6 items-start justify-center pb-28">
+        <div className="min-w-0 max-w-[680px] w-full mx-auto xl:mx-0 space-y-5">
         {micError && (
           <div className="rounded-xl bg-[var(--seal-soft)] border border-[var(--seal)] px-4 py-2.5 text-xs text-[var(--seal-text)]">
             {micError}
@@ -2730,6 +3013,34 @@ export function ReaderPage({
             every browser, and are rough hints, not graded scores.
           </p>
         </details>
+        </div>
+
+        {/* Inline Word & Hanzi Inspector (xl iPad / desktop) */}
+        <aside
+          aria-label="Word and Hanzi inspector"
+          className="hidden xl:block xl:sticky xl:top-[calc(var(--safe-top)+5.5rem)] max-h-[calc(100dvh-var(--safe-top)-7.5rem)] overflow-y-auto overscroll-contain rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 space-y-3"
+        >
+          {selectedToken ? (
+            (() => {
+              const tokenProvenance = getTokenProvenance(selectedToken.token, lesson.number);
+              const tokenPolyEvolution =
+                Array.from(selectedToken.token.text)
+                  .map((ch) => getPolyphoneEvolution(ch))
+                  .find((e): e is NonNullable<typeof e> => Boolean(e)) ?? null;
+              return renderWordInspectorContent(selectedToken, tokenProvenance, tokenPolyEvolution);
+            })()
+          ) : (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wide">
+                Word &amp; Hanzi Inspector
+              </div>
+              <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                Tap any word in the reading pane to inspect its provenance, polyphone evolution,
+                radical breakdown, example sentence, and FSRS actions here.
+              </p>
+            </div>
+          )}
+        </aside>
       </div>
 
       {/* Bottom Floating Audio Pill (Apple Podcasts-style) */}
@@ -2838,7 +3149,7 @@ export function ReaderPage({
         </div>
       )}
 
-      {/* 1-Tap Floating Word Popover */}
+      {/* 1-Tap Floating Word Popover (below xl; xl uses inline inspector aside) */}
       {selectedToken && (() => {
         const tokenProvenance = getTokenProvenance(selectedToken.token, lesson.number);
         const tokenPolyEvolution =
@@ -2847,204 +3158,13 @@ export function ReaderPage({
             .find((e): e is NonNullable<typeof e> => Boolean(e)) ?? null;
 
         return (
-        <div
-          role="dialog"
-          aria-label="Word details"
-          className="fixed bottom-[calc(var(--mobile-nav-h)+5.25rem)] shell-desktop:bottom-[calc(6rem+var(--safe-bottom))] right-[calc(1rem+var(--safe-right))] left-[calc(1rem+var(--safe-left))] shell-desktop:left-auto shell-desktop:w-[360px] max-h-[min(30rem,calc(100dvh-var(--mobile-header-h)-var(--mobile-nav-h)-6rem))] shell-desktop:max-h-[min(32rem,calc(100dvh-var(--safe-top)-7rem-var(--safe-bottom)))] overflow-y-auto overscroll-contain z-40 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-3"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <span className="font-hanzi text-3xl font-bold leading-none">
-                  <ToneColoredWord
-                    text={formatScript(selectedToken.token.text, scriptMode)}
-                    tones={selectedToken.token.tones}
-                    enabled={settings.toneColors}
-                  />
-                </span>
-                {selectedAlternateScript && (
-                  <span className="text-xs font-hanzi text-[var(--ink-muted)]">
-                    {selectedAlternateScript.label} {selectedAlternateScript.text}
-                  </span>
-                )}
-                <span className="text-sm font-mono font-semibold text-[var(--accent-text)]">
-                  {selectedToken.token.pinyin}
-                </span>
-                {selectedToken.token.sandhi && (
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-mono">
-                    spoken: {selectedToken.token.sandhi}
-                  </span>
-                )}
-              </div>
-              <div className="text-sm font-medium text-[var(--ink)] mt-1.5">
-                {selectedToken.token.gloss}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[0.6875rem] font-semibold ${provenanceBadgeClass(
-                    tokenProvenance.kind
-                  )}`}
-                >
-                  {tokenProvenance.badgeLabel || selectedToken.token.source}
-                </span>
-                {selectedToken.tapNotice && (
-                  <span className="text-[0.6875rem] text-[var(--amber-text)] font-medium">
-                    {selectedToken.tapNotice}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setSelectedToken(null)}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] shrink-0"
-              aria-label="Close word inspector"
-            >
-              <X className="w-4 h-4" />
-            </button>
+          <div
+            role="dialog"
+            aria-label="Word details"
+            className="xl:hidden fixed bottom-[calc(var(--mobile-nav-h)+5.25rem)] shell-desktop:bottom-[calc(6rem+var(--safe-bottom))] right-[calc(1rem+var(--safe-right))] left-[calc(1rem+var(--safe-left))] shell-desktop:left-auto shell-desktop:w-[360px] max-h-[min(30rem,calc(100dvh-var(--mobile-header-h)-var(--mobile-nav-h)-6rem))] shell-desktop:max-h-[min(32rem,calc(100dvh-var(--safe-top)-7rem-var(--safe-bottom)))] overflow-y-auto overscroll-contain z-40 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-3"
+          >
+            {renderWordInspectorContent(selectedToken, tokenProvenance, tokenPolyEvolution)}
           </div>
-
-          {/* Books 1-4 Origin & Glossary Words */}
-          {tokenProvenance.kind === 'book1-4' &&
-            (tokenProvenance.charOrigins.length > 1 ||
-              tokenProvenance.glossaryWords.length > 0) && (
-              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] space-y-1.5">
-                {tokenProvenance.charOrigins.length > 1 && (
-                  <div className="flex flex-wrap gap-1">
-                    {tokenProvenance.charOrigins.map((o) => (
-                      <span
-                        key={o.char}
-                        title={`Book ${o.book} · L${o.lesson} 《${o.lessonTitle}》 (${o.pinyin}: ${o.gloss})`}
-                        className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] font-hanzi"
-                      >
-                        {formatScript(o.char, scriptMode)} B{o.book}·L{o.lesson}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {tokenProvenance.glossaryWords.length > 0 && (
-                  <div className="text-[var(--ink-muted)]">
-                    Books 1-4 例词:{' '}
-                    <span className="font-hanzi text-[var(--ink)]">
-                      {tokenProvenance.glossaryWords
-                        .map((w) => formatScript(w, scriptMode))
-                        .join(' · ')}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
-
-          {/* Polyphone Evolution Callout */}
-          {tokenPolyEvolution && (
-            <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--border)] px-2.5 py-2 text-[0.6875rem] text-[var(--amber-text)] flex items-start gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>
-                <strong>多音字 Evolution:</strong> {tokenPolyEvolution.summary}
-              </span>
-            </div>
-          )}
-
-          {/* Radical & Component Breakdown */}
-          {tokenHanziInfos.length > 0 && (
-            <div className="space-y-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-2.5">
-              {tokenHanziInfos.map((info) => (
-                <div key={info.char} className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {tokenHanziInfos.length > 1 && (
-                      <span className="font-hanzi text-xs font-semibold text-[var(--ink)]">
-                        {formatScript(info.char, scriptMode)}
-                      </span>
-                    )}
-                    <span className="px-2 py-0.5 rounded-md bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink)]">
-                      Radical: {info.radical} ({info.radicalName})
-                    </span>
-                  </div>
-                  {info.components.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {info.components.map((c, cIdx) => (
-                        <span
-                          key={cIdx}
-                          className="px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[0.6875rem] text-[var(--ink-muted)]"
-                        >
-                          {c.part} · {c.hint}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {matchedLexeme?.exampleSentence && (
-            <div className="text-xs bg-[var(--bg)] rounded-xl p-2.5 border border-[var(--border)]">
-              <div className="font-medium font-hanzi text-[var(--ink)]">
-                {formatScript(matchedLexeme.exampleSentence, scriptMode)}
-              </div>
-              <div className="text-[var(--ink-muted)] mt-0.5">{matchedLexeme.exampleEnglish}</div>
-            </div>
-          )}
-
-          {/* Action Row: + Add to FSRS toggle, Speak, Mark Known */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                void handleTrackForReview(selectedToken.token, selectedToken.lexemeId)
-              }
-              className={`inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-xl text-xs font-semibold transition-colors ${
-                isSelectedLearning
-                  ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                  : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-              }`}
-            >
-              {isSelectedLearning ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  <span>In FSRS (Learning)</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add to FSRS</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                void playMandarinAudio({ text: selectedToken.token.text, voice, rate })
-              }
-              className="inline-flex items-center gap-1 px-2.5 min-h-[44px] rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink)]"
-            >
-              <Volume2 className="w-3.5 h-3.5" />
-              Speak
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleMarkKnown(selectedToken.token, selectedToken.lexemeId)}
-              className="inline-flex items-center gap-1 px-2.5 min-h-[44px] rounded-xl border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Mark Known
-            </button>
-          </div>
-
-          {matchedHanzi && (
-            <button
-              type="button"
-              onClick={() => onOpenInHanziLab(matchedHanzi.char, matchedHanzi.lessonId)}
-              className="inline-flex items-center gap-1 min-h-[44px] text-xs font-medium text-[var(--accent-text)] hover:underline"
-            >
-              <span>Open in Hanzi Lab</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
         );
       })()}
     </div>

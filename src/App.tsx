@@ -551,7 +551,7 @@ export function App() {
           />
         )}
       </Suspense>
-      <PwaUpdateBanner />
+      <PwaUpdateBanner hasBottomPill={activeTab === 'reader'} />
     </Layout>
   );
 }

@@ -182,6 +182,13 @@ export function DiagnosticPage({
   const [draftChars, setDraftChars] = useState<Set<string>>(() => new Set());
   const brushDownRef = useRef(false);
   const draftRef = useRef<Set<string>>(new Set());
+  const pendingTouchBrushRef = useRef<{
+    char: string;
+    startX: number;
+    startY: number;
+    pointerId: number;
+    armed: boolean;
+  } | null>(null);
 
   const statusMap = useMemo(
     () => new Map<string, PrereqKnowledgeStatus>(prereqs.map((p) => [p.char, p.status])),
@@ -439,6 +446,16 @@ export function DiagnosticPage({
   const startBrush = (char: string, e: ReactPointerEvent<HTMLDivElement>) => {
     if (brushMode === 'click') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.pointerType === 'touch') {
+      pendingTouchBrushRef.current = {
+        char,
+        startX: e.clientX,
+        startY: e.clientY,
+        pointerId: e.pointerId,
+        armed: false,
+      };
+      return;
+    }
     e.preventDefault();
     brushDownRef.current = true;
     draftRef.current = new Set([char]);
@@ -451,7 +468,26 @@ export function DiagnosticPage({
   };
 
   const handleGridPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (brushMode === 'click' || !brushDownRef.current) return;
+    if (brushMode === 'click') return;
+    const pending = pendingTouchBrushRef.current;
+    if (pending && !pending.armed) {
+      if (pending.pointerId !== e.pointerId) return;
+      const dx = Math.abs(e.clientX - pending.startX);
+      const dy = Math.abs(e.clientY - pending.startY);
+      if (dy > 10 && dy > dx) {
+        pendingTouchBrushRef.current = null;
+        return;
+      }
+      if (dx >= 12 && dx > dy) {
+        pending.armed = true;
+        brushDownRef.current = true;
+        draftRef.current = new Set([pending.char]);
+        setDraftChars(new Set(draftRef.current));
+      } else {
+        return;
+      }
+    }
+    if (!brushDownRef.current) return;
     const el = document
       .elementFromPoint(e.clientX, e.clientY)
       ?.closest('[data-prereq-char]') as HTMLElement | null;
@@ -460,27 +496,46 @@ export function DiagnosticPage({
   };
 
   useEffect(() => {
-    const finishBrush = () => {
+    const status: PrereqKnowledgeStatus =
+      brushMode === 'review' ? 'needs-review' : 'known';
+    const handlePointerUp = () => {
+      const pending = pendingTouchBrushRef.current;
+      pendingTouchBrushRef.current = null;
+      if (
+        pending &&
+        !pending.armed &&
+        !brushDownRef.current &&
+        brushMode !== 'click'
+      ) {
+        const label = `Brush ${brushMode === 'review' ? 'Review' : 'Known'} (1)`;
+        void applyBulkStatus([pending.char], status, label);
+        return;
+      }
       if (!brushDownRef.current) return;
       brushDownRef.current = false;
       const chars = Array.from(draftRef.current);
       draftRef.current = new Set();
       setDraftChars(new Set());
       if (chars.length === 0 || brushMode === 'click') return;
-      const status: PrereqKnowledgeStatus =
-        brushMode === 'review' ? 'needs-review' : 'known';
       const label = `Brush ${brushMode === 'review' ? 'Review' : 'Known'} (${formatCount(chars.length)})`;
       void applyBulkStatus(chars, status, label);
     };
-    window.addEventListener('pointerup', finishBrush);
-    window.addEventListener('pointercancel', finishBrush);
+    const handlePointerCancel = () => {
+      pendingTouchBrushRef.current = null;
+      brushDownRef.current = false;
+      draftRef.current = new Set();
+      setDraftChars(new Set());
+    };
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
     return () => {
-      window.removeEventListener('pointerup', finishBrush);
-      window.removeEventListener('pointercancel', finishBrush);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
     };
   }, [brushMode, applyBulkStatus]);
 
   const changeBrushMode = (mode: BrushMode) => {
+    pendingTouchBrushRef.current = null;
     brushDownRef.current = false;
     draftRef.current = new Set();
     setDraftChars(new Set());
@@ -1015,7 +1070,7 @@ export function DiagnosticPage({
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Previous
               </button>
-              <span>Keys 1–4 choose · 0 / U = unsure</span>
+              <span className="hidden fine-pointer:inline">Keys 1–4 choose · 0 / U = unsure</span>
             </div>
           </div>
         ) : null)}
@@ -1055,7 +1110,9 @@ export function DiagnosticPage({
                 }`}
               >
                 <Lightbulb className="w-3.5 h-3.5" />
-                Context Hints [C] · {contextHints ? 'On' : 'Off'}
+                Context Hints{' '}
+                <span className="hidden fine-pointer:inline">[C]</span> ·{' '}
+                {contextHints ? 'On' : 'Off'}
               </button>
             </div>
 
@@ -1146,7 +1203,8 @@ export function DiagnosticPage({
                 className="inline-flex items-center gap-1.5 min-h-11 px-3.5 py-1.5 rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
               >
                 <Eye className="w-3.5 h-3.5" />
-                Peek Pinyin &amp; Audio [Space]
+                Peek Pinyin &amp; Audio{' '}
+                <span className="hidden fine-pointer:inline">[Space]</span>
               </button>
             )}
 
@@ -1157,7 +1215,8 @@ export function DiagnosticPage({
                 className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber-text)] text-xs font-bold"
               >
                 <AlertTriangle className="w-4 h-4" />
-                Need Pinyin + FSRS [R]
+                Need Pinyin + FSRS{' '}
+                <span className="hidden fine-pointer:inline">[R]</span>
               </button>
               <button
                 type="button"
@@ -1165,7 +1224,8 @@ export function DiagnosticPage({
                 className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade-text)] text-xs font-bold"
               >
                 <Check className="w-4 h-4" />
-                I Know This [K]
+                I Know This{' '}
+                <span className="hidden fine-pointer:inline">[K]</span>
               </button>
             </div>
           </div>
@@ -1309,17 +1369,27 @@ export function DiagnosticPage({
                 })}
               </div>
               {brushMode !== 'click' && (
-                <span className="text-[0.6875rem] text-[var(--ink-muted)]">
-                  Drag across characters to paint them{' '}
-                  {brushMode === 'review' ? 'Review (enrolls in FSRS)' : 'Known'} — release to save.
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                    Tap a character, drag sideways or with Apple Pencil to paint{' '}
+                    {brushMode === 'review' ? 'Review (enrolls in FSRS)' : 'Known'} — vertical
+                    swipe scrolls.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => changeBrushMode('click')}
+                    className="min-h-11 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] text-xs font-semibold text-[var(--ink)]"
+                  >
+                    Done Painting
+                  </button>
+                </div>
               )}
             </div>
           </div>
 
           <div
             className={`grid grid-cols-2 @[520px]:grid-cols-3 @[680px]:grid-cols-4 @[860px]:grid-cols-6 gap-2.5 ${
-              brushMode !== 'click' ? 'select-none touch-none' : ''
+              brushMode !== 'click' ? 'select-none touch-pan-y' : ''
             }`}
             onPointerMove={handleGridPointerMove}
           >

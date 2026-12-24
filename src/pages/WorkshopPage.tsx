@@ -942,8 +942,8 @@ export function WorkshopPage({
               </h2>
               <span className="text-xs text-[var(--ink-muted)]">Units 1–4</span>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[var(--border)] text-[var(--ink-muted)]">
                     <th className="py-2 pr-3">MW</th>
@@ -965,6 +965,29 @@ export function WorkshopPage({
                   ))}
                 </tbody>
               </table>
+            </div>
+            <div className="md:hidden space-y-2.5">
+              {BOOK5_MEASURE_WORD_REFERENCE.map((row) => (
+                <div
+                  key={row.mw}
+                  className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-1.5"
+                >
+                  <div className="flex items-baseline gap-2">
+                    <span className="font-hanzi text-xl font-bold text-[var(--seal-text)]">
+                      {row.mw}
+                    </span>
+                    <span className="font-mono text-sm text-[var(--ink)]">{row.pinyin}</span>
+                  </div>
+                  <dl className="space-y-1 text-sm">
+                    <dt className="text-xs font-semibold text-[var(--ink-muted)]">Typical Nouns</dt>
+                    <dd className="font-medium text-[var(--ink)]">{row.nouns}</dd>
+                    <dt className="text-xs font-semibold text-[var(--ink-muted)] pt-1">
+                      Slide / Exam Pitfall
+                    </dt>
+                    <dd className="text-[var(--ink-muted)]">{row.pitfall}</dd>
+                  </dl>
+                </div>
+              ))}
             </div>
           </section>
         </div>

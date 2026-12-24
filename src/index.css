@@ -9,6 +9,13 @@
   }
 }
 
+/* Fine pointer (mouse/trackpad/Apple Pencil hover) — declared before kb-open/immersive so they win the cascade. */
+@custom-variant fine-pointer {
+  @media (hover: hover) and (pointer: fine) {
+    @slot;
+  }
+}
+
 /* Virtual-keyboard & immersive chrome variants (declared after shell-desktop so they win the cascade). */
 @custom-variant kb-open (&:where([data-kb-open="true"], [data-kb-open="true"] *));
 @custom-variant immersive (&:where([data-immersive="true"], [data-immersive="true"] *));

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Lightbulb,
   Pencil,
+  PenTool,
   Play,
   RotateCcw,
   Volume2,
@@ -34,6 +35,18 @@ import {
 import type { StudyRecord } from '../lib/fsrs.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
+import {
+  computeResponsiveCanvasSize,
+  getStrokeDrawingWidth,
+  getStrokeLeniency,
+  readPenOnlyPreference,
+  readWritingHandPreference,
+  shouldBlockNonPenEvent,
+  writePenOnlyPreference,
+  writeWritingHandPreference,
+  WRITING_PREFS_EVENT,
+  type WritingHand,
+} from '../lib/strokeCalibration.ts';
 import type { HanziItem } from '../types/curriculum.ts';
 
 type ContrastSubTab = 'lookalikes' | 'polyphones';
@@ -132,8 +145,17 @@ export function HanziLabPage({
 
   // HanziWriter state
   const writerContainerRef = useRef<HTMLDivElement>(null);
+  const canvasBoxRef = useRef<HTMLDivElement>(null);
   const writerRef = useRef<HanziWriter | null>(null);
-  const pointerLeniencyRef = useRef(1.2);
+  const pointerTypeRef = useRef<string | undefined>(undefined);
+  const activeQuizLeniencyRef = useRef<number>(getStrokeLeniency());
+  const activeCanvasSizeRef = useRef<number>(260);
+  const currentStrokeIdxRef = useRef(0);
+  const quizActiveRef = useRef(false);
+  const activeDrillStageRef = useRef<DrillStage>('trace');
+  const penOnlyRef = useRef(false);
+  const [penOnly, setPenOnly] = useState<boolean>(() => readPenOnlyPreference());
+  const [writingHand, setWritingHand] = useState<WritingHand>(() => readWritingHandPreference());
   const stageAdvanceTimerRef = useRef<number | null>(null);
   const stageHintsRef = useRef(0);
   const charSessionRef = useRef(0);
@@ -284,6 +306,28 @@ export function HanziLabPage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [labView, stepLessonChar]);
 
+  // Sync "Pencil Only" palm rejection & writing-hand preferences across canvases & tabs.
+  useEffect(() => {
+    penOnlyRef.current = penOnly;
+  }, [penOnly]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => {
+      const nextPenOnly = readPenOnlyPreference();
+      penOnlyRef.current = nextPenOnly;
+      setPenOnly(nextPenOnly);
+      setWritingHand(readWritingHandPreference());
+    };
+    sync();
+    window.addEventListener(WRITING_PREFS_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(WRITING_PREFS_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
   // Reset per-character drill & highlight state when active character changes
   useEffect(() => {
     charSessionRef.current += 1;
@@ -292,6 +336,9 @@ export function HanziLabPage({
       stageAdvanceTimerRef.current = null;
     }
     stageHintsRef.current = 0;
+    currentStrokeIdxRef.current = 0;
+    quizActiveRef.current = false;
+    activeDrillStageRef.current = 'trace';
     setDrillStage('trace');
     setShowOutline(true);
     setStageSavedMsg(null);
@@ -317,7 +364,9 @@ export function HanziLabPage({
     let cancelled = false;
     el.innerHTML = '';
     setQuizActive(false);
+    quizActiveRef.current = false;
     setCurrentStrokeIdx(0);
+    currentStrokeIdxRef.current = 0;
     setStrokeCount(null);
     setHasRadicalStrokes(false);
     setStrokeStatus('Ready — Pick a stage or tap Practice');
@@ -325,7 +374,10 @@ export function HanziLabPage({
     setPinyinFeedback(null);
 
     const palette = getCanvasHexPalette(isDark);
-    const canvasSize = Math.max(180, Math.min(248, Math.floor(el.clientWidth || 248)));
+    const canvasSize = computeResponsiveCanvasSize(el.clientWidth || 260, 340, 180);
+    activeCanvasSizeRef.current = canvasSize;
+    const initialLeniency = getStrokeLeniency(pointerTypeRef.current);
+    activeQuizLeniencyRef.current = initialLeniency;
     const writer = HanziWriter.create(el, activeItem.char, {
       width: canvasSize,
       height: canvasSize,
@@ -338,8 +390,8 @@ export function HanziLabPage({
       radicalColor: palette.radical,
       outlineColor: palette.traceOutline,
       drawingColor: palette.drawing,
-      drawingWidth: 18,
-      leniency: pointerLeniencyRef.current,
+      drawingWidth: getStrokeDrawingWidth(canvasSize, pointerTypeRef.current),
+      leniency: initialLeniency,
       charDataLoader: (ch, onLoad, onError) => {
         offlineCharDataLoader(
           ch,
@@ -442,6 +494,7 @@ export function HanziLabPage({
       stageAdvanceTimerRef.current = null;
     }
     w.cancelQuiz();
+    quizActiveRef.current = false;
     setQuizActive(false);
     setStrokeStatus('Animating stroke order...');
     w.animateCharacter({
@@ -450,7 +503,7 @@ export function HanziLabPage({
   };
 
   const startStageQuiz = useCallback(
-    (stage: DrillStage) => {
+    (stage: DrillStage, startStrokeNum = 0, leniencyOverride?: number) => {
       const w = writerRef.current;
       if (!w) return;
       if (stageAdvanceTimerRef.current !== null) {
@@ -465,27 +518,38 @@ export function HanziLabPage({
       void w.updateColor('radicalColor', palette.radical, { duration: 80 });
       void w.updateColor('strokeColor', palette.stroke, { duration: 80 });
       setDrillStage(stage);
+      activeDrillStageRef.current = stage;
       applyStageAppearance(stage);
-      if (stage === 'recall') {
+      // Only reset Recall hint count on a fresh stage start — mid-char recalibration
+      // (startStrokeNum > 0) must preserve both hint count and stroke progress.
+      if (stage === 'recall' && startStrokeNum === 0) {
         stageHintsRef.current = 0;
       }
       const stageMeta = DRILL_STAGES.find((s) => s.id === stage) ?? DRILL_STAGES[0];
-      setCurrentStrokeIdx(0);
+      const leniency = leniencyOverride ?? getStrokeLeniency(pointerTypeRef.current);
+      activeQuizLeniencyRef.current = leniency;
+      currentStrokeIdxRef.current = startStrokeNum;
+      setCurrentStrokeIdx(startStrokeNum);
+      quizActiveRef.current = true;
       setQuizActive(true);
-      setStrokeStatus(
-        stage === 'trace'
-          ? 'Stage 1 · Trace 描红 — follow the clear outline'
-          : stage === 'ghost'
-            ? 'Stage 2 · Ghost 半临 — follow the faint ghost guide'
-            : 'Stage 3 · Recall 默写 — write from memory'
-      );
+      if (startStrokeNum === 0) {
+        setStrokeStatus(
+          stage === 'trace'
+            ? 'Stage 1 · Trace 描红 — follow the clear outline'
+            : stage === 'ghost'
+              ? 'Stage 2 · Ghost 半临 — follow the faint ghost guide'
+              : 'Stage 3 · Recall 默写 — write from memory'
+        );
+      }
       const sessionAtStart = charSessionRef.current;
       w.cancelQuiz();
-      w.quiz({
-        leniency: pointerLeniencyRef.current,
+      const started = w.quiz({
+        leniency,
+        quizStartStrokeNum: startStrokeNum,
         showHintAfterMisses: stageMeta.hintAfter,
         highlightOnComplete: true,
         onCorrectStroke: (data) => {
+          currentStrokeIdxRef.current = data.strokeNum + 1;
           setCurrentStrokeIdx(data.strokeNum + 1);
           setStrokeStatus(
             `${stageMeta.short}: stroke ${data.strokeNum + 1} ✓ (${data.strokesRemaining} left)`
@@ -498,6 +562,7 @@ export function HanziLabPage({
         },
         onComplete: async (summary) => {
           if (charSessionRef.current !== sessionAtStart) return;
+          quizActiveRef.current = false;
           setQuizActive(false);
           const charKey = activeItem.char;
           setDrillStagesDone((prev) => ({
@@ -537,9 +602,105 @@ export function HanziLabPage({
           }
         },
       });
+      if (started && typeof started.catch === 'function') {
+        started.catch(() => {
+          /* Missing local stroke data surfaces through charDataLoader above. */
+        });
+      }
     },
     [activeItem, applyStageAppearance, isDark, onRefreshData, settings.desiredRetention]
   );
+
+  // Capture-phase palm rejection + live pointer-type recalibration (Apple Pencil / finger / mouse).
+  // hanzi-writer listens to touchstart/mousedown (not pointerdown), so intercept all three on
+  // the canvas box before the event can reach the SVG. Recalibrating restarts the active stage
+  // quiz at the current stroke index so mid-character progress is preserved.
+  useEffect(() => {
+    if (labView !== 'stroke') return;
+    const box = canvasBoxRef.current;
+    if (!box) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      pointerTypeRef.current = e.pointerType || undefined;
+      if (penOnlyRef.current && shouldBlockNonPenEvent(true, e.pointerType)) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        return;
+      }
+      const nextLeniency = getStrokeLeniency(e.pointerType);
+      if (quizActiveRef.current && nextLeniency !== activeQuizLeniencyRef.current) {
+        startStageQuiz(activeDrillStageRef.current, currentStrokeIdxRef.current, nextLeniency);
+      }
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      const touch = e.changedTouches[0] ?? e.touches[0];
+      const touchType =
+        touch && 'touchType' in touch
+          ? (touch as Touch & { touchType?: string }).touchType
+          : undefined;
+      if (penOnlyRef.current && shouldBlockNonPenEvent(true, pointerTypeRef.current, touchType)) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    };
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (penOnlyRef.current && shouldBlockNonPenEvent(true, pointerTypeRef.current)) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    };
+
+    box.addEventListener('pointerdown', handlePointerDown, { capture: true });
+    box.addEventListener('touchstart', handleTouchStart, { capture: true, passive: false });
+    box.addEventListener('mousedown', handleMouseDown, { capture: true });
+    return () => {
+      box.removeEventListener('pointerdown', handlePointerDown, { capture: true });
+      box.removeEventListener('touchstart', handleTouchStart, { capture: true });
+      box.removeEventListener('mousedown', handleMouseDown, { capture: true });
+    };
+  }, [labView, startStageQuiz]);
+
+  // Live canvas sizing (P2-08): debounce wrapper-box resizes and resize the hanzi-writer SVG
+  // when the size delta is >= 4px (iPad rotation, Split View, Stage Manager, sidebar collapse).
+  useEffect(() => {
+    if (labView !== 'stroke') return;
+    const box = canvasBoxRef.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    let timer: number | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, 340, 180);
+        if (Math.abs(nextSize - activeCanvasSizeRef.current) >= 4) {
+          activeCanvasSizeRef.current = nextSize;
+          writerRef.current?.updateDimensions({ width: nextSize, height: nextSize, padding: 16 });
+        }
+      }, 120);
+    });
+    observer.observe(box);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [labView]);
+
+  const handleTogglePenOnly = () => {
+    const next = !penOnlyRef.current;
+    penOnlyRef.current = next;
+    setPenOnly(next);
+    writePenOnlyPreference(next);
+  };
+
+  const handleToggleWritingHand = () => {
+    const next: WritingHand = writingHand === 'left' ? 'right' : 'left';
+    setWritingHand(next);
+    writeWritingHandPreference(next);
+  };
 
   const handleStartQuiz = () => {
     startStageQuiz(drillStage);
@@ -637,6 +798,8 @@ export function HanziLabPage({
       w.showOutline();
       w.showCharacter();
     }
+    quizActiveRef.current = false;
+    currentStrokeIdxRef.current = 0;
     setQuizActive(false);
     setCurrentStrokeIdx(0);
     setShowOutline(true);
@@ -1582,6 +1745,7 @@ export function HanziLabPage({
         </div>
       ) : (
         /* View 1: Stroke Lab (写一写) — Sticky Split-Pane Workspace */
+        <div className="@container/workspace">
         <div className="@container space-y-3">
           {/* Mobile-only compact horizontal character carousel directly above the canvas */}
           <div className="@[860px]:hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-2.5">
@@ -1619,7 +1783,11 @@ export function HanziLabPage({
           {/* Sticky Split-Pane Workspace (lg+) */}
           <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-4 items-start">
             {/* Left: Sticky Character Rail (desktop) */}
-            <aside className="hidden @[860px]:block @[860px]:col-span-3 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)]">
+            <aside
+              className={`hidden @[860px]:block @[860px]:col-span-3 @[1060px]:col-span-3 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
+                writingHand === 'left' ? '@[860px]:order-3' : '@[860px]:order-1'
+              }`}
+            >
               <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-1">
                   <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
@@ -1663,7 +1831,11 @@ export function HanziLabPage({
             </aside>
 
             {/* Center: Sticky 米字格 Canvas & 3-Stage Workbook Drill */}
-            <section className="@[860px]:col-span-4 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)]">
+            <section
+              className={`@[860px]:col-span-4 @[1060px]:col-span-5 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
+                writingHand === 'left' ? '@[860px]:order-1' : '@[860px]:order-2'
+              }`}
+            >
               <div className="@container rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 flex flex-col items-center space-y-3">
                 <div className="w-full flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)]">
                   <span>Interactive 米字格 Canvas</span>
@@ -1715,10 +1887,8 @@ export function HanziLabPage({
                 </div>
 
               <div
-                className="relative w-full max-w-[260px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
-                onPointerDown={(e) => {
-                  pointerLeniencyRef.current = e.pointerType === 'mouse' ? 1.3 : 1.05;
-                }}
+                ref={canvasBoxRef}
+                className="relative w-full max-w-[260px] xl:max-w-[340px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
               >
                 {/* 米字格 SVG background guides */}
                 <svg
@@ -1776,6 +1946,35 @@ export function HanziLabPage({
                 </button>
               </div>
 
+              {/* Writing preferences: Apple Pencil palm rejection + left-handed layout mirror */}
+              <div className="grid grid-cols-1 @[860px]/workspace:grid-cols-2 gap-2 w-full">
+                <button
+                  type="button"
+                  onClick={handleTogglePenOnly}
+                  aria-pressed={penOnly}
+                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    penOnly
+                      ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <PenTool className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pencil Only{penOnly ? ' · On' : ''}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleWritingHand}
+                  aria-pressed={writingHand === 'left'}
+                  className={`hidden @[860px]/workspace:inline-flex min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold items-center justify-center gap-1.5 transition-colors ${
+                    writingHand === 'left'
+                      ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <span>{writingHand === 'left' ? 'Left-Handed' : 'Right-Handed'}</span>
+                </button>
+              </div>
+
               <div className="w-full text-center text-xs text-[var(--ink-muted)] bg-[var(--bg)] rounded-xl px-3 py-2 border border-[var(--border)]">
                 {strokeStatus}
               </div>
@@ -1788,7 +1987,11 @@ export function HanziLabPage({
             </section>
 
             {/* Right: Etymology, Component Tree, Tone-Pinyin Drill & 读一读 Preview */}
-            <div className="@[860px]:col-span-5 space-y-4">
+            <div
+              className={`@[860px]:col-span-5 @[1060px]:col-span-4 space-y-4 ${
+                writingHand === 'left' ? '@[860px]:order-2' : '@[860px]:order-3'
+              }`}
+            >
               <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -2032,6 +2235,7 @@ export function HanziLabPage({
               </div>
             </div>
           </div>
+        </div>
         </div>
       )}
     </div>

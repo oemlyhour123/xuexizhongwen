@@ -1,7 +1,16 @@
 import HanziWriter from 'hanzi-writer';
-import { Eye, EyeOff, Lightbulb, Play, RotateCcw, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, Lightbulb, PenTool, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
+import {
+  computeResponsiveCanvasSize,
+  getStrokeDrawingWidth,
+  getStrokeLeniency,
+  readPenOnlyPreference,
+  shouldBlockNonPenEvent,
+  writePenOnlyPreference,
+  WRITING_PREFS_EVENT,
+} from '../lib/strokeCalibration.ts';
 import { extractHanziChars, gradeStrokePerformance } from '../lib/strokeGrading.ts';
 
 export interface StrokeQuizSummary {
@@ -47,10 +56,17 @@ function StrokeQuizCanvasInner({
 }: StrokeQuizCanvasProps) {
   const chars = useMemo(() => extractHanziChars(word), [word]);
   const containerRef = useRef<HTMLDivElement>(null);
+  const canvasBoxRef = useRef<HTMLDivElement>(null);
   const writerRef = useRef<HanziWriter | null>(null);
   const runIdRef = useRef(0);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+  const pointerTypeRef = useRef<string | undefined>(undefined);
+  const activeQuizLeniencyRef = useRef<number>(getStrokeLeniency());
+  const activeCanvasSizeRef = useRef<number>(size);
+  const strokeNumRef = useRef(0);
+  const penOnlyRef = useRef(false);
+  const recalibrateQuizRef = useRef<((leniency: number) => void) | null>(null);
 
   const [charIndex, setCharIndex] = useState(0);
   const [strokeNum, setStrokeNum] = useState(0);
@@ -61,6 +77,7 @@ function StrokeQuizCanvasInner({
   const [strict, setStrict] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [quizNonce, setQuizNonce] = useState(0);
+  const [penOnly, setPenOnly] = useState<boolean>(() => readPenOnlyPreference());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState('Trace each stroke in order');
   const [systemDark, setSystemDark] = useState(
@@ -86,6 +103,32 @@ function StrokeQuizCanvasInner({
     setOutlineOn(next);
   }, [mode]);
 
+  // Keep strokeNumRef in sync with React state (and used by mid-char recalibration).
+  useEffect(() => {
+    strokeNumRef.current = strokeNum;
+  }, [strokeNum]);
+
+  // Sync "Pencil Only" palm rejection preference across canvases & tabs.
+  useEffect(() => {
+    penOnlyRef.current = penOnly;
+  }, [penOnly]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => {
+      const next = readPenOnlyPreference();
+      penOnlyRef.current = next;
+      setPenOnly(next);
+    };
+    sync();
+    window.addEventListener(WRITING_PREFS_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(WRITING_PREFS_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
   // Track OS color scheme while the app theme is set to "system".
   useEffect(() => {
     if (theme !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -108,6 +151,7 @@ function StrokeQuizCanvasInner({
     el.innerHTML = '';
     setLoadError(null);
     setStrokeNum(0);
+    strokeNumRef.current = 0;
     setTotalStrokes(0);
 
     const isDark = theme === 'dark' || (theme === 'system' && systemDark);
@@ -123,7 +167,10 @@ function StrokeQuizCanvasInner({
       '--canvas-drawing',
       isDark ? 'rgb(77, 166, 255)' : 'rgb(0, 113, 227)'
     );
-    const canvasSize = Math.max(160, Math.min(size, Math.floor(el.clientWidth || size)));
+    const canvasSize = computeResponsiveCanvasSize(el.clientWidth || size, size, 160);
+    activeCanvasSizeRef.current = canvasSize;
+    const initialLeniency = getStrokeLeniency(pointerTypeRef.current);
+    activeQuizLeniencyRef.current = initialLeniency;
     let writer: HanziWriter;
     try {
       writer = HanziWriter.create(el, char, {
@@ -135,8 +182,8 @@ function StrokeQuizCanvasInner({
         strokeColor,
         outlineColor,
         drawingColor,
-        drawingWidth: Math.max(12, Math.round(canvasSize / 12)),
-        leniency: 1.2,
+        drawingWidth: getStrokeDrawingWidth(canvasSize, pointerTypeRef.current),
+        leniency: initialLeniency,
         charDataLoader: (ch, onLoad, onError) => {
           offlineCharDataLoader(
             ch,
@@ -169,13 +216,17 @@ function StrokeQuizCanvasInner({
       setQuizNonce((n) => n + 1);
     };
 
-    const startQuiz = () => {
+    // Start (or resume mid-character) the quiz at a given stroke with the given leniency.
+    // Recalibration via quizStartStrokeNum preserves totalMistakesRef, charMistakesRef and
+    // hintsRef so pointer switches never erase progress or inflate the score.
+    const startQuizAt = (startStrokeNum: number, leniency: number) => {
       if (runId !== runIdRef.current) return;
-      setStatus(
-        mode === 'guided' ? 'Guided tracing — outline on' : 'Write the character from memory'
-      );
+      activeQuizLeniencyRef.current = leniency;
+      strokeNumRef.current = startStrokeNum;
+      setStrokeNum(startStrokeNum);
       const started = writer.quiz({
-        leniency: 1.2,
+        leniency,
+        quizStartStrokeNum: startStrokeNum,
         showHintAfterMisses: mode === 'guided' ? 1 : 3,
         highlightOnComplete: false,
         onMistake: (data) => {
@@ -196,6 +247,7 @@ function StrokeQuizCanvasInner({
         },
         onCorrectStroke: (data) => {
           if (runId !== runIdRef.current) return;
+          strokeNumRef.current = data.strokeNum + 1;
           setStrokeNum(data.strokeNum + 1);
           setStatus(`Stroke ${data.strokeNum + 1} ✓ — ${data.strokesRemaining} to go`);
         },
@@ -233,12 +285,29 @@ function StrokeQuizCanvasInner({
       }
     };
 
+    const startQuiz = () => {
+      if (runId !== runIdRef.current) return;
+      setStatus(
+        mode === 'guided' ? 'Guided tracing — outline on' : 'Write the character from memory'
+      );
+      startQuizAt(0, getStrokeLeniency(pointerTypeRef.current));
+    };
+
+    // Live recalibration entry point for pointer-type changes (pen <-> touch <-> mouse).
+    let isAnimating = false;
+    recalibrateQuizRef.current = (leniency: number) => {
+      if (runId !== runIdRef.current || completedRef.current || isAnimating) return;
+      startQuizAt(strokeNumRef.current, leniency);
+    };
+
     if (animateNextRef.current) {
       animateNextRef.current = false;
+      isAnimating = true;
       setStatus('Animating stroke order…');
       void writer.showOutline();
       void writer.animateCharacter({
         onComplete: () => {
+          isAnimating = false;
           if (runId === runIdRef.current) startQuiz();
         },
       });
@@ -248,11 +317,92 @@ function StrokeQuizCanvasInner({
 
     return () => {
       runIdRef.current += 1;
+      recalibrateQuizRef.current = null;
       writer.cancelQuiz();
       el.innerHTML = '';
       if (writerRef.current === writer) writerRef.current = null;
     };
   }, [chars, charIndex, theme, systemDark, mode, size, disabled, quizNonce, word]);
+
+  // Capture-phase palm rejection + live pointer-type recalibration.
+  // hanzi-writer listens to touchstart/mousedown (not pointerdown), so the box intercepts
+  // all three in the capture phase before the event can reach the SVG canvas.
+  useEffect(() => {
+    const box = canvasBoxRef.current;
+    if (!box) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      pointerTypeRef.current = e.pointerType || undefined;
+      if (penOnlyRef.current && shouldBlockNonPenEvent(true, e.pointerType)) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        return;
+      }
+      const nextLeniency = getStrokeLeniency(e.pointerType);
+      if (
+        writerRef.current &&
+        !completedRef.current &&
+        !disabled &&
+        nextLeniency !== activeQuizLeniencyRef.current
+      ) {
+        recalibrateQuizRef.current?.(nextLeniency);
+      }
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      const touch = e.changedTouches[0] ?? e.touches[0];
+      const touchType =
+        touch && 'touchType' in touch
+          ? (touch as Touch & { touchType?: string }).touchType
+          : undefined;
+      if (penOnlyRef.current && shouldBlockNonPenEvent(true, pointerTypeRef.current, touchType)) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    };
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (penOnlyRef.current && shouldBlockNonPenEvent(true, pointerTypeRef.current)) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    };
+
+    box.addEventListener('pointerdown', handlePointerDown, { capture: true });
+    box.addEventListener('touchstart', handleTouchStart, { capture: true, passive: false });
+    box.addEventListener('mousedown', handleMouseDown, { capture: true });
+    return () => {
+      box.removeEventListener('pointerdown', handlePointerDown, { capture: true });
+      box.removeEventListener('touchstart', handleTouchStart, { capture: true });
+      box.removeEventListener('mousedown', handleMouseDown, { capture: true });
+    };
+  }, [disabled]);
+
+  // Live canvas sizing (P2-08): track the wrapper box and resize the hanzi-writer SVG
+  // when the layout changes (>== 4px delta), e.g. iPad Split View / Stage Manager / rotation.
+  useEffect(() => {
+    const box = canvasBoxRef.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    let timer: number | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, size, 160);
+        if (Math.abs(nextSize - activeCanvasSizeRef.current) >= 4) {
+          activeCanvasSizeRef.current = nextSize;
+          writerRef.current?.updateDimensions({ width: nextSize, height: nextSize, padding: 12 });
+        }
+      }, 120);
+    });
+    observer.observe(box);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [size]);
 
   const handleReplayStrokes = useCallback(() => {
     if (disabled || chars.length === 0) return;
@@ -342,6 +492,13 @@ function StrokeQuizCanvasInner({
     } else {
       setStatus('Strict mode off');
     }
+  };
+
+  const handleTogglePenOnly = () => {
+    const next = !penOnlyRef.current;
+    penOnlyRef.current = next;
+    setPenOnly(next);
+    writePenOnlyPreference(next);
   };
 
   const handleReset = () => {
@@ -441,6 +598,7 @@ function StrokeQuizCanvasInner({
 
       <div className="flex justify-center">
         <div
+          ref={canvasBoxRef}
           className="relative w-full aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden"
           style={{ maxWidth: size }}
         >
@@ -491,6 +649,13 @@ function StrokeQuizCanvasInner({
           icon={ShieldAlert}
           label="Strict"
           pressed={strict}
+        />
+        <ControlButton
+          onClick={handleTogglePenOnly}
+          disabled={disabled}
+          icon={PenTool}
+          label="Pencil Only"
+          pressed={penOnly}
         />
         <ControlButton onClick={handleReset} disabled={disabled} icon={RotateCcw} label="Reset" />
       </div>

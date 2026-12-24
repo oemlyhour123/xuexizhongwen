@@ -248,6 +248,43 @@ export function Layout({
     });
   };
 
+  // iPad Magic Keyboard / macOS shortcuts: Cmd/Ctrl+1..7 jump tabs, Cmd/Ctrl+, toggles
+  // Settings, Cmd/Ctrl+\ collapses/expands the sidebar.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (immersiveMode) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
+      if (e.key >= '1' && e.key <= '7') {
+        if (settingsOpen || moreOpen) return;
+        const item = NAV_ITEMS[Number(e.key) - 1];
+        if (!item) return;
+        e.preventDefault();
+        onSelectTab(item.id);
+        return;
+      }
+      if (e.key === ',') {
+        e.preventDefault();
+        setMoreOpen(false);
+        setSettingsOpen((v) => !v);
+        return;
+      }
+      if (e.key === '\\') {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [immersiveMode, settingsOpen, moreOpen, onSelectTab]);
+
   // Keep --mobile-header-h in sync with the real mobile header height (standalone safe-area,
   // Dynamic Type wrapping) and restore the CSS fallback whenever the header is hidden.
   useEffect(() => {
@@ -522,7 +559,7 @@ export function Layout({
           )}
 
           <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-1">
-            {NAV_ITEMS.map((item) => {
+            {NAV_ITEMS.map((item, idx) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               const dueBadge = item.id === 'review' && dueCount > 0;
@@ -532,6 +569,7 @@ export function Layout({
                   href={navHref(item.id)}
                   onClick={handleNavClick(item.id)}
                   aria-current={active ? 'page' : undefined}
+                  aria-keyshortcuts={`Meta+${idx + 1}`}
                   aria-label={`${item.en} · ${item.zh}${dueBadge ? ` (${dueCount} due)` : ''}`}
                   className={`relative w-full min-h-[44px] flex items-center rounded-lg text-sm transition-colors ${
                     sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3 py-2.5'
@@ -555,12 +593,19 @@ export function Layout({
                       <span className="flex items-center gap-2.5 min-w-0">
                         <Icon className="w-4 h-4 shrink-0" />
                         <span>{item.zh}</span>
-                        <span className="text-xs opacity-80 font-normal">{item.en}</span>
+                        <span className="text-xs opacity-80 font-normal truncate">{item.en}</span>
                       </span>
-                      {dueBadge && (
+                      {dueBadge ? (
                         <span className="px-1.5 py-0.5 text-[0.6875rem] rounded-full bg-[var(--seal-fill)] text-white font-mono shrink-0">
                           {dueCount > 99 ? '99+' : dueCount}
                         </span>
+                      ) : (
+                        <kbd
+                          className="hidden fine-pointer:inline font-mono text-[0.6875rem] text-[var(--ink-muted)] opacity-70 shrink-0"
+                          aria-hidden="true"
+                        >
+                          ⌘{idx + 1}
+                        </kbd>
                       )}
                     </>
                   )}
@@ -646,13 +691,22 @@ export function Layout({
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
+              aria-keyshortcuts="Meta+Comma"
               className={`${
-                sidebarCollapsed ? 'w-11 px-0' : 'flex-1 px-3 py-2.5'
-              } min-w-[44px] min-h-[44px] flex items-center justify-center gap-2 rounded-lg border border-[var(--border)] text-xs font-medium hover:bg-[var(--surface-muted)]`}
+                sidebarCollapsed ? 'w-11 px-0 gap-2' : 'flex-1 px-2 gap-1.5'
+              } min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg border border-[var(--border)] text-xs font-medium hover:bg-[var(--surface-muted)]`}
               aria-label="Open settings"
             >
-              <Settings className="w-3.5 h-3.5" />
+              <Settings className="w-3.5 h-3.5 shrink-0" />
               {!sidebarCollapsed && <span>Settings</span>}
+              {!sidebarCollapsed && (
+                <kbd
+                  className="hidden fine-pointer:inline font-mono text-[0.6875rem] text-[var(--ink-muted)] opacity-70"
+                  aria-hidden="true"
+                >
+                  ⌘,
+                </kbd>
+              )}
             </button>
           </div>
         </aside>
@@ -706,8 +760,8 @@ export function Layout({
         <div
           className={
             immersiveMode
-              ? 'max-w-[760px] mx-auto px-4 sm:px-6 py-4 sm:py-6'
-              : 'max-w-[960px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8'
+              ? 'max-w-[760px] xl:max-w-[1120px] mx-auto px-4 sm:px-6 py-4 sm:py-6'
+              : 'max-w-[960px] xl:max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8'
           }
         >
           {children}

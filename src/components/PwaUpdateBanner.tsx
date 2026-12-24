@@ -1,7 +1,12 @@
 import { RefreshCw, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
-export function PwaUpdateBanner() {
+interface PwaUpdateBannerProps {
+  /** Lift the banner above the Reader's floating audio pill so neither covers the other. */
+  hasBottomPill?: boolean;
+}
+
+export function PwaUpdateBanner({ hasBottomPill = false }: PwaUpdateBannerProps) {
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
@@ -9,11 +14,15 @@ export function PwaUpdateBanner() {
 
   if (!needRefresh) return null;
 
+  const bottomPosition = hasBottomPill
+    ? 'bottom-[calc(var(--mobile-nav-h)+5.25rem)] shell-desktop:bottom-[calc(5.75rem+var(--safe-bottom))]'
+    : 'bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))]';
+
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))] right-[calc(1rem+var(--safe-right))] left-[calc(1rem+var(--safe-left))] sm:left-auto z-50 max-w-sm rounded-2xl bg-[var(--ink)] text-[var(--bg)] shadow-[var(--shadow-popover)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-xs kb-open:hidden immersive:hidden"
+      className={`fixed ${bottomPosition} right-[calc(1rem+var(--safe-right))] left-[calc(var(--main-left-offset)+1rem)] sm:left-auto max-w-[min(24rem,calc(100vw-var(--main-left-offset)-var(--safe-right)-2rem))] z-50 rounded-2xl bg-[var(--ink)] text-[var(--bg)] shadow-[var(--shadow-popover)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-xs kb-open:hidden immersive:hidden`}
     >
       <div className="flex-1">
         <div className="font-semibold">Update ready for offline cache</div>

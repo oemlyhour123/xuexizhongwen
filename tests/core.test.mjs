@@ -3198,3 +3198,374 @@ test('Phase 2 Wave 2B iPhone/iPad UX invariants: study pages container grids, to
     'Workshop dialogue cloze select must be 44px'
   );
 });
+
+test('Phase 3 Wave 3A: strokeCalibration leniency, drawing width, palm rejection & responsive canvas sizing', async () => {
+  const {
+    PEN_ONLY_STORAGE_KEY,
+    WRITING_HAND_STORAGE_KEY,
+    WRITING_PREFS_EVENT,
+    getStrokeLeniency,
+    getStrokeDrawingWidth,
+    shouldBlockNonPenEvent,
+    computeResponsiveCanvasSize,
+    readPenOnlyPreference,
+    readWritingHandPreference,
+    writePenOnlyPreference,
+    writeWritingHandPreference,
+  } = await import('../src/lib/strokeCalibration.ts');
+
+  assert.equal(PEN_ONLY_STORAGE_KEY, 'zhongwen5-pen-only');
+  assert.equal(WRITING_HAND_STORAGE_KEY, 'zhongwen5-writing-hand');
+  assert.equal(WRITING_PREFS_EVENT, 'zhongwen5-writing-prefs-changed');
+
+  // Leniency: Apple Pencil precision matches mouse (never looser than fingertip);
+  // touch is more forgiving (never stricter than mouse); unknown falls back to 1.2.
+  assert.equal(getStrokeLeniency('pen'), 1.15);
+  assert.equal(getStrokeLeniency('mouse'), 1.15);
+  assert.equal(getStrokeLeniency('touch'), 1.25);
+  assert.ok(getStrokeLeniency('touch') >= getStrokeLeniency('pen'));
+  assert.ok(getStrokeLeniency('touch') >= getStrokeLeniency('mouse'));
+  assert.equal(getStrokeLeniency(), 1.2);
+  assert.equal(getStrokeLeniency('unknown'), 1.2);
+
+  // Drawing width: base clamps to [12, 28]; pen pressure scales up within [10, 32];
+  // touch/mouse ignore pressure and stay at base width.
+  assert.equal(getStrokeDrawingWidth(60), 12);
+  assert.equal(getStrokeDrawingWidth(120), 12);
+  assert.equal(getStrokeDrawingWidth(240), 20);
+  assert.equal(getStrokeDrawingWidth(600), 28);
+  assert.equal(getStrokeDrawingWidth(300, 'touch', 0.2), getStrokeDrawingWidth(300, 'touch', 1));
+  assert.equal(getStrokeDrawingWidth(300, 'touch'), getStrokeDrawingWidth(300, 'touch', 1));
+  assert.equal(getStrokeDrawingWidth(300, 'mouse', 1), getStrokeDrawingWidth(300, 'mouse'));
+  assert.equal(getStrokeDrawingWidth(300, 'pen', 0), getStrokeDrawingWidth(300, 'pen'));
+  assert.ok(
+    getStrokeDrawingWidth(300, 'pen', 1) > getStrokeDrawingWidth(300, 'pen', 0.1),
+    'high Apple Pencil pressure must thicken the stroke'
+  );
+  assert.ok(getStrokeDrawingWidth(600, 'pen', 1) <= 32, 'pen drawing width must clamp at 32');
+  assert.ok(getStrokeDrawingWidth(120, 'pen', 0.1) >= 10, 'pen drawing width must clamp at 10');
+  assert.ok(getStrokeDrawingWidth(300, 'pen', 5) <= 32, 'out-of-range pen pressure must clamp');
+
+  // Palm rejection: off by default; when on, only Apple Pencil inputs pass.
+  assert.equal(shouldBlockNonPenEvent(false, 'touch'), false);
+  assert.equal(shouldBlockNonPenEvent(false, 'mouse'), false);
+  assert.equal(shouldBlockNonPenEvent(false), false);
+  assert.equal(shouldBlockNonPenEvent(true, 'pen'), false);
+  assert.equal(shouldBlockNonPenEvent(true, 'pen', 'direct'), false);
+  assert.equal(shouldBlockNonPenEvent(true, 'touch', 'stylus'), false);
+  assert.equal(shouldBlockNonPenEvent(true, 'touch'), true);
+  assert.equal(shouldBlockNonPenEvent(true, 'mouse'), true);
+  assert.equal(shouldBlockNonPenEvent(true), true);
+
+  // Responsive canvas sizing: clamp [minSize, maxSize]; zero/negative/NaN/Infinity -> maxSize.
+  assert.equal(computeResponsiveCanvasSize(400, 340, 180), 340);
+  assert.equal(computeResponsiveCanvasSize(250.7, 340, 180), 250);
+  assert.equal(computeResponsiveCanvasSize(100, 340, 180), 180);
+  assert.equal(computeResponsiveCanvasSize(0, 340, 180), 340);
+  assert.equal(computeResponsiveCanvasSize(-20, 340, 180), 340);
+  assert.equal(computeResponsiveCanvasSize(Number.NaN, 340, 180), 340);
+  assert.equal(computeResponsiveCanvasSize(Number.POSITIVE_INFINITY, 340, 180), 340);
+  assert.equal(computeResponsiveCanvasSize(0, 200), 200);
+  assert.equal(computeResponsiveCanvasSize(300, 200), 200);
+  assert.equal(computeResponsiveCanvasSize(42, 200, 160), 160);
+
+  // Safe localStorage helpers never throw in Node (no window) and return safe defaults.
+  assert.equal(readPenOnlyPreference(), false);
+  assert.equal(readWritingHandPreference(), 'right');
+  assert.doesNotThrow(() => writePenOnlyPreference(true));
+  assert.doesNotThrow(() => writeWritingHandPreference('left'));
+});
+
+test('Phase 3 Wave 3A iPhone/iPad UX invariants: PWA icons, banner clearance, stroke calibration, ResizeObserver & iPad shortcuts', () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+  const readBytes = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url));
+
+  // PWA PNG icons: real PNG magic bytes + exact IHDR dimensions.
+  const pngSpecs = [
+    ['public/apple-touch-icon.png', 180, 180, true],
+    ['public/icon-192.png', 192, 192, false],
+    ['public/icon-512.png', 512, 512, false],
+    ['public/icon-maskable-512.png', 512, 512, true],
+  ];
+  for (const [rel, width, height, mustBeOpaque] of pngSpecs) {
+    const buf = readBytes(rel);
+    assert.ok(buf.length > 0, `${rel} must exist and be non-empty`);
+    assert.deepEqual(
+      [...buf.subarray(0, 8)],
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      `${rel} must start with the 8-byte PNG signature`
+    );
+    assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `${rel} must begin with an IHDR chunk`);
+    assert.equal(buf.readUInt32BE(16), width, `${rel} width must be ${width}`);
+    assert.equal(buf.readUInt32BE(20), height, `${rel} height must be ${height}`);
+    if (mustBeOpaque) {
+      // Color type 2 = truecolor RGB with no alpha channel => guaranteed opaque (no black corners).
+      assert.equal(buf[25], 2, `${rel} must be saved without an alpha channel so corners are opaque`);
+    }
+  }
+
+  // index.html: apple-touch-icon alongside icon.svg/manifest; paper theme-color preserved.
+  const html = read('index.html');
+  assert.ok(html.includes('rel="apple-touch-icon"'), 'index.html must link apple-touch-icon');
+  assert.ok(html.includes('sizes="180x180"'), 'apple-touch-icon must declare sizes="180x180"');
+  assert.ok(html.includes('/apple-touch-icon.png'), 'apple-touch-icon must reference /apple-touch-icon.png');
+  assert.ok(html.includes('href="/icon.svg"'), 'index.html must keep the SVG favicon');
+  assert.ok(html.includes('href="/manifest.webmanifest"'), 'index.html must keep the manifest link');
+  assert.ok(
+    html.includes('<meta id="app-theme-color" name="theme-color" content="#FAF7F2" />'),
+    'index.html must keep the paper theme-color meta'
+  );
+
+  // manifest: paper splash/chrome colors + separate any/maskable PNG icons.
+  const manifest = JSON.parse(read('public/manifest.webmanifest'));
+  assert.equal(manifest.theme_color, '#FAF7F2', 'manifest theme_color must be paper #FAF7F2');
+  assert.equal(manifest.background_color, '#FAF7F2', 'manifest background_color must be paper #FAF7F2');
+  const icons = Array.isArray(manifest.icons) ? manifest.icons : [];
+  assert.ok(
+    icons.some((i) => i.src === '/icon-192.png' && i.type === 'image/png' && i.purpose === 'any'),
+    'manifest must include the 192px purpose:any PNG icon'
+  );
+  assert.ok(
+    icons.some((i) => i.src === '/icon-512.png' && i.type === 'image/png' && i.purpose === 'any'),
+    'manifest must include the 512px purpose:any PNG icon'
+  );
+  assert.ok(
+    icons.some(
+      (i) => i.src === '/icon-maskable-512.png' && i.type === 'image/png' && i.purpose === 'maskable'
+    ),
+    'manifest must include a dedicated purpose:maskable 512px PNG icon'
+  );
+  assert.ok(
+    icons.some((i) => i.src === '/icon.svg' && i.type === 'image/svg+xml' && i.purpose === 'any'),
+    'manifest must keep the SVG icon as purpose:any'
+  );
+  assert.ok(
+    icons.every((i) => i.purpose !== 'any maskable' && !String(i.purpose).includes('any maskable')),
+    'manifest must not combine any and maskable purposes on a single icon'
+  );
+
+  // Workbox precaches PNG icons.
+  const vite = read('vite.config.ts');
+  const globMatch = vite.match(/globPatterns:\s*\[[^\]]*\]/)?.[0] ?? '';
+  assert.ok(globMatch.includes('png'), 'workbox globPatterns must precache png icons');
+
+  // fine-pointer variant declared after shell-desktop and before kb-open.
+  const css = read('src/index.css');
+  const shellIdx = css.indexOf('@custom-variant shell-desktop');
+  const fineIdx = css.indexOf('@custom-variant fine-pointer');
+  const kbIdx = css.indexOf('@custom-variant kb-open');
+  assert.ok(fineIdx !== -1, 'index.css must declare @custom-variant fine-pointer');
+  assert.ok(
+    shellIdx < fineIdx && fineIdx < kbIdx,
+    'fine-pointer must be declared after shell-desktop and before kb-open'
+  );
+  assert.ok(
+    css.includes('@media (hover: hover) and (pointer: fine)'),
+    'fine-pointer must gate on (hover: hover) and (pointer: fine)'
+  );
+
+  // PWA update banner clears the Reader audio pill & aligns to <main>.
+  const banner = read('src/components/PwaUpdateBanner.tsx');
+  assert.ok(banner.includes('hasBottomPill'), 'PwaUpdateBanner must accept hasBottomPill');
+  assert.ok(banner.includes('5.25rem') && banner.includes('5.75rem'), 'banner must lift above the Reader audio pill');
+  assert.ok(banner.includes('var(--main-left-offset)'), 'banner must align horizontally to <main>');
+  const app = read('src/App.tsx');
+  assert.ok(
+    app.includes("<PwaUpdateBanner hasBottomPill={activeTab === 'reader'} />"),
+    "App must pass hasBottomPill only when activeTab === 'reader'"
+  );
+
+  // Layout: wider xl canvas + Magic Keyboard shortcuts + fine-pointer hints.
+  const layout = read('src/components/Layout.tsx');
+  assert.ok(layout.includes('xl:max-w-[1200px]'), 'Layout non-immersive main must widen on xl');
+  assert.ok(layout.includes('xl:max-w-[1120px]'), 'Layout immersive main must widen on xl');
+  assert.ok(layout.includes('(e.metaKey || e.ctrlKey)'), 'Layout must handle Cmd/Ctrl shortcuts');
+  assert.ok(layout.includes("e.key >= '1' && e.key <= '7'"), 'Layout must handle Cmd/Ctrl+1..7');
+  assert.ok(layout.includes("e.key === ','"), 'Layout must handle Cmd/Ctrl+,');
+  assert.ok(layout.includes("e.key === '\\\\'"), 'Layout must handle Cmd/Ctrl+\\');
+  assert.ok(layout.includes('fine-pointer:inline'), 'Layout must use fine-pointer shortcut hints');
+  assert.ok(layout.includes('aria-keyshortcuts="Meta+Comma"'), 'Settings button must expose Meta+Comma');
+
+  // StrokeQuizCanvas + HanziLabPage: shared calibration, palm rejection, ResizeObserver, quizStartStrokeNum.
+  for (const rel of ['src/components/StrokeQuizCanvas.tsx', 'src/pages/HanziLabPage.tsx']) {
+    const src = read(rel);
+    assert.ok(src.includes('strokeCalibration.ts'), `${rel} must import shared strokeCalibration.ts`);
+    assert.ok(src.includes('updateDimensions'), `${rel} must resize the hanzi-writer SVG live`);
+    assert.ok(src.includes('ResizeObserver'), `${rel} must observe its canvas box with ResizeObserver`);
+    assert.ok(src.includes('quizStartStrokeNum'), `${rel} must resume/recalibrate mid-character via quizStartStrokeNum`);
+    assert.ok(src.includes('shouldBlockNonPenEvent'), `${rel} must enforce Pencil Only palm rejection`);
+    assert.ok(
+      src.includes("addEventListener('touchstart', handleTouchStart, { capture: true, passive: false })"),
+      `${rel} must bind capture-phase touchstart palm rejection`
+    );
+    assert.ok(
+      src.includes("removeEventListener('touchstart', handleTouchStart, { capture: true })"),
+      `${rel} must clean up the capture-phase touchstart listener`
+    );
+    assert.ok(
+      src.includes("addEventListener('mousedown', handleMouseDown, { capture: true })"),
+      `${rel} must bind capture-phase mousedown palm rejection`
+    );
+    assert.ok(
+      src.includes("addEventListener('pointerdown', handlePointerDown, { capture: true })"),
+      `${rel} must bind capture-phase pointerdown recalibration`
+    );
+  }
+  const stroke = read('src/components/StrokeQuizCanvas.tsx');
+  assert.ok(stroke.includes('Pencil Only'), 'StrokeQuizCanvas needs a Pencil Only control');
+  assert.ok(stroke.includes('penOnlyRef'), 'StrokeQuizCanvas must keep a ref for capture-phase listeners');
+
+  const hanziLab = read('src/pages/HanziLabPage.tsx');
+  assert.ok(hanziLab.includes('xl:max-w-[340px]'), 'HanziLab canvas must widen to 340px on xl iPad');
+  assert.ok(hanziLab.includes('@[860px]:order-3'), 'HanziLab must support left-handed rail order');
+  assert.ok(hanziLab.includes('@[1060px]:col-span-5'), 'HanziLab center canvas column must widen at 1060px containers');
+  assert.ok(hanziLab.includes('@[1060px]:col-span-4'), 'HanziLab details pane must narrow at 1060px containers');
+  assert.ok(hanziLab.includes('Pencil Only'), 'HanziLab needs a Pencil Only control');
+  assert.ok(
+    hanziLab.includes('Left-Handed') && hanziLab.includes('Right-Handed'),
+    'HanziLab needs a Left-Handed/Right-Handed toggle'
+  );
+  assert.ok(
+    !hanziLab.includes("e.pointerType === 'mouse' ? 1.3 : 1.05"),
+    'HanziLab must remove the old inverted pointer-leniency handler'
+  );
+});
+
+test('Phase 3 Wave 3B iPhone/iPad UX invariants: Review fold & dual-pane, Diagnostic pan-y brush, Workshop cards, Reader toolbar/inspector & Quiz navigator', () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+
+  // ReviewPage: xl dual-pane with single side Stroke Pad, compact density, sticky rating bar, fine-pointer hints.
+  const review = read('src/pages/ReviewPage.tsx');
+  assert.ok(review.includes("window.matchMedia('(min-width: 1280px)')"), 'ReviewPage must track xl via matchMedia');
+  assert.ok(review.includes('max-w-2xl xl:max-w-[1080px]'), 'ReviewPage root must widen on xl');
+  assert.ok(review.includes('text-4xl sm:text-6xl'), 'ReviewPage recognition Hanzi must scale down on phones');
+  assert.ok(review.includes('p-4 sm:p-6'), 'ReviewPage card must use compact padding');
+  assert.ok(review.includes('space-y-4 sm:space-y-5'), 'ReviewPage card must use compact vertical rhythm');
+  assert.ok(
+    review.includes(
+      'sticky z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--border)] shadow-[var(--shadow-popover)] p-2.5 sm:p-3 shell-desktop:bottom-[calc(0.75rem+var(--safe-bottom))]'
+    ),
+    'ReviewPage sticky bottom rating bar must match shell geometry'
+  );
+  assert.ok(review.includes('kb-open:bottom-[calc(var(--kb-inset)+0.5rem)]'), 'ReviewPage rating bar must clear the keyboard');
+  assert.ok(review.includes('grid grid-cols-2 sm:grid-cols-4 gap-2'), 'ReviewPage rating grid must stay 2-col on phones');
+  assert.ok(review.includes('showSideStrokePad'), 'ReviewPage must gate side pad on xl + track/canvas eligibility');
+  assert.ok(
+    review.includes('grid grid-cols-1 xl:grid-cols-12 gap-5 items-start') &&
+      review.includes('xl:col-span-7 min-w-0') &&
+      review.includes('xl:col-span-5 xl:sticky xl:top-[calc(var(--safe-top)+1rem)]'),
+    'ReviewPage must render xl 12-col dual-pane workspace'
+  );
+  assert.ok(review.includes('size={320}'), 'ReviewPage side Stroke Pad must host the single 320px canvas');
+  assert.ok(review.includes('size={200}') && review.includes('size={224}') && review.includes('size={184}'), 'ReviewPage must preserve compact inline canvases below xl');
+  assert.ok(review.includes('hidden fine-pointer:flex'), 'ReviewPage header shortcut legend must be fine-pointer gated');
+  assert.ok(review.includes('hidden fine-pointer:inline'), 'ReviewPage inline shortcut hints must be fine-pointer gated');
+  assert.ok(
+    review.includes('id="review-produce-pinyin"') &&
+      review.includes('inputMode="text"') &&
+      review.includes('enterKeyHint="done"'),
+    'ReviewPage pinyin input ergonomics must be preserved'
+  );
+
+  // DiagnosticPage: pan-y touch brush, pending touch tap/drag disambiguation, Done Painting, fine-pointer hints.
+  const diag = read('src/pages/DiagnosticPage.tsx');
+  assert.ok(diag.includes('touch-pan-y'), 'DiagnosticPage grid must allow vertical scroll while brushing');
+  assert.ok(!diag.includes('touch-none'), 'DiagnosticPage grid must not keep touch-none');
+  assert.ok(diag.includes('pendingTouchBrushRef'), 'DiagnosticPage must track pending touch brush gestures');
+  assert.ok(diag.includes('dy > 10 && dy > dx'), 'DiagnosticPage must cancel brush on vertical swipe');
+  assert.ok(diag.includes('dx >= 12 && dx > dy'), 'DiagnosticPage must arm brush on horizontal drag');
+  assert.ok(diag.includes('Done Painting'), 'DiagnosticPage brush helper must offer Done Painting');
+  assert.ok(
+    diag.includes('min-h-11 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] text-xs font-semibold text-[var(--ink)]'),
+    'DiagnosticPage Done Painting button must meet 44px target'
+  );
+  assert.ok(
+    diag.includes('Tap a character, drag sideways or with Apple Pencil to paint'),
+    'DiagnosticPage brush helper must explain tap/drag/scroll'
+  );
+  for (const key of ['[C]', '[Space]', '[R]', '[K]']) {
+    assert.ok(
+      diag.includes(`<span className="hidden fine-pointer:inline">${key}</span>`),
+      `DiagnosticPage ${key} shortcut hint must be fine-pointer gated`
+    );
+  }
+  assert.ok(diag.includes('@container space-y-3'), 'DiagnosticPage catalog must keep container wrapper');
+  assert.ok(diag.includes('@[860px]:grid-cols-6'), 'DiagnosticPage catalog must keep 6-col container grid');
+  assert.ok(!diag.includes('min-h-9'), 'DiagnosticPage must not introduce 36px targets');
+
+  // WorkshopPage: responsive measure-word table (md+) and stacked cards (<md).
+  const workshop = read('src/pages/WorkshopPage.tsx');
+  assert.ok(workshop.includes('hidden md:block overflow-x-auto'), 'Workshop measure-word table must be md+ only');
+  assert.ok(workshop.includes('w-full text-sm text-left border-collapse'), 'Workshop measure-word table must use text-sm');
+  assert.ok(workshop.includes('md:hidden space-y-2.5'), 'Workshop must render stacked measure-word cards on phones');
+  assert.ok(
+    workshop.includes('rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-1.5'),
+    'Workshop mobile measure-word cards must use the compact card recipe'
+  );
+  assert.ok(
+    workshop.includes('Typical Nouns') && workshop.includes('Slide / Exam Pitfall'),
+    'Workshop mobile cards must label nouns and pitfalls'
+  );
+  assert.ok(
+    !workshop.includes('min-h-[36px]') &&
+      !workshop.includes('min-h-[38px]') &&
+      !workshop.includes('min-w-7 min-h-9'),
+    'WorkshopPage must not retain sub-44px touch targets'
+  );
+
+  // ReaderPage: compact scrollable tabs, Aa popover layout/script groups, inline xl inspector, xl-hidden popover.
+  const reader = read('src/pages/ReaderPage.tsx');
+  assert.ok(
+    reader.includes('flex flex-wrap sm:flex-nowrap items-center justify-between gap-2'),
+    'Reader toolbar must stay single-row from sm up'
+  );
+  assert.ok(
+    reader.includes('flex-nowrap overflow-x-auto scrollbar-none'),
+    'Reader tablist must scroll horizontally on phones'
+  );
+  assert.ok(reader.includes('<span className="hidden xl:inline"> {tab.suffix}</span>'), 'Reader tab English suffix must stay compact until xl so 678–1024px fits on one row');
+  assert.ok(reader.includes('<span className="hidden xl:inline">Book</span>') && reader.includes('<span className="hidden xl:inline">Study</span>') && reader.includes('<span className="hidden xl:inline">English</span>'), 'Reader top-bar layout and English labels must stay compact until xl');
+  assert.ok(reader.includes('hidden sm:inline-flex'), 'Reader top-bar layout/script groups must hide below sm');
+  assert.ok(reader.includes('sm:hidden'), 'Reader Aa popover must host compact layout/script groups');
+  assert.ok(reader.includes('sm:hidden space-y-3 pb-3 border-b border-[var(--border)]'), 'Reader Aa compact groups need divider');
+  assert.ok(reader.includes('aria-label="Toggle English translations"'), 'Reader English toggle must be labelled');
+  assert.ok(
+    reader.includes('grid grid-cols-1 xl:grid-cols-[minmax(0,680px)_minmax(300px,1fr)] gap-6 items-start justify-center pb-28'),
+    'Reader must render xl reading + inspector grid'
+  );
+  assert.ok(reader.includes('aria-label="Word and Hanzi inspector"'), 'Reader needs an inline xl inspector');
+  assert.ok(reader.includes('xl:hidden'), 'Reader floating word popover must hide on xl');
+  assert.ok(reader.includes('renderWordInspectorContent'), 'Reader inspector content must be shared');
+  assert.ok(reader.includes('overscroll-contain'), 'Reader inspector must preserve overscroll containment');
+
+  // QuizPage: xl widened workspace, 44px question navigator, larger stroke canvases.
+  const quiz = read('src/pages/QuizPage.tsx');
+  assert.ok(quiz.includes("window.matchMedia('(min-width: 1280px)')"), 'QuizPage must track xl via matchMedia');
+  assert.ok(quiz.includes('xl:max-w-[1040px]'), 'QuizPage active workspace must widen on xl');
+  assert.ok(quiz.includes('isXlViewport'), 'QuizPage must expose isXlViewport state');
+  assert.ok(
+    quiz.includes('grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_280px] gap-5 items-start'),
+    'QuizPage must wrap question + bars + navigator in xl grid'
+  );
+  assert.ok(quiz.includes('aria-label="Question navigator"'), 'QuizPage needs an xl question navigator');
+  assert.ok(quiz.includes('hidden xl:block xl:sticky xl:top-[calc(var(--safe-top)+6rem)]'), 'QuizPage navigator must be sticky on xl');
+  assert.ok(quiz.includes('grid grid-cols-5 gap-1.5'), 'QuizPage navigator buttons must use a 5-col grid');
+  assert.ok(
+    quiz.includes('min-w-[44px] min-h-[44px] rounded-xl border text-xs font-mono font-semibold'),
+    'QuizPage navigator buttons must meet 44px touch targets'
+  );
+  assert.ok(quiz.includes("aria-current={isCurrent ? 'step' : undefined}"), 'QuizPage navigator must mark current step');
+  assert.ok(
+    quiz.includes('ring-2 ring-[var(--ink)] ring-offset-1'),
+    'QuizPage navigator must preserve checked status colors on the current step'
+  );
+  assert.ok(quiz.includes('goToQuestion(idx)'), 'QuizPage navigator must jump via goToQuestion');
+  assert.ok(quiz.includes('isXlViewport ? 312 : 208'), 'QuizPage pinyin-to-hanzi canvas must scale on xl');
+  assert.ok(quiz.includes('isXlViewport ? 312 : 216'), 'QuizPage stroke canvas must scale on xl');
+  assert.ok(
+    quiz.includes('data-exam-bar') &&
+      quiz.includes('var(--mobile-header-h)') &&
+      quiz.includes('kb-open:bottom-[calc(var(--kb-inset)+0.75rem)]'),
+    'QuizPage exam bar and keyboard-aware sticky bars must be preserved'
+  );
+});

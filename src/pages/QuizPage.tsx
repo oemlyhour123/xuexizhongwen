@@ -133,6 +133,19 @@ function formatCount(n: number): string {
   return new Intl.NumberFormat().format(n);
 }
 
+function useXlViewport() {
+  const [isXlViewport, setIsXlViewport] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(min-width: 1280px)');
+    const onChange = () => setIsXlViewport(mql.matches);
+    onChange();
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+  return isXlViewport;
+}
+
 function formatDuration(sec: number): string {
   if (sec < 60) return `${sec}s`;
   const m = Math.floor(sec / 60);
@@ -286,6 +299,7 @@ export function QuizPage({
 
   // Active quiz session state
   const [questionIndex, setQuestionIndex] = useState(0);
+  const isXlViewport = useXlViewport();
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const answersRef = useRef<Record<string, string>>({});
   answersRef.current = answers;
@@ -458,6 +472,11 @@ export function QuizPage({
     if (!question || !isChecked) return false;
     return computeQuizResult([question], answers).correct === 1;
   }, [question, isChecked, answers]);
+
+  const checkedOutcomes = useMemo(() => {
+    if (!activeQuiz) return {} as Record<string, boolean>;
+    return computeQuizResult(activeQuiz.questions, answers).questionResults;
+  }, [activeQuiz, answers]);
 
   const matchingRightOrder = useMemo(() => {
     if (!question || question.kind !== 'matching') return [] as string[];
@@ -2072,7 +2091,7 @@ export function QuizPage({
   const sectionMeta = question.hskSection ? HSK_SECTION_META[question.hskSection] : null;
 
   return (
-    <div className="max-w-[640px] mx-auto space-y-5">
+    <div className="max-w-[640px] xl:max-w-[1040px] mx-auto space-y-5">
       {/* Top navigation + progress */}
       {examMode ? (
         <div
@@ -2277,6 +2296,8 @@ export function QuizPage({
             </div>
           )}
 
+          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_280px] gap-5 items-start">
+          <div className="min-w-0 space-y-5">
           <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-5">
             {/* HSK section banner + part badge */}
             {(sectionMeta || question.hskPart) && (
@@ -2888,7 +2909,7 @@ export function QuizPage({
                   theme={settings.theme}
                   mode="recall"
                   maskTargetChars
-                  size={208}
+                  size={isXlViewport ? 312 : 208}
                   disabled={isChecked}
                   onComplete={(sum) => handleStrokeComplete(question, sum)}
                 />
@@ -2911,7 +2932,7 @@ export function QuizPage({
               theme={settings.theme}
               mode="recall"
               maskTargetChars
-              size={216}
+              size={isXlViewport ? 312 : 216}
               disabled={isChecked}
               onComplete={(sum) => handleStrokeComplete(question, sum)}
             />
@@ -3230,6 +3251,61 @@ export function QuizPage({
           </div>
         </div>
       )}
+          </div>
+
+          {/* xl Question Navigator */}
+          <aside
+            aria-label="Question navigator"
+            className="hidden xl:block xl:sticky xl:top-[calc(var(--safe-top)+6rem)] rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--ink-muted)]">Questions</div>
+              <div className="text-xs font-mono font-semibold tabular-nums text-[var(--ink-muted)]">
+                {formatCount(answeredCount)}/{formatCount(totalQuestions)}
+              </div>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {activeQuiz.questions.map((qItem, idx) => {
+                const isCurrent = idx === questionIndex;
+                const isItemChecked = !examMode && Boolean(checkedIds[qItem.id]);
+                const isItemAnswered = (answers[qItem.id] ?? '').trim().length > 0;
+                const isItemCorrect = isItemChecked && Boolean(checkedOutcomes[qItem.id]);
+                const stateLabel = isItemChecked
+                  ? isItemCorrect
+                    ? 'checked correct'
+                    : 'checked wrong'
+                  : isItemAnswered
+                    ? 'answered'
+                    : 'unanswered';
+                const stateClass = isItemChecked
+                  ? isItemCorrect
+                    ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                    : 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                  : isItemAnswered
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]';
+                return (
+                  <button
+                    key={qItem.id}
+                    type="button"
+                    onClick={() => goToQuestion(idx)}
+                    aria-current={isCurrent ? 'step' : undefined}
+                    aria-label={`Question ${idx + 1}: ${stateLabel}${isCurrent ? ' (current)' : ''}`}
+                    className={`min-w-[44px] min-h-[44px] rounded-xl border text-xs font-mono font-semibold transition-colors ${stateClass} ${
+                      isCurrent
+                        ? isItemChecked
+                          ? 'ring-2 ring-[var(--ink)] ring-offset-1 ring-offset-[var(--surface)]'
+                          : 'ring-2 ring-[var(--accent)] border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : ''
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+          </div>
     </div>
   );
 }
