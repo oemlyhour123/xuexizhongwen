@@ -167,6 +167,7 @@ export function WorkshopPage({
   const [editingOriginalInput, setEditingOriginalInput] = useState<string>('');
   const [expandedRecheckIds, setExpandedRecheckIds] = useState<Record<number, boolean>>({});
   const [undoToast, setUndoToast] = useState<{ id: number; targetWord: string } | null>(null);
+  const [zaojuMobilePane, setZaojuMobilePane] = useState<"write" | "notebook">("write");
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zaojuTextareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -292,6 +293,7 @@ export function WorkshopPage({
     setEditingOriginalInput(entry.previousInput ?? entry.input);
     setSavedMsg(null);
     setActiveIssueIdx(null);
+    setZaojuMobilePane('write');
     requestAnimationFrame(() => {
       zaojuTextareaRef.current?.focus();
     });
@@ -427,6 +429,7 @@ export function WorkshopPage({
     setAiResult(null);
     setActiveIssueIdx(null);
     setSubTab('zaoju');
+    setZaojuMobilePane('write');
     onStateChange?.({ lessonId: targetLesson.id, subTab: 'zaoju' });
   };
 
@@ -746,14 +749,14 @@ export function WorkshopPage({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Sub-navigation + Lesson Selector */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
             role="tablist"
             aria-label="Workshop sections"
-            className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] inline-flex flex-wrap gap-0.5"
+            className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] inline-flex flex-nowrap overflow-x-auto scrollbar-none max-w-full gap-0.5"
           >
             {(
               [
@@ -778,7 +781,7 @@ export function WorkshopPage({
                       reviewId: activeReviewId,
                     });
                   }}
-                  className={`min-h-[44px] px-3 rounded-lg text-xs transition-colors border ${
+                  className={`min-h-[44px] px-3 rounded-lg text-xs transition-colors border whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border-[var(--border)]'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border-transparent font-medium'
@@ -793,6 +796,7 @@ export function WorkshopPage({
 
         {subTab !== 'reviews' && (
           <LessonPicker
+            compact
             selectedLessonId={lessonId}
             onSelectLesson={(id) => {
               if (editingEntryId !== null) {
@@ -995,14 +999,47 @@ export function WorkshopPage({
 
       {/* TAB 2: 造句 WRITING COACH */}
       {subTab === 'zaoju' && (
+        <>
+        <div
+          role="tablist"
+          aria-label="Zaoju workspace panes"
+          className="lg:hidden grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)]"
+        >
+          {(
+            [
+              { id: 'write', label: 'Write 造句' },
+              { id: 'notebook', label: `Saved Notebook (${formatCount(activeZaojuEntries.length)})` },
+            ] as const
+          ).map((pane) => {
+            const active = zaojuMobilePane === pane.id;
+            return (
+              <button
+                key={pane.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setZaojuMobilePane(pane.id)}
+                className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {pane.label}
+              </button>
+            );
+          })}
+        </div>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 space-y-4">
+          <div
+            className={`${zaojuMobilePane === "write" ? "" : "hidden lg:block"} lg:col-span-7 space-y-4`}
+          >
             <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-4">
               <div>
                 <div className="text-xs font-semibold text-[var(--ink-muted)]">
                   Target Word (L{lesson.number} · {lesson.title})
                 </div>
-                <div className="flex flex-wrap gap-2 mt-2">
+                <div className="flex flex-nowrap sm:flex-wrap overflow-x-auto scrollbar-none gap-1.5 pb-1 mt-2">
                   {lesson.zaojuPrompts.map((pr, idx) => (
                     <button
                       key={pr.word}
@@ -1018,7 +1055,7 @@ export function WorkshopPage({
                         setActiveIssueIdx(null);
                         setShowModels(false);
                       }}
-                      className={`px-3 py-2 min-h-[44px] rounded-xl text-xs font-semibold border transition-colors ${
+                      className={`px-3 py-2 min-h-[44px] shrink-0 whitespace-nowrap rounded-xl text-xs font-semibold border transition-colors ${
                         idx === selectedPromptIdx
                           ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
                           : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
@@ -1253,7 +1290,9 @@ export function WorkshopPage({
           </div>
 
           {/* Right: Saved 造句 Notebook */}
-          <div className="lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-3">
+          <div
+            className={`${zaojuMobilePane === "notebook" ? "" : "hidden lg:block"} lg:col-span-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-3`}
+          >
             <h3 className="text-sm font-semibold">
               Saved 造句 Notebook ({formatCount(activeZaojuEntries.length)})
             </h3>
@@ -1452,6 +1491,7 @@ export function WorkshopPage({
             )}
           </div>
         </div>
+        </>
       )}
 
       {/* TAB 3: 想一想，说一说 SPEAKING PROMPTS */}

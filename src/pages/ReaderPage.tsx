@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  ChevronDown,
   Eye,
   EyeOff,
   Languages,
@@ -1268,9 +1269,10 @@ export function ReaderPage({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Lesson Picker */}
       <LessonPicker
+        compact
         selectedLessonId={lessonId}
         onSelectLesson={(id) => {
           stopPlayback();
@@ -2471,9 +2473,19 @@ export function ReaderPage({
         )}
 
         {/* End-of-Lesson Textbook Reference Sheet (生字 · 词语 · 句子) */}
+        <details className="group rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] overflow-hidden">
+          <summary className="min-h-[44px] px-4 py-3 cursor-pointer flex items-center justify-between gap-2 text-sm font-semibold text-[var(--ink)] select-none list-none [&::-webkit-details-marker]:hidden">
+            <span>
+              Lesson Reference · {lesson.hanzi.length} 生字 · {lesson.vocab.length} 词语 · Bridge
+            </span>
+            <ChevronDown
+              className="w-4 h-4 shrink-0 text-[var(--ink-muted)] transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </summary>
         <section
           aria-label="End-of-lesson reference sheet"
-          className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-4"
+          className="p-5 sm:p-6 space-y-4 border-t border-[var(--border)]"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-0.5">
@@ -3030,6 +3042,7 @@ export function ReaderPage({
             </div>
           )}
         </section>
+        </details>
 
         <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1 text-[0.6875rem] text-[var(--ink-muted)]">
           <summary className="cursor-pointer min-h-[44px] flex items-center text-xs font-medium text-[var(--ink)]">

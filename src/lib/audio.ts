@@ -25,6 +25,8 @@ export interface PlayMandarinAudioOptions {
   audioKey?: string;
   voice?: VoiceGender;
   rate?: number;
+  /** Suppress not-allowed/timeout feedback for auto-started playback (no user gesture yet). */
+  silentOnAutoplayBlock?: boolean;
   onProgress?: (info: AudioProgressInfo) => void;
   onStart?: () => void;
   onError?: (code: AudioErrorCode, message: string) => void;
@@ -37,6 +39,130 @@ export type AudioErrorCode =
   | 'timeout'
   | 'network';
 
+/** Window event emitted whenever audible playback fails in a user-visible way. */
+export const AUDIO_ERROR_EVENT = 'zhongwen5-audio-error';
+
+export interface AudioErrorDetail {
+  code: AudioErrorCode;
+  message: string;
+}
+
+export function emitAudioError(code: AudioErrorCode, message: string): void {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent<AudioErrorDetail>(AUDIO_ERROR_EVENT, { detail: { code, message } })
+    );
+  } catch {
+    // ignore environments without a functional window event target
+  }
+}
+
+/** iOS Eloquence / novelty voices to exclude whenever real Mandarin voices exist. */
+export const NOVELTY_VOICE_HINTS = [
+  'eddy',
+  'flo',
+  'grandma',
+  'grandpa',
+  'reed',
+  'rocko',
+  'sandy',
+  'shelley',
+  'albert',
+  'bahh',
+  'bells',
+  'boing',
+  'bubbles',
+  'cellos',
+  'jester',
+  'organ',
+  'superstar',
+  'trinoids',
+  'whisper',
+  'wobble',
+  'zarvox',
+] as const;
+
+const FEMALE_VOICE_HINTS = [
+  'tingting',
+  'ting-ting',
+  'meijia',
+  'sinji',
+  'sin-ji',
+  'lili',
+  'xiaoxiao',
+  'xiaoyi',
+  'yaoyao',
+  'huihui',
+  'yating',
+  'female',
+  'woman',
+];
+const MALE_VOICE_HINTS = [
+  'li-mu',
+  'limu',
+  'yu-shu',
+  'yushu',
+  'binbin',
+  'yunxi',
+  'yunjian',
+  'kangkang',
+  'yunyang',
+  'male',
+  'man',
+];
+
+function isNoveltyVoice(name: string): boolean {
+  const lower = name.toLowerCase();
+  return NOVELTY_VOICE_HINTS.some((h) => lower.includes(h));
+}
+
+function normalizeVoiceLang(lang: string): string {
+  return lang.replace(/_/g, '-').toLowerCase();
+}
+
+export function pickZhVoiceFromList<
+  T extends Pick<SpeechSynthesisVoice, 'name' | 'lang'> & { localService?: boolean },
+>(voices: readonly T[], gender: VoiceGender): T | null {
+  const zhVoices = voices.filter((v) => normalizeVoiceLang(v.lang).startsWith('zh'));
+  if (zhVoices.length === 0) return null;
+  const nonNovelty = zhVoices.filter((v) => !isNoveltyVoice(v.name));
+  const usable = nonNovelty.length > 0 ? nonNovelty : zhVoices;
+  const localVoices = usable.filter((v) => v.localService === true);
+  const servicePool = localVoices.length > 0 ? localVoices : usable;
+  const zhCn = servicePool.filter((v) => {
+    const lang = normalizeVoiceLang(v.lang);
+    return lang.includes('cn') || lang.includes('hans');
+  });
+  const pool = zhCn.length > 0 ? zhCn : servicePool;
+  const targetHints = gender === 'female' ? FEMALE_VOICE_HINTS : MALE_VOICE_HINTS;
+  const matched = pool.find((v) => targetHints.some((h) => v.name.toLowerCase().includes(h)));
+  if (matched) return matched;
+  return gender === 'male' && pool.length > 1 ? pool[1] : pool[0];
+}
+
+export function getMandarinVoiceCount(): number {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return 0;
+  try {
+    const zhVoices = window.speechSynthesis
+      .getVoices()
+      .filter((v) => normalizeVoiceLang(v.lang).startsWith('zh'));
+    const nonNovelty = zhVoices.filter((v) => !isNoveltyVoice(v.name));
+    return nonNovelty.length > 0 ? nonNovelty.length : zhVoices.length;
+  } catch {
+    return 0;
+  }
+}
+
+export function isAppleWebKit(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isAppleWebKit = /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Android/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isIPadOS = /Macintosh/i.test(ua) && (navigator.maxTouchPoints ?? 0) > 1;
+  return isAppleWebKit && (isIOS || isIPadOS);
+}
+
 // Keep active audio & utterance pinned at module scope to prevent Chrome GC mid-sentence cutoff
 let activeAudioEl: HTMLAudioElement | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
@@ -46,11 +172,180 @@ let activeOnError: ((code: AudioErrorCode, message: string) => void) | null = nu
 let audioLifecycleBound = false;
 const timingManifestCache = new Map<string, KaraokeTimingManifest | null>();
 const failedAudioUrls = new Set<string>();
+const failedAudioAttempts = new Map<string, number>();
+const unavailableAudioBases = new Set<string>();
+const baseFailureCounts = new Map<string, number>();
+const MAX_REMOTE_CLIP_FAILURES = 2;
+let localAudioAvailable = false;
+let localAudioProbeStarted = false;
+let mobileAudioUnlocked = false;
+let audioCtxUnlocked = false;
+let sharedAudioEl: HTMLAudioElement | null = null;
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function hasExplicitAudioBase(): boolean {
+  const raw = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_AUDIO_BASE_URL : undefined;
+  return Boolean((raw ?? '').trim());
+}
+
+export function shouldAttemptClipForBase(
+  audioKey: string | undefined,
+  baseUrl: string,
+  hasExplicitBase: boolean,
+  localProbeReady: boolean,
+  baseUnavailable: boolean
+): boolean {
+  if (!audioKey || !baseUrl || baseUnavailable) return false;
+  return hasExplicitBase ? true : localProbeReady;
+}
+
+function getSharedAudioElement(): HTMLAudioElement {
+  if (!sharedAudioEl) {
+    sharedAudioEl = new Audio();
+    sharedAudioEl.preload = 'auto';
+    try {
+      sharedAudioEl.setAttribute('playsinline', 'true');
+      sharedAudioEl.setAttribute('webkit-playsinline', 'true');
+    } catch {
+      // ignore attribute failures on non-DOM audio shims
+    }
+  }
+  return sharedAudioEl;
+}
+
+/**
+ * Unlock HTMLAudio + AudioContext + speechSynthesis voices on the first user gesture
+ * without queueing any dummy speech utterance (which can jam AVSpeechSynthesizer on iOS).
+ */
+export function unlockMobileAudio(): void {
+  if (typeof window === 'undefined') return;
+  if ('speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.getVoices();
+      if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+    } catch {
+      // ignore speech synthesis unlock failures
+    }
+  }
+  if (!audioCtxUnlocked) {
+    audioCtxUnlocked = true;
+    try {
+      const Ctx =
+        window.AudioContext ||
+        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (Ctx) {
+        const ctx = new Ctx();
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        const buffer = ctx.createBuffer(1, 1, 22050);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        source.start(0);
+      }
+    } catch {
+      // ignore Web Audio unlock failures
+    }
+  }
+  if (!mobileAudioUnlocked && !activeAudioEl && typeof Audio !== 'undefined') {
+    mobileAudioUnlocked = true;
+    try {
+      const el = getSharedAudioElement();
+      el.muted = true;
+      if (!el.src) el.src = SILENT_WAV_DATA_URI;
+      try {
+        el.currentTime = 0;
+      } catch {
+        // ignore seek errors before metadata loads
+      }
+      const p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      // ignore unlock failures
+    }
+  }
+}
+
+export function shouldAttemptRemoteClip(src: string): boolean {
+  if (!src) return false;
+  if (failedAudioUrls.has(src)) return false;
+  return (failedAudioAttempts.get(src) ?? 0) < MAX_REMOTE_CLIP_FAILURES;
+}
+
+function recordRemoteClipFailure(src: string, baseUrl?: string): void {
+  const next = (failedAudioAttempts.get(src) ?? 0) + 1;
+  failedAudioAttempts.set(src, next);
+  if (next >= MAX_REMOTE_CLIP_FAILURES) failedAudioUrls.add(src);
+  if (baseUrl) {
+    const baseNext = (baseFailureCounts.get(baseUrl) ?? 0) + 1;
+    baseFailureCounts.set(baseUrl, baseNext);
+    if (baseNext >= MAX_REMOTE_CLIP_FAILURES) unavailableAudioBases.add(baseUrl);
+  }
+}
+
+export async function probeLocalAudioAvailability(
+  src: string,
+  timeoutMs = 1200
+): Promise<boolean> {
+  if (!src || typeof fetch !== 'function') return false;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller !== null
+        ? setTimeout(() => controller.abort(), Math.max(200, timeoutMs))
+        : null;
+    try {
+      const res = await fetch(src, {
+        method: 'HEAD',
+        signal: controller?.signal,
+      });
+      if (!res.ok) return false;
+      const contentType = (res.headers?.get('content-type') || '').toLowerCase();
+      return contentType.includes('audio');
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function cancelSpeechIfActive(): boolean {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+  try {
+    const synth = window.speechSynthesis;
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+      return true;
+    }
+  } catch {
+    // ignore engines without cancel support
+  }
+  return false;
+}
 
 function ensureAudioLifecycleListeners(): void {
   if (audioLifecycleBound) return;
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   audioLifecycleBound = true;
+  if (!hasExplicitAudioBase() && !localAudioProbeStarted) {
+    localAudioProbeStarted = true;
+    void probeLocalAudioAvailability(audioClipUrl('female', 'l1-m1', '/audio')).then((ok) => {
+      localAudioAvailable = ok;
+    });
+  }
+  const warmVoicesOnce = () => {
+    if ('speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.getVoices();
+      } catch {
+        // ignore voice warm failures
+      }
+    }
+  };
+  window.addEventListener('pointerdown', warmVoicesOnce, { once: true, passive: true });
   const handleBackground = () => {
     if (!hasActiveSpeech()) return;
     const notify = activeOnError;
@@ -110,7 +405,7 @@ export function hasActiveSpeech(): boolean {
   return Boolean(activeAudioEl || activeUtterance);
 }
 
-export function stopAllAudio(): void {
+function stopAllAudioInternal(): boolean {
   activeToken += 1;
   runActiveCleanup();
   activeOnError = null;
@@ -124,30 +419,18 @@ export function stopAllAudio(): void {
     }
     activeAudioEl = null;
   }
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
-  }
+  const didCancelSpeech = cancelSpeechIfActive();
   activeUtterance = null;
+  return didCancelSpeech;
+}
+
+export function stopAllAudio(): void {
+  void stopAllAudioInternal();
 }
 
 function pickZhVoice(gender: VoiceGender): SpeechSynthesisVoice | null {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  const zhVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('zh'));
-  if (zhVoices.length === 0) return null;
-
-  const zhCn = zhVoices.filter(
-    (v) => v.lang.toLowerCase().includes('cn') || v.lang.toLowerCase().includes('hans')
-  );
-  const pool = zhCn.length > 0 ? zhCn : zhVoices;
-
-  const femaleHints = ['xiaoxiao', 'tingting', 'yaoyao', 'huihui', 'meijia', 'female', 'woman'];
-  const maleHints = ['yunxi', 'yunjian', 'kangkang', 'yunyang', 'male', 'man'];
-  const targetHints = gender === 'female' ? femaleHints : maleHints;
-
-  const matched = pool.find((v) => targetHints.some((h) => v.name.toLowerCase().includes(h)));
-  if (matched) return matched;
-  return gender === 'male' && pool.length > 1 ? pool[1] : pool[0];
+  return pickZhVoiceFromList(window.speechSynthesis.getVoices(), gender);
 }
 
 function speakWithWebSpeech(
@@ -155,6 +438,7 @@ function speakWithWebSpeech(
   voice: VoiceGender,
   rate: number,
   token: number,
+  didCancelSpeech: boolean,
   hooks: {
     onStart?: () => void;
     onProgress?: (charIndex: number, timingSource: 'boundary' | 'estimate') => void;
@@ -167,12 +451,11 @@ function speakWithWebSpeech(
       resolve();
       return;
     }
-    window.speechSynthesis.cancel();
     const utt = new SpeechSynthesisUtterance(text);
     utt.lang = 'zh-CN';
     const clampedRate = Math.min(1.5, Math.max(0.6, rate));
     utt.rate = clampedRate;
-    utt.pitch = voice === 'male' ? 0.92 : 1.04;
+    utt.pitch = isAppleWebKit() ? 1.0 : voice === 'male' ? 0.92 : 1.04;
 
     const chosen = pickZhVoice(voice);
     if (chosen) utt.voice = chosen;
@@ -180,6 +463,8 @@ function speakWithWebSpeech(
     let resolved = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     let startWatchdog: ReturnType<typeof setTimeout> | null = null;
+    let maxFinishTimer: ReturnType<typeof setTimeout> | null = null;
+    let speakTimer: ReturnType<typeof setTimeout> | null = null;
     let startedAt = 0;
     let lastBoundary: { charIndex: number; at: number } | null = null;
     let reportedChar = 0;
@@ -194,6 +479,14 @@ function speakWithWebSpeech(
       if (startWatchdog !== null) {
         clearTimeout(startWatchdog);
         startWatchdog = null;
+      }
+      if (maxFinishTimer !== null) {
+        clearTimeout(maxFinishTimer);
+        maxFinishTimer = null;
+      }
+      if (speakTimer !== null) {
+        clearTimeout(speakTimer);
+        speakTimer = null;
       }
     };
     const finish = () => {
@@ -227,24 +520,16 @@ function speakWithWebSpeech(
       finish();
     };
 
-    // If the engine is blocked (e.g. no voices or autoplay restriction) resolve instead of hanging.
-    startWatchdog = setTimeout(() => {
+    const beginStarted = () => {
       if (resolved || startedAt !== 0) return;
-      hooks.onError?.('timeout', 'Voice did not start in time. Tap Play to retry.');
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore cancellation failures
-      }
-      finish();
-    }, 2500);
-
-    utt.onstart = () => {
-      if (activeToken !== token) return;
       startedAt = performance.now();
       hooks.onStart?.();
       reportChar(0);
-      stopTimer();
+      if (startWatchdog !== null) {
+        clearTimeout(startWatchdog);
+        startWatchdog = null;
+      }
+      if (timer !== null) clearInterval(timer);
       timer = setInterval(() => {
         if (activeToken !== token) {
           stopTimer();
@@ -259,6 +544,29 @@ function speakWithWebSpeech(
         const estimated = frac * text.length;
         reportChar(Math.max(lastBoundary?.charIndex ?? 0, estimated));
       }, 90);
+      // Safety net: some engines never fire `end`; resolve after a generous ceiling.
+      maxFinishTimer = setTimeout(() => finish(), estDurationMs * 3 + 4000);
+    };
+
+    // If the engine is blocked (e.g. no voices or autoplay restriction) resolve instead of hanging.
+    startWatchdog = setTimeout(() => {
+      if (resolved || startedAt !== 0) return;
+      try {
+        if (window.speechSynthesis.speaking) {
+          beginStarted();
+          return;
+        }
+      } catch {
+        // fall through to timeout handling
+      }
+      hooks.onError?.('timeout', 'Voice did not start in time. Tap Play to retry.');
+      cancelSpeechIfActive();
+      finish();
+    }, 4500);
+
+    utt.onstart = () => {
+      if (activeToken !== token) return;
+      beginStarted();
     };
     utt.onboundary = (ev) => {
       if (activeToken !== token) return;
@@ -294,19 +602,50 @@ function speakWithWebSpeech(
       }
       finish();
     };
-    try {
-      window.speechSynthesis.speak(utt);
-    } catch {
-      finish();
+    const startSpeaking = () => {
+      if (resolved || activeToken !== token) return;
+      try {
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+        window.speechSynthesis.speak(utt);
+      } catch {
+        finish();
+      }
+    };
+    // Apple WebKit drops utterances queued in the same tick as a cancel() call,
+    // so wait briefly ONLY when an active utterance was actually canceled.
+    const speakDelayMs = didCancelSpeech && isAppleWebKit() ? 50 : 0;
+    if (speakDelayMs > 0) {
+      speakTimer = setTimeout(() => {
+        speakTimer = null;
+        startSpeaking();
+      }, speakDelayMs);
+    } else {
+      startSpeaking();
     }
   });
 }
 
 export async function playMandarinAudio(options: PlayMandarinAudioOptions): Promise<void> {
-  const { text, audioKey, voice = 'female', rate = 1.0, onProgress, onStart, onError } = options;
+  const {
+    text,
+    audioKey,
+    voice = 'female',
+    rate = 1.0,
+    silentOnAutoplayBlock = false,
+    onProgress,
+    onStart,
+    onError,
+  } = options;
   ensureAudioLifecycleListeners();
-  stopAllAudio();
+  unlockMobileAudio();
+  const didCancelSpeech = stopAllAudioInternal();
   const token = activeToken;
+
+  const handleError = (code: AudioErrorCode, message: string) => {
+    if (silentOnAutoplayBlock && (code === 'not-allowed' || code === 'timeout')) return;
+    onError?.(code, message);
+    if (code !== 'interrupted') emitAudioError(code, message);
+  };
 
   const reportFraction = (fraction: number) => {
     if (!onProgress || activeToken !== token) return;
@@ -318,7 +657,16 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   if (audioKey && typeof window !== 'undefined') {
     const baseUrl = resolveAudioBaseUrl();
     const src = audioClipUrl(voice, audioKey, baseUrl);
-    if (!failedAudioUrls.has(src)) {
+    if (
+      shouldAttemptClipForBase(
+        audioKey,
+        baseUrl,
+        hasExplicitAudioBase(),
+        localAudioAvailable,
+        unavailableAudioBases.has(baseUrl)
+      ) &&
+      shouldAttemptRemoteClip(src)
+    ) {
       let timingManifest: KaraokeTimingManifest | null = null;
       void loadTimingManifest(voice, audioKey, baseUrl).then((m) => {
         timingManifest = m;
@@ -338,18 +686,22 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
         }
         reportFraction(clamped);
       };
+      let blockedByAutoplay = false;
       const played = await new Promise<boolean>((resolve) => {
-        const el = new Audio();
-        if (/^https?:\/\//i.test(src)) {
-          el.crossOrigin = 'anonymous';
-        }
+        const el = getSharedAudioElement();
+        el.onplaying = null;
+        el.ontimeupdate = null;
+        el.onended = null;
+        el.onerror = null;
+        el.onpause = null;
+        el.muted = false;
         el.src = src;
         el.playbackRate = rate;
         if ('preservesPitch' in el) {
           (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
         }
         activeAudioEl = el;
-        activeOnError = onError ?? null;
+        activeOnError = handleError;
 
         let done = false;
         let fallbackTimer: ReturnType<typeof setInterval> | null = null;
@@ -369,7 +721,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
           done = true;
           stopFallback();
           if (markFailed && activeToken === token) {
-            failedAudioUrls.add(src);
+            recordRemoteClipFailure(src, baseUrl);
           }
           if (activeToken === token) {
             activeAudioEl = null;
@@ -386,6 +738,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
 
         el.onplaying = () => {
           if (activeToken !== token) return;
+          baseFailureCounts.set(baseUrl, 0);
           onStart?.();
           stopFallback();
           fallbackStart = performance.now();
@@ -410,23 +763,32 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
         el.onerror = () => finish(false, true);
         el.onpause = () => {
           if (!el.ended && !done && activeToken === token) {
-            onError?.('interrupted', 'Audio playback was paused by the system.');
+            handleError('interrupted', 'Audio playback was paused by the system.');
             finish(true, false);
           }
         };
         el.play().catch((err) => {
-          const isAbort = err instanceof DOMException && err.name === 'AbortError';
+          const name = err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
+          const isAbort = name === 'AbortError';
+          const isNotAllowed = name === 'NotAllowedError';
+          if (isNotAllowed) {
+            blockedByAutoplay = true;
+            handleError('not-allowed', 'Audio playback was blocked. Tap Play to allow sound.');
+            finish(false, false);
+            return;
+          }
           finish(false, !isAbort && activeToken === token);
         });
       });
-      if (played || activeToken !== token) return;
+      if (blockedByAutoplay || activeToken !== token) return;
+      if (played) return;
     }
   }
 
   if (activeToken !== token) return;
-  await speakWithWebSpeech(text, voice, rate, token, {
+  await speakWithWebSpeech(text, voice, rate, token, didCancelSpeech, {
     onStart,
-    onError,
+    onError: handleError,
     onProgress: onProgress
       ? (charIndex, timingSource) => {
           if (activeToken !== token) return;

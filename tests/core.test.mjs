@@ -3749,3 +3749,405 @@ test('Phase 4 iPhone/iPad UX invariants: touch tooltips, token hit expanders, un
     );
   }
 });
+
+test('Wave A: phone audio reliability helpers, guarded speech synthesis & voice test controls', async () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+  const audioSrc = read('src/lib/audio.ts');
+  const audioMod = await import('../src/lib/audio.ts');
+
+  assert.ok(audioMod.NOVELTY_VOICE_HINTS.includes('eddy'), 'novelty voice hints include Eddy');
+  assert.ok(audioMod.NOVELTY_VOICE_HINTS.includes('flo'), 'novelty voice hints include Flo');
+  assert.equal(typeof audioMod.pickZhVoiceFromList, 'function');
+  const voices = [
+    { name: 'Samantha', lang: 'en-US', localService: true },
+    { name: 'Eddy (Chinese (China mainland))', lang: 'zh_CN', localService: true },
+    { name: 'Flo (Chinese (China mainland))', lang: 'zh_CN', localService: true },
+    { name: 'Tingting', lang: 'zh_CN', localService: true },
+    { name: 'Li-Mu', lang: 'zh_CN', localService: true },
+    { name: 'Microsoft Xiaoxiao Online', lang: 'zh-CN', localService: false },
+  ];
+  assert.equal(audioMod.pickZhVoiceFromList(voices, 'female')?.name, 'Tingting');
+  assert.equal(audioMod.pickZhVoiceFromList(voices, 'male')?.name, 'Li-Mu');
+  assert.equal(
+    audioMod.pickZhVoiceFromList([voices[0], voices[5]], 'female')?.name,
+    'Microsoft Xiaoxiao Online'
+  );
+  assert.equal(audioMod.pickZhVoiceFromList([voices[0]], 'female'), null);
+  assert.equal(audioMod.getMandarinVoiceCount(), 0, 'voice count is safe without window');
+  assert.equal(audioMod.shouldAttemptRemoteClip(''), false);
+  assert.equal(
+    audioMod.shouldAttemptClipForBase('l1-m1', '/audio', false, false, false),
+    false,
+    'default /audio must wait for local probe confirmation before async fetch'
+  );
+  assert.equal(
+    audioMod.shouldAttemptClipForBase('l1-m1', 'https://cdn.example/audio', true, false, false),
+    true,
+    'explicit VITE_AUDIO_BASE_URL may attempt immediately'
+  );
+  assert.equal(
+    audioMod.shouldAttemptClipForBase('l1-m1', '/audio', false, true, false),
+    true,
+    'default /audio may attempt once local probe confirms audio content-type'
+  );
+  assert.equal(
+    audioMod.shouldAttemptClipForBase('l1-m1', 'https://cdn.example/audio', true, true, true),
+    false,
+    'unavailable audio base must short-circuit synchronously'
+  );
+  assert.equal(await audioMod.probeLocalAudioAvailability(''), false);
+  assert.equal(typeof audioMod.emitAudioError, 'function');
+  assert.equal(typeof audioMod.unlockMobileAudio, 'function');
+  assert.equal(typeof audioMod.isAppleWebKit(), 'boolean');
+
+  assert.ok(audioSrc.includes('AUDIO_ERROR_EVENT'), 'audio.ts defines a global audio error event');
+  assert.ok(audioSrc.includes('silentOnAutoplayBlock'), 'audio options support silentOnAutoplayBlock');
+  assert.ok(audioSrc.includes('new CustomEvent'), 'audio errors are emitted as CustomEvent');
+  assert.ok(
+    audioSrc.includes('didCancelSpeech && isAppleWebKit() ? 50 : 0'),
+    'Apple WebKit waits 50ms only when a previous utterance was canceled'
+  );
+  assert.ok(audioSrc.includes('speechSynthesis.resume()'), 'speechSynthesis resumes when paused');
+  assert.ok(audioSrc.includes('isAppleWebKit() ? 1.0'), 'Apple WebKit pins pitch to 1.0');
+  assert.ok(
+    !audioSrc.includes("new SpeechSynthesisUtterance(' ')"),
+    'unlockMobileAudio must not queue a dummy SpeechSynthesisUtterance'
+  );
+  assert.ok(audioSrc.includes('4500'), 'speech start watchdog is 4500ms');
+  assert.ok(audioSrc.includes('if (window.speechSynthesis.speaking)'), 'watchdog accepts speaking engine');
+  assert.ok(!audioSrc.includes('el.crossOrigin ='), 'remote clips must not force crossOrigin');
+
+  const review = read('src/pages/ReviewPage.tsx');
+  assert.ok(
+    (review.match(/silentOnAutoplayBlock: true/g) || []).length >= 2,
+    'ReviewPage auto playback calls must suppress autoplay-block toasts'
+  );
+
+  const layout = read('src/components/Layout.tsx');
+  for (const needle of [
+    'AUDIO_ERROR_EVENT',
+    'unlockMobileAudio',
+    'getMandarinVoiceCount',
+    'Test Voice',
+    'Dismiss',
+    'Test Mandarin Voice',
+    'kb-open:hidden',
+    'immersive:hidden',
+    'var(--main-left-offset)',
+  ]) {
+    assert.ok(layout.includes(needle), `Layout must include ${needle}`);
+  }
+  assert.ok(
+    !layout.includes('md:flex-row') && !layout.includes('md:hidden') && !layout.includes('md:h-screen'),
+    'Layout must not reintroduce md: viewport layout toggles'
+  );
+});
+
+test('Wave A: Hanzi Lab per-word example sentences cover every Book 5 compound & character + Zaoju preview', async () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+  const { COMPOUND_EXAMPLE_SENTENCES } = await import('../src/data/compoundExampleSentences.ts');
+  const {
+    getWordExampleSentence,
+    hasDirectWordSentence,
+    getWordPinyin,
+    getWordTones,
+  } = await import('../src/lib/hanziWordSentences.ts');
+
+  const compounds = new Set();
+  const chars = new Set();
+  for (const lesson of ALL_LESSONS) {
+    for (const h of [...lesson.hanzi, ...(lesson.readingHanzi ?? [])]) {
+      chars.add(h.char);
+      for (const comp of h.compounds ?? []) compounds.add(comp.word);
+    }
+  }
+  assert.ok(compounds.size >= 481, `expected >= 481 unique Book 5 compounds, got ${compounds.size}`);
+  assert.ok(chars.size >= 226, `expected >= 226 unique Book 5 characters, got ${chars.size}`);
+
+  for (const [word, sentence] of Object.entries(COMPOUND_EXAMPLE_SENTENCES)) {
+    assert.ok(sentence.includes(word), `curated sentence for ${word} must contain the exact word`);
+    assert.ok(
+      (sentence.match(/\p{Script=Han}/gu) ?? []).length >= 6,
+      `curated sentence for ${word} must be a full sentence`
+    );
+  }
+
+  for (const word of compounds) {
+    const hit = getWordExampleSentence(word, { fallbackChar: false });
+    assert.ok(hit, `missing direct example sentence for compound ${word}`);
+    assert.ok(hit.sentence.includes(word), `sentence for ${word} must contain the word verbatim`);
+    assert.ok(hit.pinyin.length > 0 && hit.sentencePinyin.length > 0);
+  }
+  for (const ch of chars) {
+    const hit = getWordExampleSentence(ch, { fallbackChar: false });
+    assert.ok(hit, `missing direct example sentence for character ${ch}`);
+    assert.ok(hit.sentence.includes(ch));
+    assert.ok(hasDirectWordSentence(ch));
+  }
+
+  const fallback = getWordExampleSentence('龘超', { lessonId: 'lesson-1' });
+  assert.ok(fallback && fallback.source === 'fallback-char' && fallback.sentence.includes('超'));
+  assert.equal(getWordPinyin('超'), 'chāo');
+  assert.deepEqual(getWordTones('超'), [1]);
+
+  const hanziLab = read('src/pages/HanziLabPage.tsx');
+  for (const needle of [
+    'zaojuEntries?: ZaojuEntry[]',
+    'hidden @[860px]:block',
+    'entry.contentRect.width < 16',
+    'getWordExampleSentence',
+    'ToneColoredWord',
+    'lintZaojuSentence',
+    'db.zaojuEntries.add',
+    "logStudyActivity('zaoju-' + activeLesson.id, 'output', 20, 3)",
+    'toggleZaojuPinToFsrs',
+    'deleteZaojuEntry',
+    'previewWord',
+  ]) {
+    assert.ok(hanziLab.includes(needle), `HanziLabPage must include ${needle}`);
+  }
+  assert.equal(
+    (hanziLab.match(/id="hanzi-pinyin-input"/g) || []).length,
+    1,
+    'HanziLab must keep a single always-mounted pinyin input'
+  );
+  assert.equal(
+    (hanziLab.match(/id="hanzi-preview-zaoju-input"/g) || []).length,
+    1,
+    'HanziLab must keep a single always-mounted zaoju input'
+  );
+  const zaojuIdx = hanziLab.indexOf('id="hanzi-preview-zaoju-input"');
+  const zaojuChunk = hanziLab.slice(zaojuIdx, zaojuIdx + 750);
+  assert.ok(
+    zaojuChunk.includes('inputMode="text"') &&
+      zaojuChunk.includes('enterKeyHint="done"') &&
+      zaojuChunk.includes('lang="zh-CN"') &&
+      zaojuChunk.includes('text-base'),
+    'HanziLab zaoju input must set inputMode="text", enterKeyHint="done", lang="zh-CN", and text-base (16px)'
+  );
+
+  const app = read('src/App.tsx');
+  assert.ok(app.includes('zaojuEntries={zaojuEntries.filter((e) => !e.deletedAt)}'));
+
+  const sentencesSrc = read('src/lib/hanziWordSentences.ts');
+  assert.ok(!/^\s*(window|document)\./m.test(sentencesSrc), 'hanziWordSentences must be Node-safe');
+});
+
+test('Wave B: low-scroll focus UX across LessonPicker, Layout, Dashboard, Reader, Workshop, Diagnostic & HanziLab', () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+
+  // LessonPicker: compact mobile Prev/Select/Next bar + single-row scrollable md+ strips.
+  const picker = read('src/components/LessonPicker.tsx');
+  for (const needle of [
+    'ALL_LESSONS',
+    'ChevronLeft',
+    'ChevronRight',
+    'md:hidden',
+    'aria-label="Select lesson"',
+    'aria-label="Previous lesson"',
+    'aria-label="Next lesson"',
+    '<optgroup key={unit.id} label={unit.titleZh}>',
+    'flex-nowrap overflow-x-auto scrollbar-none',
+    'shrink-0 whitespace-nowrap',
+  ]) {
+    assert.ok(picker.includes(needle), `LessonPicker must include ${needle}`);
+  }
+  const selectIdx = picker.indexOf('aria-label="Select lesson"');
+  const selectChunk = picker.slice(selectIdx, selectIdx + 500);
+  assert.ok(
+    selectChunk.includes('min-h-[44px]') &&
+      selectChunk.includes('text-base') &&
+      selectChunk.includes('flex-1 min-w-0') &&
+      selectChunk.includes('<optgroup'),
+    'LessonPicker mobile select must be 44px tall with base 16px text and unit optgroups'
+  );
+  assert.ok(
+    picker.indexOf('aria-label="Previous lesson"') < selectIdx &&
+      picker.indexOf('aria-label="Next lesson"') > selectIdx,
+    'LessonPicker mobile bar must place Prev and Next around the lesson select'
+  );
+
+  // Layout: tighter vertical rhythm while preserving xl max widths.
+  const layout = read('src/components/Layout.tsx');
+  assert.ok(layout.includes('py-3 sm:py-4'), 'Layout immersive main must use py-3 sm:py-4');
+  assert.ok(layout.includes('py-3 sm:py-5'), 'Layout standard main must use py-3 sm:py-5');
+  assert.ok(
+    layout.includes('xl:max-w-[1120px]') && layout.includes('xl:max-w-[1200px]'),
+    'Layout must keep wide xl canvases'
+  );
+
+  // Dashboard: focus-first view switcher, hidden-not-unmounted panels, Book 5 resets view.
+  const dash = read('src/pages/Dashboard.tsx');
+  assert.ok(
+    dash.includes('const [dashboardView, setDashboardView] = useState<"lessons" | "progress">("lessons")'),
+    'Dashboard must default to the lessons/review view'
+  );
+  assert.ok(
+    dash.includes('aria-label="Dashboard sections"') &&
+      dash.includes('role="tablist"'),
+    'Dashboard must expose a section switcher tablist'
+  );
+  assert.ok(
+    dash.includes('Lessons & Review') && dash.includes('Progress & Series'),
+    'Dashboard switcher must label both views'
+  );
+  assert.ok(
+    dash.includes('dashboardView === "progress" ? "" : "hidden"') &&
+      dash.includes('dashboardView === "lessons" ? "" : "hidden"'),
+    'Dashboard must hide inactive panels with CSS instead of unmounting them'
+  );
+  const book5BranchIdx = dash.indexOf('if (b === 5)');
+  const book5Branch = dash.slice(book5BranchIdx, book5BranchIdx + 450);
+  assert.ok(
+    book5BranchIdx !== -1 &&
+      book5Branch.indexOf("setDashboardView('lessons')") !== -1 &&
+      book5Branch.indexOf("setDashboardView('lessons')") <
+        book5Branch.indexOf("getElementById('book5-curriculum')"),
+    'Dashboard Book 5 shelf click must switch to lessons view before scrolling to #book5-curriculum'
+  );
+
+  // Reader: compact picker, tighter spacing, collapsible reference sheet.
+  const reader = read('src/pages/ReaderPage.tsx');
+  const readerPickerIdx = reader.indexOf('<LessonPicker');
+  assert.ok(
+    reader.slice(readerPickerIdx, readerPickerIdx + 80).includes('compact'),
+    'Reader must pass compact to LessonPicker'
+  );
+  assert.ok(reader.includes('<div className="space-y-3.5">'), 'Reader root must use space-y-3.5');
+  assert.ok(
+    reader.includes(
+      'Lesson Reference · {lesson.hanzi.length} 生字 · {lesson.vocab.length} 词语 · Bridge'
+    ),
+    'Reader reference summary must show the compact Lesson Reference label'
+  );
+  const refSummaryIdx = reader.indexOf('Lesson Reference · {lesson.hanzi.length}');
+  const refDetailsStart = reader.lastIndexOf('<details', refSummaryIdx);
+  const refDetailsEnd = reader.indexOf('</details>', refSummaryIdx);
+  assert.ok(
+    refDetailsStart !== -1 &&
+      reader.slice(refDetailsStart, refSummaryIdx).includes('min-h-[44px]') &&
+      reader.slice(refDetailsStart, refSummaryIdx).includes('overflow-hidden') &&
+      refDetailsEnd !== -1 &&
+      reader.slice(refSummaryIdx, refDetailsEnd).includes('End-of-lesson reference sheet'),
+    'Reader must wrap the end-of-lesson reference sheet in a closed-by-default collapsible <details>'
+  );
+
+  // Workshop: compact picker, scrollable sub-nav, zaoju focus switcher on <lg.
+  const workshop = read('src/pages/WorkshopPage.tsx');
+  assert.ok(workshop.includes('<div className="space-y-3.5">'), 'Workshop root must use space-y-3.5');
+  const workshopPickerIdx = workshop.indexOf('<LessonPicker');
+  assert.ok(
+    workshop.slice(workshopPickerIdx, workshopPickerIdx + 80).includes('compact'),
+    'Workshop must pass compact to LessonPicker'
+  );
+  assert.ok(
+    workshop.includes('flex-nowrap overflow-x-auto scrollbar-none max-w-full'),
+    'Workshop sub-nav tabs must be single-row horizontally scrollable'
+  );
+  assert.ok(
+    workshop.includes('const [zaojuMobilePane, setZaojuMobilePane] = useState<"write" | "notebook">("write")'),
+    'Workshop zaoju mobile pane state must default to write'
+  );
+  assert.ok(
+    workshop.includes('aria-label="Zaoju workspace panes"') &&
+      workshop.includes('className="lg:hidden grid grid-cols-2'),
+    'Workshop zaoju panes must expose a <lg focus tablist'
+  );
+  assert.ok(
+    workshop.includes('Write 造句') &&
+      workshop.includes('Saved Notebook (${formatCount(activeZaojuEntries.length)})'),
+    'Workshop zaoju switcher must label both panes'
+  );
+  assert.ok(
+    workshop.includes('zaojuMobilePane === "write" ? "" : "hidden lg:block"') &&
+      workshop.includes('zaojuMobilePane === "notebook" ? "" : "hidden lg:block"'),
+    'Workshop zaoju panes must stay mounted and hide via CSS on <lg'
+  );
+  assert.ok(
+    workshop.includes('flex flex-nowrap sm:flex-wrap overflow-x-auto scrollbar-none gap-1.5 pb-1'),
+    'Workshop target-word prompt chips must scroll horizontally on phones'
+  );
+
+  // Diagnostic: tighter header + snap-x horizontal volume strip on phones.
+  const diag = read('src/pages/DiagnosticPage.tsx');
+  assert.ok(diag.includes('<div className="space-y-3.5">'), 'Diagnostic root must use space-y-3.5');
+  assert.ok(diag.includes('p-3.5 sm:p-5'), 'Diagnostic header summary card must use compact padding');
+  assert.ok(
+    diag.includes(
+      'flex overflow-x-auto gap-2.5 pb-1 -mx-1 px-1 snap-x md:grid md:grid-cols-2 lg:grid-cols-4 md:overflow-visible md:mx-0 md:px-0'
+    ),
+    'Diagnostic Books 1-4 volume strip must be a snap-x horizontal strip on <md'
+  );
+  assert.ok(
+    diag.includes('min-w-[220px] snap-start md:min-w-0 shrink-0'),
+    'Diagnostic volume cards must be 220px snap-start cards on phones'
+  );
+
+  // HanziLab: desktop right-pane switcher, collapsible compounds, contrast view switcher.
+  const hanziLab = read('src/pages/HanziLabPage.tsx');
+  assert.ok(
+    hanziLab.includes('const [desktopRightTab, setDesktopRightTab] = useState<"preview" | "details">("preview")'),
+    'HanziLab desktop right pane must default to preview'
+  );
+  assert.ok(
+    hanziLab.includes('aria-label="Character pane"') &&
+      hanziLab.includes('hidden @[860px]:grid'),
+    'HanziLab must expose a desktop right-pane switcher at the 860px container threshold'
+  );
+  assert.ok(
+    hanziLab.includes('Words & 造句') && hanziLab.includes('Components & Pinyin'),
+    'HanziLab character pane switcher must label both panes'
+  );
+  assert.ok(
+    hanziLab.includes('desktopRightTab === "details" ? "@[860px]:block" : "@[860px]:hidden"') &&
+      hanziLab.includes('desktopRightTab === "preview" ? "@[860px]:block" : "@[860px]:hidden"'),
+    'HanziLab right panes must toggle visibility via CSS without unmounting either panel'
+  );
+  assert.ok(
+    hanziLab.includes('const [contrastView, setContrastView] = useState<"quiz" | "reference">("quiz")') &&
+      hanziLab.includes('aria-label="Contrast Trainer view"'),
+    'HanziLab Contrast Trainer must expose a Quick Quiz / Reference Cards view switcher'
+  );
+  assert.ok(
+    hanziLab.includes('Quick Quiz') && hanziLab.includes('Reference Cards'),
+    'HanziLab Contrast Trainer switcher must label both views'
+  );
+  const compoundsFirstIdx = hanziLab.indexOf('All Lesson Compounds · 本课词语网');
+  const compoundsIdx =
+    compoundsFirstIdx === -1
+      ? -1
+      : hanziLab.indexOf('All Lesson Compounds · 本课词语网', compoundsFirstIdx + 1);
+  const compoundsDetailsIdx = hanziLab.lastIndexOf('<details', compoundsIdx);
+  assert.ok(
+    compoundsIdx !== -1 &&
+      compoundsDetailsIdx !== -1 &&
+      hanziLab.slice(compoundsDetailsIdx, compoundsIdx).includes('min-h-[44px]') &&
+      hanziLab.slice(compoundsDetailsIdx, compoundsIdx).includes('overflow-hidden') &&
+      hanziLab.indexOf('</details>', compoundsIdx) !== -1,
+    'HanziLab Word-Web all-lesson compounds card must be a closed-by-default collapsible <details>'
+  );
+  assert.equal(
+    (hanziLab.match(/id="hanzi-pinyin-input"/g) || []).length,
+    1,
+    'HanziLab must keep a single always-mounted pinyin input'
+  );
+  assert.equal(
+    (hanziLab.match(/id="hanzi-preview-zaoju-input"/g) || []).length,
+    1,
+    'HanziLab must keep a single always-mounted zaoju input'
+  );
+
+  // Scoped components must not introduce sub-11px text utilities.
+  const sub11px = /text-\[(?:[0-9]|10|11)px\]|text-\[0\.(?:5|6|5625|625|63|64|65|66|67|68|69)rem\]/;
+  for (const rel of [
+    'src/components/LessonPicker.tsx',
+    'src/components/Layout.tsx',
+    'src/pages/Dashboard.tsx',
+    'src/pages/ReaderPage.tsx',
+    'src/pages/WorkshopPage.tsx',
+    'src/pages/DiagnosticPage.tsx',
+    'src/pages/HanziLabPage.tsx',
+  ]) {
+    assert.ok(!sub11px.test(read(rel)), `${rel} must not use sub-11px text classes`);
+  }
+});

@@ -170,6 +170,7 @@ export function Dashboard({
   );
 
   const [selectedUnitNumber, setSelectedUnitNumber] = useState(activeUnitNumber);
+  const [dashboardView, setDashboardView] = useState<"lessons" | "progress">("lessons");
 
   // Real lexical familiarity: share of focus-passage tokens already mastered.
   const focusVocabMap = new Map(focusLesson.vocab.map((v) => [v.word, v.id]));
@@ -302,7 +303,7 @@ export function Dashboard({
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* macOS-style header on canvas */}
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="min-w-0">
@@ -421,7 +422,11 @@ export function Dashboard({
       </section>
 
       {/* Secondary row */}
-      <div className="contents md:grid md:grid-cols-2 md:gap-4 md:order-2">
+      <div
+        className={`contents md:grid md:gap-4 md:order-2 ${
+          dashboardView === 'progress' ? 'md:grid-cols-2' : 'md:grid-cols-1'
+        }`}
+      >
         {/* Today's FSRS queue */}
         <section className="order-1 md:order-none rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-baseline justify-between gap-2">
@@ -505,7 +510,7 @@ export function Dashboard({
         </section>
 
         {/* Four Strands 7-day balance */}
-        <section className="order-3 md:order-none rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4">
+        <section className={`${dashboardView === "progress" ? "" : "hidden"} order-3 md:order-none rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 flex flex-col justify-between gap-4`}>
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold text-[var(--ink)]">Four Strands · 7-Day Balance</h2>
             {logs.length > 0 ? (
@@ -565,8 +570,40 @@ export function Dashboard({
       </div>
       </div>
 
+      {/* Section switcher: lessons/review vs progress/series */}
+      <div
+        role="tablist"
+        aria-label="Dashboard sections"
+        className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)]"
+      >
+        {(
+          [
+            { id: 'lessons', label: 'Lessons & Review' },
+            { id: 'progress', label: 'Progress & Series' },
+          ] as const
+        ).map((tab) => {
+          const active = dashboardView === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setDashboardView(tab.id)}
+              className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                active
+                  ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Zhongwen Series · Books 1–5 */}
-      <section className="space-y-2.5">
+      <section className={`${dashboardView === "progress" ? "" : "hidden"} space-y-2.5`}>
         <div className="flex flex-wrap items-end justify-between gap-2 px-1">
           <div>
             <h2 className="text-sm font-semibold text-[var(--ink)]">
@@ -599,11 +636,14 @@ export function Dashboard({
           progressByBook={seriesProgress}
           onSelectBook={(b) => {
             if (b === 5) {
-              document.getElementById('book5-curriculum')?.scrollIntoView({
-                behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-                  ? 'auto'
-                  : 'smooth',
-                block: 'start',
+              setDashboardView('lessons');
+              window.requestAnimationFrame(() => {
+                document.getElementById('book5-curriculum')?.scrollIntoView({
+                  behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                    ? 'auto'
+                    : 'smooth',
+                  block: 'start',
+                });
               });
             } else {
               onNavigate('quiz', { quizBook: b });
@@ -614,7 +654,10 @@ export function Dashboard({
       </section>
 
       {/* Curriculum list */}
-      <div id="book5-curriculum" className="space-y-2 scroll-mt-4">
+      <div
+        id="book5-curriculum"
+        className={`${dashboardView === "lessons" ? "" : "hidden"} space-y-2 scroll-mt-4`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="text-xs font-semibold text-[var(--ink-muted)] min-w-0">
             Unit {selectedUnit.number} · {selectedUnit.titleZh}
@@ -777,7 +820,7 @@ export function Dashboard({
       </div>
 
       {/* Capstone row */}
-      <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div className={`${dashboardView === "progress" ? "" : "hidden"} rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3`}>
         <div>
           <div className="text-sm font-semibold text-[var(--ink)]">
             Final Review &amp; HSK Capstone

@@ -450,6 +450,7 @@ export function App() {
             records={records}
             prereqs={prereqs}
             settings={settings}
+            zaojuEntries={zaojuEntries.filter((e) => !e.deletedAt)}
             onRefreshData={refreshData}
             onStateChange={(next) => {
               const nextLesson = next.lessonId ?? lessonId;

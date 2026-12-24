@@ -220,7 +220,11 @@ export function ReviewPage({
       activeTrack === 'recognition' &&
       currentRecord.skillStage === 'listen-tone'
     ) {
-      playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+      playMandarinAudio({
+        text: lexeme.word,
+        voice: settings.voiceGender,
+        silentOnAutoplayBlock: true,
+      });
     }
   }, [currentRecord?.lexemeId, activeTrack]);
 
@@ -229,7 +233,11 @@ export function ReviewPage({
       setStrokeSummary(summary);
       setRevealed(true);
       if (lexeme) {
-        playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+        playMandarinAudio({
+          text: lexeme.word,
+          voice: settings.voiceGender,
+          silentOnAutoplayBlock: true,
+        });
       }
     },
     [lexeme, settings.voiceGender]

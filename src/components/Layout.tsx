@@ -26,6 +26,13 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { decryptBackupText, encryptBackupText, isEncryptedBackup } from '../lib/backupCrypto.ts';
+import {
+  AUDIO_ERROR_EVENT,
+  getMandarinVoiceCount,
+  playMandarinAudio,
+  unlockMobileAudio,
+  type AudioErrorDetail,
+} from '../lib/audio.ts';
 import { downloadBackupFromWebdav, uploadBackupToWebdav } from '../lib/cloudSync.ts';
 import {
   clearShadowingClips,
@@ -150,6 +157,11 @@ export function Layout({
   const [passphrase, setPassphrase] = useState('');
   const [encryptBackups, setEncryptBackups] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [audioError, setAudioError] = useState<AudioErrorDetail | null>(null);
+  const [mandarinVoiceCount, setMandarinVoiceCount] = useState<number>(() =>
+    getMandarinVoiceCount()
+  );
+  const [audioTestStatus, setAudioTestStatus] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
   const [authStatus, setAuthStatus] = useState<string | null>(null);
@@ -510,6 +522,33 @@ export function Layout({
     }
   };
 
+  useEffect(() => {
+    const onAudioError = (event: Event) => {
+      const detail = (event as CustomEvent<AudioErrorDetail>).detail;
+      if (detail && detail.message) setAudioError(detail);
+    };
+    window.addEventListener(AUDIO_ERROR_EVENT, onAudioError);
+    return () => window.removeEventListener(AUDIO_ERROR_EVENT, onAudioError);
+  }, []);
+
+  useEffect(() => {
+    const refreshVoices = () => setMandarinVoiceCount(getMandarinVoiceCount());
+    refreshVoices();
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
+      return () => window.speechSynthesis.removeEventListener('voiceschanged', refreshVoices);
+    } catch {
+      return;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setMandarinVoiceCount(getMandarinVoiceCount());
+    }
+  }, [settingsOpen]);
+
   const handleClearClips = async () => {
     try {
       const removed = await clearShadowingClips();
@@ -518,6 +557,22 @@ export function Layout({
     } catch (err) {
       setBackupMessage(err instanceof Error ? err.message : 'Could not delete clips.');
     }
+  };
+
+  const handleTestMandarinVoice = () => {
+    unlockMobileAudio();
+    const count = getMandarinVoiceCount();
+    setMandarinVoiceCount(count);
+    setAudioTestStatus('Playing Mandarin test…');
+    void playMandarinAudio({
+      text: '你好，很高兴认识你。',
+      voice: settings.voiceGender,
+      onStart: () =>
+        setAudioTestStatus(
+          `Voice OK · ${count} Mandarin voice${count === 1 ? '' : 's'} detected`
+        ),
+      onError: (code, message) => setAudioTestStatus(`Voice test failed (${code}): ${message}`),
+    });
   };
 
   return (
@@ -758,13 +813,61 @@ export function Layout({
         <div
           className={
             immersiveMode
-              ? 'max-w-[760px] xl:max-w-[1120px] mx-auto px-4 sm:px-6 py-4 sm:py-6'
-              : 'max-w-[960px] xl:max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8'
+              ? 'max-w-[760px] xl:max-w-[1120px] mx-auto px-4 sm:px-6 py-3 sm:py-4'
+              : 'max-w-[960px] xl:max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-5'
           }
         >
           {children}
         </div>
       </main>
+
+      {/* Audio failure toast aligned to <main> above the mobile bottom nav */}
+      {audioError && (
+        <div className="fixed kb-open:hidden immersive:hidden bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))] left-[calc(var(--main-left-offset)+0.75rem)] right-[calc(var(--safe-right)+0.75rem)] z-40 pointer-events-none flex justify-center">
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-auto w-full max-w-md rounded-2xl border border-[var(--seal)] bg-[var(--surface)] shadow-[var(--shadow-popover)] px-3.5 py-3 flex flex-col gap-2"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs text-[var(--ink)] leading-snug">{audioError.message}</p>
+                <p className="text-[0.6875rem] text-[var(--ink-muted)] leading-snug">
+                  Check your phone&apos;s Silent/Mute switch or tap Test Voice.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAudioError(null)}
+                aria-label="Dismiss audio error"
+                className="min-w-[44px] min-h-[44px] shrink-0 -mr-2 -mt-2 inline-flex items-center justify-center rounded-lg text-[var(--ink-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAudioError(null);
+                  handleTestMandarinVoice();
+                }}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                Test Voice
+              </button>
+              <button
+                type="button"
+                onClick={() => setAudioError(null)}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold text-[var(--ink)]"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Bottom Nav (4 primary tabs + More sheet) */}
       {!(hideMobileNav || immersiveMode) && (
@@ -1229,6 +1332,32 @@ export function Layout({
                     <option value="male">Voice B (Male)</option>
                   </select>
                 </label>
+                <div className="col-span-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTestMandarinVoice}
+                    className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--surface-muted)] transition-colors"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                    Test Mandarin Voice
+                  </button>
+                  <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                    {mandarinVoiceCount > 0
+                      ? `${mandarinVoiceCount} Mandarin voice${mandarinVoiceCount === 1 ? '' : 's'} detected`
+                      : 'No Mandarin voices detected'}
+                  </span>
+                  {audioTestStatus && (
+                    <span
+                      className={`w-full text-[0.6875rem] font-medium ${
+                        audioTestStatus.startsWith('Voice test failed')
+                          ? 'text-[var(--seal-text)]'
+                          : 'text-[var(--jade-text)]'
+                      }`}
+                    >
+                      {audioTestStatus}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center justify-between py-2 border-t border-[var(--border)]">

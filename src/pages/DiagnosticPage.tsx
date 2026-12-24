@@ -560,9 +560,9 @@ export function DiagnosticPage({
     : [];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Header Summary */}
-      <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3.5 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold">
             Books 1–4 Readiness Bridge ({formatCount(PREREQS_CATALOG.length)} entries)
@@ -593,7 +593,7 @@ export function DiagnosticPage({
       </div>
 
       {/* Books 1-4 Volume Readiness Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="flex overflow-x-auto gap-2.5 pb-1 -mx-1 px-1 snap-x md:grid md:grid-cols-2 lg:grid-cols-4 md:overflow-visible md:mx-0 md:px-0">
         {ZHONGWEN_BOOK_VOLUMES.slice(0, 4).map((vol) => {
           const chars = BOOK_CHARS[vol.book] ?? [];
           const known = chars.filter((ch) => statusMap.get(ch) === 'known').length;
@@ -611,7 +611,7 @@ export function DiagnosticPage({
                     }
                   : undefined
               }
-              className="relative overflow-hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3.5 pl-5 flex flex-col justify-between gap-3 book-volume-card"
+              className="relative overflow-hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3.5 pl-5 flex flex-col justify-between gap-3 book-volume-card min-w-[220px] snap-start md:min-w-0 shrink-0"
             >
               <span
                 aria-hidden="true"

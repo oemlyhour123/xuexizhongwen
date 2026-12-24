@@ -4,13 +4,18 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Lightbulb,
   Pencil,
   PenTool,
+  Pin,
+  PinOff,
   Play,
   RotateCcw,
+  Save,
+  Trash2,
   Volume2,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -23,15 +28,27 @@ import {
   getHanziLexemeId,
   getLessonById,
   HANZI_BY_CHAR,
+  resolveLexemeId,
 } from '../data/curriculum.ts';
 import { getHanziComponentOrigins, getPolyphoneEvolution } from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import {
+  db,
+  deleteZaojuEntry,
   logStudyActivity,
+  makeClientId,
   recordStrokePracticeResult,
+  toggleZaojuPinToFsrs,
   type AppSettings,
   type PrereqStatusRecord,
+  type ZaojuEntry,
 } from '../lib/db.ts';
+import {
+  getWordExampleSentence,
+  getWordPinyin,
+  getWordTones,
+} from '../lib/hanziWordSentences.ts';
+import { lintZaojuSentence } from '../lib/zaojuLinter.ts';
 import type { StudyRecord } from '../lib/fsrs.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
@@ -47,7 +64,7 @@ import {
   WRITING_PREFS_EVENT,
   type WritingHand,
 } from '../lib/strokeCalibration.ts';
-import type { HanziItem } from '../types/curriculum.ts';
+import type { HanziItem, ToneNum } from '../types/curriculum.ts';
 
 type ContrastSubTab = 'lookalikes' | 'polyphones';
 type LabView = 'stroke' | 'wordweb' | 'contrast';
@@ -104,6 +121,26 @@ function renderHighlightedContext(sentence: string, targetChar: string, tone: nu
   ));
 }
 
+function renderHighlightedWord(
+  sentence: string,
+  word: string,
+  tones: ToneNum[],
+  toneColors: boolean
+) {
+  if (!word || !sentence.includes(word)) return sentence;
+  const parts = sentence.split(word);
+  return parts.map((part, idx) => (
+    <Fragment key={idx}>
+      {part}
+      {idx < parts.length - 1 && (
+        <span className="font-semibold bg-[var(--accent-soft)] px-1 rounded">
+          <ToneColoredWord text={word} tones={tones} enabled={toneColors} />
+        </span>
+      )}
+    </Fragment>
+  ));
+}
+
 interface HanziLabPageProps {
   initialLessonId?: string;
   initialChar?: string;
@@ -112,6 +149,7 @@ interface HanziLabPageProps {
   records: StudyRecord[];
   prereqs?: PrereqStatusRecord[];
   settings: AppSettings;
+  zaojuEntries?: ZaojuEntry[];
   onRefreshData: () => void;
   onStateChange?: (next: {
     lessonId?: string;
@@ -129,6 +167,7 @@ export function HanziLabPage({
   records,
   prereqs,
   settings,
+  zaojuEntries,
   onRefreshData,
   onStateChange,
 }: HanziLabPageProps) {
@@ -179,6 +218,22 @@ export function HanziLabPage({
 
   // Audio playback highlight state for compound chips
   const [playingWord, setPlayingWord] = useState<string | null>(null);
+
+  // Focused low-scroll workspace: mobile pane tabs + per-word example sentence preview
+  const [workspaceTab, setWorkspaceTab] = useState<'write' | 'details' | 'preview'>('write');
+  const [desktopRightTab, setDesktopRightTab] = useState<"preview" | "details">("preview");
+  const [contrastView, setContrastView] = useState<"quiz" | "reference">("quiz");
+  const [previewWord, setPreviewWord] = useState<string>(() => {
+    const lesson = getLessonById(initialLessonId);
+    const seed =
+      (initialChar &&
+        (getHanziInLesson(initialLessonId, initialChar) ?? HANZI_BY_CHAR.get(initialChar))) ||
+      lesson.hanzi[0];
+    return seed?.compounds[0]?.word ?? seed?.char ?? '超';
+  });
+  const [zaojuDraft, setZaojuDraft] = useState('');
+  const [zaojuFeedback, setZaojuFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [zaojuSaving, setZaojuSaving] = useState(false);
 
   // Tone-enforced Pinyin input drill
   const [pinyinInput, setPinyinInput] = useState('');
@@ -253,6 +308,42 @@ export function HanziLabPage({
   const activeStages = drillStagesDone[activeItem.char] ?? {};
   const isDark =
     settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
+
+  const previewTarget = previewWord || activeItem.char;
+  const previewComp = activeItem.compounds.find((c) => c.word === previewTarget);
+  const previewPinyin =
+    previewComp?.pinyin ??
+    (previewTarget === activeItem.char ? activeItem.pinyin : getWordPinyin(previewTarget));
+  const previewGloss =
+    previewComp?.gloss ?? (previewTarget === activeItem.char ? activeItem.gloss : '');
+  const previewTones = useMemo<ToneNum[]>(() => {
+    const comp = activeItem.compounds.find((c) => c.word === previewTarget);
+    if (comp) return comp.tones;
+    if (previewTarget === activeItem.char) return [activeItem.tone];
+    return getWordTones(previewTarget);
+  }, [activeItem, previewTarget]);
+  const previewSentence = useMemo(
+    () => getWordExampleSentence(previewTarget, { lessonId: activeLesson.id }),
+    [previewTarget, activeLesson.id]
+  );
+  const previewPlanWords = useMemo(
+    () => Array.from(new Set([activeItem.char, ...activeItem.compounds.map((c) => c.word)])),
+    [activeItem]
+  );
+  const previewLiveIssues = useMemo(
+    () => (zaojuDraft.trim() ? lintZaojuSentence(zaojuDraft, previewTarget) : []),
+    [zaojuDraft, previewTarget]
+  );
+  const previewZaojuEntries = useMemo(() => {
+    const list = zaojuEntries ?? [];
+    const words = new Set(previewPlanWords);
+    return list
+      .filter(
+        (e) => !e.deletedAt && (words.has(e.targetWord) || e.targetWord.includes(activeItem.char))
+      )
+      .slice()
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }, [zaojuEntries, previewPlanWords, activeItem.char]);
 
   const selectLessonChar = useCallback(
     (ch: string) => {
@@ -346,6 +437,9 @@ export function HanziLabPage({
     setHoveredComponentIdx(null);
     setPinnedComponentIdx(null);
     setHasRadicalStrokes(false);
+    setPreviewWord(activeItem.compounds[0]?.word ?? activeItem.char);
+    setZaojuDraft('');
+    setZaojuFeedback(null);
   }, [activeItem.char, lessonId]);
 
   useEffect(() => {
@@ -457,6 +551,64 @@ export function HanziLabPage({
       () => setPlayingWord((prev) => (prev === word ? null : prev)),
       () => setPlayingWord((prev) => (prev === word ? null : prev))
     );
+  };
+
+  const handleSelectPreviewWord = (word: string) => {
+    setPreviewWord(word);
+    setZaojuDraft('');
+    setZaojuFeedback(null);
+    handlePlayWord(word);
+  };
+
+  const handleSavePreviewZaoju = async (e: FormEvent) => {
+    e.preventDefault();
+    const targetWord = previewTarget.trim();
+    const trimmed = zaojuDraft.trim();
+    if (!trimmed) {
+      setZaojuFeedback({ ok: false, msg: `Write a sentence using “${targetWord}” first.` });
+      return;
+    }
+    const issues = lintZaojuSentence(trimmed, targetWord);
+    const errors = issues.filter((i) => i.severity === 'error');
+    if (errors.length > 0) {
+      setZaojuFeedback({ ok: false, msg: errors[0].message });
+      return;
+    }
+    setZaojuSaving(true);
+    try {
+      await db.zaojuEntries.add({
+        clientId: makeClientId(),
+        lessonId: activeLesson.id,
+        targetWord,
+        lexemeId: resolveLexemeId(targetWord) ?? getHanziLexemeId(activeItem),
+        input: trimmed,
+        lintIssues: issues,
+        createdAt: new Date().toISOString(),
+      });
+      await logStudyActivity('zaoju-' + activeLesson.id, 'output', 20, 3);
+      setZaojuDraft('');
+      setZaojuFeedback({ ok: true, msg: 'Saved to your 造句 notebook & logged Output time.' });
+      onRefreshData();
+    } catch (err) {
+      setZaojuFeedback({
+        ok: false,
+        msg: err instanceof Error ? err.message : 'Could not save sentence.',
+      });
+    } finally {
+      setZaojuSaving(false);
+    }
+  };
+
+  const handleTogglePinPreviewZaoju = async (entry: ZaojuEntry) => {
+    if (entry.id === undefined) return;
+    await toggleZaojuPinToFsrs(entry.id, !entry.pinnedToFsrs);
+    onRefreshData();
+  };
+
+  const handleDeletePreviewZaoju = async (entry: ZaojuEntry) => {
+    if (entry.id === undefined) return;
+    await deleteZaojuEntry(entry.id);
+    onRefreshData();
   };
 
   const applyStageAppearance = useCallback(
@@ -672,6 +824,7 @@ export function HanziLabPage({
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
+      if (entry.contentRect.width < 16) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
@@ -878,6 +1031,260 @@ export function HanziLabPage({
     onStateChange?.({ lessonId: hit.lessonId, char: hit.char, mode: 'lesson' });
   };
 
+  const renderPreviewPanel = () => (
+    <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">读一读 Preview (以字组词)</h3>
+        <button
+          type="button"
+          onClick={() => {
+            setLabView('wordweb');
+            onStateChange?.({ mode: 'lesson', lessonId, char: activeItem.char });
+          }}
+          className="min-h-[44px] px-3 rounded-lg text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)] transition-colors"
+        >
+          Open Word-Web
+        </button>
+      </div>
+
+      {/* Per-word preview chips */}
+      <div className="flex flex-wrap gap-2">
+        {previewPlanWords.map((word) => {
+          const comp = activeItem.compounds.find((c) => c.word === word);
+          const tones: ToneNum[] =
+            comp?.tones ?? (word === activeItem.char ? [activeItem.tone] : getWordTones(word));
+          const selected = previewTarget === word;
+          return (
+            <button
+              key={`preview-${word}`}
+              type="button"
+              onClick={() => handleSelectPreviewWord(word)}
+              aria-pressed={selected}
+              className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-sm font-hanzi font-semibold transition-colors ${
+                selected
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <ToneColoredWord text={word} tones={tones} enabled={settings.toneColors} />
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Selected word + authentic example sentence */}
+      <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-hanzi text-2xl font-bold leading-tight">
+              <ToneColoredWord
+                text={previewTarget}
+                tones={previewTones}
+                enabled={settings.toneColors}
+              />
+            </div>
+            <div className="font-mono text-xs text-[var(--accent-text)] mt-1">
+              {previewPinyin}
+              {previewGloss ? ` · ${previewGloss}` : ''}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => handlePlayWord(previewTarget)}
+            aria-label={`Hear ${previewTarget}`}
+            className="min-h-[44px] min-w-[44px] shrink-0 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] inline-flex items-center justify-center hover:bg-[var(--surface-muted)] transition-colors"
+          >
+            <Volume2 className="w-4 h-4" />
+          </button>
+        </div>
+
+        {previewSentence ? (
+          <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[0.6875rem] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                Example sentence
+              </span>
+              <button
+                type="button"
+                onClick={() => handlePlayWord(previewSentence.sentence)}
+                className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 hover:bg-[var(--accent-soft)] transition-colors"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                Hear sentence
+              </button>
+            </div>
+            <p className="font-hanzi text-base leading-relaxed text-[var(--ink)]">
+              {renderHighlightedWord(
+                previewSentence.sentence,
+                previewSentence.word,
+                previewTones,
+                settings.toneColors
+              )}
+            </p>
+            {previewSentence.sentencePinyin && (
+              <p className="font-mono text-[0.6875rem] leading-relaxed text-[var(--ink-muted)]">
+                {previewSentence.sentencePinyin}
+              </p>
+            )}
+            {previewSentence.translation && (
+              <p className="text-xs text-[var(--ink-muted)]">{previewSentence.translation}</p>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-[var(--ink-muted)] pt-2 border-t border-[var(--border)]">
+            No example sentence available for “{previewTarget}” yet.
+          </p>
+        )}
+      </div>
+
+      {/* Inline zaoju composer with linter feedback */}
+      <form onSubmit={handleSavePreviewZaoju} className="pt-3 border-t border-[var(--border)] space-y-2">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <label htmlFor="hanzi-preview-zaoju-input" className="font-semibold">
+            造句 Make a sentence with “{previewTarget}”
+          </label>
+          <span className="text-[var(--ink-muted)]">{zaojuDraft.trim().length} chars</span>
+        </div>
+        <div className="flex gap-2">
+          <input
+            id="hanzi-preview-zaoju-input"
+            type="text"
+            lang="zh-CN"
+            value={zaojuDraft}
+            onChange={(e) => {
+              setZaojuDraft(e.target.value);
+              setZaojuFeedback(null);
+            }}
+            placeholder={`用“${previewTarget}”写一个句子…`}
+            inputMode="text"
+            enterKeyHint="done"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="off"
+            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-base"
+          />
+          <button
+            type="submit"
+            disabled={zaojuSaving}
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+          >
+            <Save className="w-3.5 h-3.5 shrink-0" />
+            {zaojuSaving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+        {previewLiveIssues.length > 0 && (
+          <ul className="space-y-1">
+            {previewLiveIssues.slice(0, 3).map((issue, idx) => (
+              <li
+                key={`${issue.ruleId}-${idx}`}
+                className={`text-[0.6875rem] leading-snug flex items-start gap-1.5 ${
+                  issue.severity === 'error' ? 'text-[var(--seal-text)]' : 'text-[var(--amber-text)]'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                <span>
+                  <strong>{issue.span}</strong> {issue.message}
+                  {issue.suggestion ? ` → ${issue.suggestion}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {zaojuFeedback && (
+          <div
+            className={`text-xs font-medium flex items-center gap-1.5 ${
+              zaojuFeedback.ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
+            }`}
+          >
+            {zaojuFeedback.ok ? (
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            )}
+            {zaojuFeedback.msg}
+          </div>
+        )}
+      </form>
+
+      {/* Existing saved zaoju entries for this character / words */}
+      {previewZaojuEntries.length > 0 && (
+        <div className="pt-3 border-t border-[var(--border)] space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold">Saved 造句 for {activeItem.char}</span>
+            <span className="text-[var(--ink-muted)]">{formatCount(previewZaojuEntries.length)}</span>
+          </div>
+          <ul className="space-y-2">
+            {previewZaojuEntries.slice(0, 6).map((entry) => {
+              const entryErrors = (entry.lintIssues ?? []).filter((i) => i.severity === 'error');
+              return (
+                <li
+                  key={entry.id ?? entry.clientId ?? entry.createdAt}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)] mr-1.5">
+                        {entry.targetWord}
+                      </span>
+                      <span className="font-hanzi text-sm text-[var(--ink)] break-words">
+                        {entry.input}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handlePlayWord(entry.input)}
+                        aria-label={`Hear saved sentence: ${entry.input}`}
+                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--accent-text)] transition-colors"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePinPreviewZaoju(entry)}
+                        aria-pressed={Boolean(entry.pinnedToFsrs)}
+                        aria-label={entry.pinnedToFsrs ? 'Unpin from FSRS' : 'Pin to FSRS'}
+                        title={entry.pinnedToFsrs ? 'Unpin from FSRS' : 'Pin to FSRS'}
+                        className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border transition-colors ${
+                          entry.pinnedToFsrs
+                            ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                            : 'border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        {entry.pinnedToFsrs ? (
+                          <PinOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Pin className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeletePreviewZaoju(entry)}
+                        aria-label="Delete sentence"
+                        title="Delete sentence"
+                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {entryErrors.length > 0 ? (
+                    <p className="text-[0.6875rem] text-[var(--seal-text)]">
+                      {entryErrors[0].message}
+                    </p>
+                  ) : (
+                    <p className="text-[0.6875rem] text-[var(--jade-text)]">Clean sentence ✓</p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-5">
       {/* Top 3-Way Segmented Mode & Lesson Switcher */}
@@ -889,6 +1296,7 @@ export function HanziLabPage({
           const firstChar = l.hanzi[0]?.char ?? '超';
           setLessonId(id);
           setSelectedChar(firstChar);
+          setWorkspaceTab('write');
           setLabView((prev) => (prev === 'wordweb' ? 'wordweb' : 'stroke'));
           onStateChange?.({ lessonId: id, char: firstChar, mode: 'lesson' });
         }}
@@ -1028,6 +1436,38 @@ export function HanziLabPage({
             </button>
           </div>
 
+          {/* Focus switcher: Quick Quiz vs Reference Cards */}
+          <div
+            role="tablist"
+            aria-label="Contrast Trainer view"
+            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] sm:inline-grid sm:min-w-[320px]"
+          >
+            {(
+              [
+                { id: 'quiz', label: 'Quick Quiz' },
+                { id: 'reference', label: 'Reference Cards' },
+              ] as const
+            ).map((view) => {
+              const active = contrastView === view.id;
+              return (
+                <button
+                  key={view.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setContrastView(view.id)}
+                  className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                  }`}
+                >
+                  {view.label}
+                </button>
+              );
+            })}
+          </div>
+
           {contrastSubTab === 'lookalikes' ? (
             <div className="space-y-5">
               {/* Unit Filter Pills */}
@@ -1062,6 +1502,7 @@ export function HanziLabPage({
               </div>
 
               {/* Contrast Discrimination Quiz */}
+              <div className={contrastView === 'quiz' ? '' : 'hidden'}>
               {currentContrastQ && (
                 <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
                   <div className="flex items-baseline justify-between gap-3">
@@ -1139,9 +1580,14 @@ export function HanziLabPage({
                   )}
                 </div>
               )}
+              </div>
 
               {/* Look-Alike (比一比) Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div
+                className={`${
+                  contrastView === 'reference' ? '' : 'hidden'
+                } grid grid-cols-1 md:grid-cols-2 gap-4`}
+              >
                 {filteredLookAlikes.map((pair) => {
                   const rad0 = HANZI_BY_CHAR.get(pair.chars[0])?.radical;
                   const rad1 = HANZI_BY_CHAR.get(pair.chars[1])?.radical;
@@ -1278,6 +1724,7 @@ export function HanziLabPage({
               </div>
 
               {/* Context Pronunciation Quiz */}
+              <div className={contrastView === 'quiz' ? '' : 'hidden'}>
               {currentPolyQ && (
                 <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
                   <div className="flex items-baseline justify-between gap-3">
@@ -1375,9 +1822,14 @@ export function HanziLabPage({
                   )}
                 </div>
               )}
+              </div>
 
               {/* 24 Book 5 Polyphone Reference Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div
+                className={`${
+                  contrastView === 'reference' ? '' : 'hidden'
+                } grid grid-cols-1 md:grid-cols-2 gap-4`}
+              >
                 {filteredPolyphones.map((poly) => {
                   const inCanvas = HANZI_BY_CHAR.has(poly.char);
                   const evo = getPolyphoneEvolution(poly.char);
@@ -1617,7 +2069,10 @@ export function HanziLabPage({
                       <button
                         key={comp.word}
                         type="button"
-                        onClick={() => handlePlayWord(comp.word)}
+                        onClick={() => {
+                          setPreviewWord(comp.word);
+                          handlePlayWord(comp.word);
+                        }}
                         className={`min-h-[48px] rounded-2xl border px-4 py-2.5 inline-flex items-center gap-2.5 transition-colors text-left ${
                           isPlaying
                             ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
@@ -1654,16 +2109,25 @@ export function HanziLabPage({
             </div>
           </div>
 
-          {/* Grouped Inset Section: All Lesson Compounds · 本课词语网 */}
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
-            <div className="px-5 py-3.5 bg-[var(--bg)] flex items-baseline justify-between gap-2">
+          {/* Shared per-word preview, example sentence & inline zaoju panel (Word-Web) */}
+          <div className="max-w-3xl mx-auto">{renderPreviewPanel()}</div>
+
+          {/* Grouped Inset Section: All Lesson Compounds · 本课词语网 (collapsible) */}
+          <details className="group rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
+            <summary className="min-h-[44px] px-5 py-3.5 bg-[var(--bg)] cursor-pointer flex items-center justify-between gap-2 select-none list-none [&::-webkit-details-marker]:hidden">
               <h3 className="text-sm font-semibold text-[var(--ink)]">
                 All Lesson Compounds · 本课词语网
               </h3>
-              <span className="text-xs text-[var(--ink-muted)]">
-                L{activeLesson.number} · {formatCount(allLessonHanzi.length)} characters
+              <span className="inline-flex items-center gap-2 text-xs text-[var(--ink-muted)] shrink-0">
+                <span>
+                  L{activeLesson.number} · {formatCount(allLessonHanzi.length)} characters
+                </span>
+                <ChevronDown
+                  className="w-4 h-4 shrink-0 text-[var(--ink-muted)] transition-transform group-open:rotate-180"
+                  aria-hidden="true"
+                />
               </span>
-            </div>
+            </summary>
 
             {allLessonHanzi.map((h) => {
               const isSelected = h.char === activeItem.char;
@@ -1741,7 +2205,7 @@ export function HanziLabPage({
                 </div>
               );
             })}
-          </div>
+          </details>
         </div>
       ) : (
         /* View 1: Stroke Lab (写一写) — Sticky Split-Pane Workspace */
@@ -1777,6 +2241,83 @@ export function HanziLabPage({
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
+            </div>
+          </div>
+
+          {/* Mobile-only focused workspace tabs + compact quick strip (low-scroll phone flow) */}
+          <div className="@[860px]:hidden space-y-2">
+            <div
+              role="tablist"
+              aria-label="Hanzi workspace panes"
+              className="grid grid-cols-3 gap-1 bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)]"
+            >
+              {(
+                [
+                  { id: 'write' as const, label: 'Write 写' },
+                  { id: 'details' as const, label: 'Details 字' },
+                  { id: 'preview' as const, label: 'Preview 读' },
+                ] as const
+              ).map((t) => {
+                const active = workspaceTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setWorkspaceTab(t.id)}
+                    className={`min-h-[44px] rounded-lg px-2 py-1.5 text-xs font-semibold leading-tight transition-colors ${
+                      active
+                        ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-3 py-2 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handlePlayWord(activeItem.char)}
+                aria-label={`Hear ${activeItem.char}`}
+                className="min-h-[44px] min-w-[44px] shrink-0 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center"
+              >
+                <Volume2 className="w-4 h-4" />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline gap-2">
+                  <span
+                    className={`font-hanzi text-xl font-bold leading-none ${
+                      settings.toneColors ? `tone-${activeItem.tone}` : ''
+                    }`}
+                  >
+                    {activeItem.char}
+                  </span>
+                  <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)] truncate">
+                    {activeItem.pinyin} · {activeItem.gloss}
+                  </span>
+                </div>
+              </div>
+              {activeItem.compounds.slice(0, 2).map((comp) => (
+                <button
+                  key={`quick-${comp.word}`}
+                  type="button"
+                  onClick={() => {
+                    handleSelectPreviewWord(comp.word);
+                    setWorkspaceTab('preview');
+                  }}
+                  className="min-h-[44px] shrink-0 px-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-hanzi font-semibold"
+                >
+                  <ToneColoredWord
+                    text={comp.word}
+                    tones={comp.tones}
+                    enabled={settings.toneColors}
+                  />
+                </button>
+              ))}
             </div>
           </div>
 
@@ -1832,7 +2373,9 @@ export function HanziLabPage({
 
             {/* Center: Sticky 米字格 Canvas & 3-Stage Workbook Drill */}
             <section
-              className={`@[860px]:col-span-4 @[1060px]:col-span-5 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
+              className={`${
+                workspaceTab === 'write' ? '' : 'hidden @[860px]:block'
+              } @[860px]:col-span-4 @[1060px]:col-span-5 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
                 writingHand === 'left' ? '@[860px]:order-1' : '@[860px]:order-2'
               }`}
             >
@@ -1992,7 +2535,45 @@ export function HanziLabPage({
                 writingHand === 'left' ? '@[860px]:order-2' : '@[860px]:order-3'
               }`}
             >
-              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
+              {/* Desktop right-pane switcher: Words & 造句 vs Components & Pinyin */}
+              <div
+                role="tablist"
+                aria-label="Character pane"
+                className="hidden @[860px]:grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)]"
+              >
+                {(
+                  [
+                    { id: 'preview', label: 'Words & 造句' },
+                    { id: 'details', label: 'Components & Pinyin' },
+                  ] as const
+                ).map((pane) => {
+                  const active = desktopRightTab === pane.id;
+                  return (
+                    <button
+                      key={pane.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setDesktopRightTab(pane.id)}
+                      className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                        active
+                          ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {pane.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className={`${
+                  workspaceTab === "details" ? "block" : "hidden"
+                } ${
+                  desktopRightTab === "details" ? "@[860px]:block" : "@[860px]:hidden"
+                } rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-baseline gap-3">
@@ -2176,62 +2757,15 @@ export function HanziLabPage({
                 </form>
               </div>
 
-              {/* Compact 读一读 Preview Chips */}
-              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold">读一读 Preview (以字组词)</h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLabView('wordweb');
-                      onStateChange?.({ mode: 'lesson', lessonId, char: activeItem.char });
-                    }}
-                    className="min-h-[44px] px-3 rounded-lg text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)] transition-colors"
-                  >
-                    Open Word-Web
-                  </button>
-                </div>
-                {activeItem.compounds.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {activeItem.compounds.map((comp) => {
-                      const isPlaying = playingWord === comp.word;
-                      return (
-                        <button
-                          key={comp.word}
-                          type="button"
-                          onClick={() => handlePlayWord(comp.word)}
-                          className={`min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-colors ${
-                            isPlaying
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                              : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
-                          }`}
-                        >
-                          <div>
-                            <div className="font-hanzi text-base font-semibold">
-                              <ToneColoredWord
-                                text={comp.word}
-                                tones={comp.tones}
-                                enabled={settings.toneColors}
-                              />
-                            </div>
-                            <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)]">
-                              {comp.pinyin} · {comp.gloss}
-                            </div>
-                          </div>
-                          <Volume2
-                            className={`w-3.5 h-3.5 shrink-0 ${
-                              isPlaying ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
-                            }`}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="text-xs text-[var(--ink-muted)]">
-                    No morphological compounds listed for “{activeItem.char}”.
-                  </div>
-                )}
+              {/* Shared 读一读 Preview, example sentence & inline zaoju panel */}
+              <div
+                className={`${
+                  workspaceTab === "preview" ? "block" : "hidden"
+                } ${
+                  desktopRightTab === "preview" ? "@[860px]:block" : "@[860px]:hidden"
+                }`}
+              >
+                {renderPreviewPanel()}
               </div>
             </div>
           </div>
