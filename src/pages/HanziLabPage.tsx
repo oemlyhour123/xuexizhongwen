@@ -15,12 +15,15 @@ import {
   Play,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   Volume2,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { GuidedHanziSession } from '../components/GuidedHanziSession.tsx';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
+import { StrokeGuideOverlay } from '../components/StrokeGuideOverlay.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import { BOOK5_LOOK_ALIKES, BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
 import {
@@ -43,11 +46,12 @@ import {
   type PrereqStatusRecord,
   type ZaojuEntry,
 } from '../lib/db.ts';
+import { getWordExampleSentence, getWordPinyin, getWordTones } from '../lib/hanziWordSentences.ts';
 import {
-  getWordExampleSentence,
-  getWordPinyin,
-  getWordTones,
-} from '../lib/hanziWordSentences.ts';
+  buildGuidedPracticeQueue,
+  computeHanziMastery,
+  type GuidedPracticeStep,
+} from '../lib/hanziGuidedPractice.ts';
 import { lintZaojuSentence } from '../lib/zaojuLinter.ts';
 import type { StudyRecord } from '../lib/fsrs.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
@@ -215,6 +219,11 @@ export function HanziLabPage({
   const [strokeStatus, setStrokeStatus] = useState<string>('Ready — Pick a stage or tap Practice');
   const [strokeCount, setStrokeCount] = useState<number | null>(null);
   const [systemDark, setSystemDark] = useState(false);
+  const [strokeMedians, setStrokeMedians] = useState<number[][][] | null>(null);
+  const [overlayCanvasSize, setOverlayCanvasSize] = useState<number>(260);
+  const [showStrokeGuideHint, setShowStrokeGuideHint] = useState(false);
+  const [guidedSteps, setGuidedSteps] = useState<GuidedPracticeStep[] | null>(null);
+  const [guidedSessionNonce, setGuidedSessionNonce] = useState(0);
 
   // Audio playback highlight state for compound chips
   const [playingWord, setPlayingWord] = useState<string | null>(null);
@@ -248,6 +257,7 @@ export function HanziLabPage({
   useEffect(() => {
     if (initialMode === 'contrast') {
       setLabView('contrast');
+      setGuidedSteps(null);
     } else {
       setLabView((prev) => (prev === 'contrast' ? 'stroke' : prev));
     }
@@ -264,16 +274,19 @@ export function HanziLabPage({
         setLessonId(lessonHit.lessonId);
         setSelectedChar(lessonHit.char);
         setLabView('stroke');
+        setGuidedSteps(null);
       } else if (HANZI_BY_CHAR.has(initialChar)) {
         const item = HANZI_BY_CHAR.get(initialChar)!;
         setLessonId(item.lessonId);
         setSelectedChar(initialChar);
         setLabView('stroke');
+        setGuidedSteps(null);
       }
     } else if (initialLessonId) {
       const l = getLessonById(initialLessonId);
       setLessonId(l.id);
       setSelectedChar(l.hanzi[0]?.char ?? '超');
+      setGuidedSteps(null);
     }
   }, [initialChar, initialLessonId]);
 
@@ -293,6 +306,16 @@ export function HanziLabPage({
   }, [selectedChar, activeLesson]);
 
   const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
+  const allBookHanzi = useMemo(() => Array.from(HANZI_BY_CHAR.values()), []);
+  const lessonMasteryCount = useMemo(
+    () =>
+      allLessonHanzi.filter(
+        (h) =>
+          computeHanziMastery(recordMap.get(getHanziLexemeId(h)), drillStagesDone[h.char])
+            .tier === 'mastered'
+      ).length,
+    [allLessonHanzi, recordMap, drillStagesDone]
+  );
   const prereqStatusMap = useMemo(
     () => new Map((prereqs ?? []).map((p) => [p.char, p.status])),
     [prereqs]
@@ -376,7 +399,7 @@ export function HanziLabPage({
 
   // ArrowLeft / ArrowRight navigation across lesson characters in Stroke Lab
   useEffect(() => {
-    if (labView !== 'stroke') return;
+    if (labView !== 'stroke' || guidedSteps !== null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -395,7 +418,7 @@ export function HanziLabPage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [labView, stepLessonChar]);
+  }, [labView, stepLessonChar, guidedSteps]);
 
   // Sync "Pencil Only" palm rejection & writing-hand preferences across canvases & tabs.
   useEffect(() => {
@@ -437,6 +460,8 @@ export function HanziLabPage({
     setHoveredComponentIdx(null);
     setPinnedComponentIdx(null);
     setHasRadicalStrokes(false);
+    setStrokeMedians(null);
+    setShowStrokeGuideHint(false);
     setPreviewWord(activeItem.compounds[0]?.word ?? activeItem.char);
     setZaojuDraft('');
     setZaojuFeedback(null);
@@ -463,6 +488,8 @@ export function HanziLabPage({
     currentStrokeIdxRef.current = 0;
     setStrokeCount(null);
     setHasRadicalStrokes(false);
+    setStrokeMedians(null);
+    setShowStrokeGuideHint(false);
     setStrokeStatus('Ready — Pick a stage or tap Practice');
     setPinyinInput('');
     setPinyinFeedback(null);
@@ -470,6 +497,7 @@ export function HanziLabPage({
     const palette = getCanvasHexPalette(isDark);
     const canvasSize = computeResponsiveCanvasSize(el.clientWidth || 260, 340, 180);
     activeCanvasSizeRef.current = canvasSize;
+    setOverlayCanvasSize(canvasSize);
     const initialLeniency = getStrokeLeniency(pointerTypeRef.current);
     activeQuizLeniencyRef.current = initialLeniency;
     const writer = HanziWriter.create(el, activeItem.char, {
@@ -492,6 +520,7 @@ export function HanziLabPage({
           (data) => {
             if (!cancelled) {
               setStrokeCount(data.strokes.length);
+              setStrokeMedians(data.medians);
               setHasRadicalStrokes(Boolean(data.radStrokes && data.radStrokes.length > 0));
             }
             onLoad(data);
@@ -648,6 +677,7 @@ export function HanziLabPage({
     w.cancelQuiz();
     quizActiveRef.current = false;
     setQuizActive(false);
+    setShowStrokeGuideHint(false);
     setStrokeStatus('Animating stroke order...');
     w.animateCharacter({
       onComplete: () => setStrokeStatus('Stroke animation complete.'),
@@ -684,6 +714,7 @@ export function HanziLabPage({
       setCurrentStrokeIdx(startStrokeNum);
       quizActiveRef.current = true;
       setQuizActive(true);
+      setShowStrokeGuideHint(false);
       if (startStrokeNum === 0) {
         setStrokeStatus(
           stage === 'trace'
@@ -703,6 +734,7 @@ export function HanziLabPage({
         onCorrectStroke: (data) => {
           currentStrokeIdxRef.current = data.strokeNum + 1;
           setCurrentStrokeIdx(data.strokeNum + 1);
+          setShowStrokeGuideHint(false);
           setStrokeStatus(
             `${stageMeta.short}: stroke ${data.strokeNum + 1} ✓ (${data.strokesRemaining} left)`
           );
@@ -832,6 +864,7 @@ export function HanziLabPage({
         if (Math.abs(nextSize - activeCanvasSizeRef.current) >= 4) {
           activeCanvasSizeRef.current = nextSize;
           writerRef.current?.updateDimensions({ width: nextSize, height: nextSize, padding: 16 });
+          setOverlayCanvasSize(nextSize);
         }
       }, 120);
     });
@@ -868,7 +901,9 @@ export function HanziLabPage({
     const lexId = getHanziLexemeId(h);
     const rec = recordMap.get(lexId);
     const readMastered = (rec?.fsrsCard.stability ?? 0) >= 2;
-    const writePracticed = Boolean(rec?.writingFsrsCard);
+    const mastery = computeHanziMastery(rec, drillStagesDone[h.char]);
+    const mastered = mastery.tier === 'mastered';
+    const learning = mastery.tier === 'learning';
     return (
       <button
         key={`${layout}-${lexId}`}
@@ -878,39 +913,69 @@ export function HanziLabPage({
           onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
         }}
         aria-pressed={active}
-        aria-label={`${h.char} ${h.pinyin}${readMastered ? ', read mastered' : ''}${writePracticed ? ', writing practiced' : ''}`}
+        aria-label={`${h.char} ${h.pinyin}${mastered ? ', writing mastered' : learning ? ', in progress' : ''}${readMastered ? ', read mastered' : ''}`}
         className={`relative rounded-xl border text-center transition-colors ${
           layout === 'mobile' ? 'min-w-[54px] min-h-[44px] px-2 py-1.5 shrink-0' : 'w-full min-h-[44px] px-1.5 py-1.5'
         } ${
           active
             ? 'bg-[var(--seal-soft)] border-[var(--seal)]'
-            : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+            : mastered
+              ? 'bg-[var(--mastery-gold-soft)] border-[var(--mastery-gold-border)]'
+              : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
         }`}
       >
         <div
           className={`font-hanzi leading-none ${
             layout === 'mobile' ? 'text-2xl' : 'text-xl'
-          } ${settings.toneColors ? `tone-${h.tone}` : ''}`}
+          } ${
+            settings.toneColors
+              ? `tone-${h.tone}`
+              : mastered
+                ? 'text-[var(--mastery-gold-text)]'
+                : ''
+          }`}
         >
           {h.char}
         </div>
         <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-0.5 truncate">
           {h.pinyin}
         </div>
-        <span className="mt-0.5 inline-flex items-center justify-center gap-1" aria-hidden="true">
+        <span
+          aria-hidden="true"
+          className="mt-1.5 block h-1.5 w-full rounded-full bg-[var(--border)]/70 overflow-hidden"
+        >
           <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              readMastered ? 'bg-[var(--jade)]' : 'bg-[var(--border)]'
+            className={`block h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none ${
+              mastered
+                ? 'bg-[var(--mastery-gold)]'
+                : learning
+                  ? 'bg-[var(--jade)]'
+                  : 'bg-transparent'
             }`}
-          />
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              writePracticed ? 'bg-[var(--seal)]' : 'bg-[var(--border)]'
-            }`}
+            style={{
+              transform: `scaleX(${mastery.progress > 0 ? Math.max(0.14, mastery.progress) : 0})`,
+            }}
           />
         </span>
       </button>
     );
+  };
+
+  const handleStartGuidedPractice = () => {
+    if (stageAdvanceTimerRef.current !== null) {
+      window.clearTimeout(stageAdvanceTimerRef.current);
+      stageAdvanceTimerRef.current = null;
+    }
+    writerRef.current?.cancelQuiz();
+    quizActiveRef.current = false;
+    setQuizActive(false);
+    const queue = buildGuidedPracticeQueue(allLessonHanzi, recordMap, {
+      focusChar: activeItem.char,
+      maxChars: 4,
+      distractorPool: allBookHanzi,
+    });
+    setGuidedSessionNonce((n) => n + 1);
+    setGuidedSteps(queue);
   };
 
   const handleHintStroke = () => {
@@ -925,6 +990,7 @@ export function HanziLabPage({
           stageHintsRef.current += 1;
         }
         w.highlightStroke(targetIdx);
+        setShowStrokeGuideHint(true);
         setStrokeStatus('Hinting next stroke...');
       }
       return;
@@ -955,6 +1021,7 @@ export function HanziLabPage({
     currentStrokeIdxRef.current = 0;
     setQuizActive(false);
     setCurrentStrokeIdx(0);
+    setShowStrokeGuideHint(false);
     setShowOutline(true);
     setHoveredComponentIdx(null);
     setPinnedComponentIdx(null);
@@ -1286,7 +1353,21 @@ export function HanziLabPage({
   );
 
   return (
-    <div className="space-y-5">
+    <>
+      {guidedSteps && (
+        <GuidedHanziSession
+          key={guidedSessionNonce}
+          steps={guidedSteps}
+          lessonTitle={`L${activeLesson.number} · ${activeLesson.title}`}
+          theme={settings.theme}
+          voiceGender={settings.voiceGender}
+          toneColors={settings.toneColors}
+          desiredRetention={settings.desiredRetention}
+          onExit={() => setGuidedSteps(null)}
+          onRecallSaved={() => onRefreshData()}
+        />
+      )}
+      <div className={guidedSteps ? 'hidden' : 'space-y-5'}>
       {/* Top 3-Way Segmented Mode & Lesson Switcher */}
       <LessonPicker
         compact={labView === 'stroke'}
@@ -2242,6 +2323,19 @@ export function HanziLabPage({
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+            <div className="mt-2 pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+              <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                {formatCount(lessonMasteryCount)}/{formatCount(allLessonHanzi.length)} mastered
+              </span>
+              <button
+                type="button"
+                onClick={handleStartGuidedPractice}
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--jade-fill)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                Guided Practice
+              </button>
+            </div>
           </div>
 
           {/* Mobile-only focused workspace tabs + compact quick strip (low-scroll phone flow) */}
@@ -2353,6 +2447,17 @@ export function HanziLabPage({
                     </button>
                   </div>
                 </div>
+                <div className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                  {formatCount(lessonMasteryCount)}/{formatCount(allLessonHanzi.length)} mastered
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartGuidedPractice}
+                  className="min-h-[44px] w-full rounded-xl bg-[var(--jade-fill)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors hover:opacity-95"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Guided Practice
+                </button>
                 <div className="@[860px]:max-h-[calc(100dvh-9.5rem)] overflow-y-auto overscroll-contain pr-1 space-y-2">
                   <div className="grid grid-cols-2 gap-1.5">
                     {activeLesson.hanzi.map((h) => renderLessonCharTile(h, 'rail'))}
@@ -2447,6 +2552,16 @@ export function HanziLabPage({
                 <div
                   ref={writerContainerRef}
                   className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
+                />
+                <StrokeGuideOverlay
+                  medians={strokeMedians}
+                  strokeIndex={currentStrokeIdx}
+                  size={overlayCanvasSize}
+                  padding={16}
+                  visible={
+                    quizActive &&
+                    (drillStage === 'trace' || drillStage === 'ghost' || showStrokeGuideHint)
+                  }
                 />
               </div>
 
@@ -2772,6 +2887,7 @@ export function HanziLabPage({
         </div>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }

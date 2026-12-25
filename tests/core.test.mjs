@@ -4350,3 +4350,307 @@ test('Apple Fluid UI, Editorial Design & Animation Craft invariants: fluid physi
     'App.tsx must gate theme-transitioning on ready'
   );
 });
+
+test('Hanzi Lab Guided Practice: directional stroke guide geometry, component puzzle builder, mastery meter, queue & UI invariants', async () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+  const {
+    mapMedianPointToCanvas,
+    buildStrokeGuideOverlay,
+    formatComponentGlyph,
+    inferHanziLayout,
+    buildComponentPuzzle,
+    computeHanziMastery,
+    buildGuidedPracticeQueue,
+  } = await import('../src/lib/hanziGuidedPractice.ts');
+  const { getHanziLexemeId } = await import('../src/data/curriculum.ts');
+
+  // 1. Node safety: pure helper module must have no top-level window/document access.
+  const guidedSrc = read('src/lib/hanziGuidedPractice.ts');
+  assert.ok(
+    !/^\s*(window|document)\./m.test(guidedSrc),
+    'hanziGuidedPractice.ts must stay Node-safe with no top-level window/document references'
+  );
+
+  // 2. mapMedianPointToCanvas: exact HanziWriter Positioner transform for size=280, padding=16.
+  const near = (actual, expected, label) => {
+    assert.ok(
+      Math.abs(actual - expected) <= 1e-6,
+      `${label}: expected ${expected}, got ${actual}`
+    );
+  };
+  {
+    const topLeft = mapMedianPointToCanvas(0, 900, 280, 16);
+    near(topLeft.x, 16, 'map(0, 900).x');
+    near(topLeft.y, 16, 'map(0, 900).y');
+    const bottomRight = mapMedianPointToCanvas(1024, -124, 280, 16);
+    near(bottomRight.x, 264, 'map(1024, -124).x');
+    near(bottomRight.y, 264, 'map(1024, -124).y');
+    const mid = mapMedianPointToCanvas(512, 388, 280, 16);
+    near(mid.x, 140, 'map(512, 388).x');
+    near(mid.y, 140, 'map(512, 388).y');
+  }
+
+  // 3. buildStrokeGuideOverlay: real 国 stroke medians produce valid directional geometry.
+  const guoData = JSON.parse(read('public/hanzi-data/u56fd.json'));
+  const overlay = buildStrokeGuideOverlay(guoData.medians, 0, 280, 16);
+  assert.ok(overlay, 'buildStrokeGuideOverlay must return geometry for 国 stroke 0');
+  assert.equal(overlay.strokeIndex, 0);
+  assert.equal(overlay.totalStrokes, guoData.medians.length);
+  assert.ok(overlay.pathD.startsWith('M '), 'pathD must begin with a move command');
+  assert.ok(overlay.pathD.includes('L '), 'pathD must include line segments');
+  for (const key of ['startX', 'startY', 'endX', 'endY', 'startAngleDeg', 'endAngleDeg']) {
+    assert.ok(Number.isFinite(overlay[key]), `${key} must be finite`);
+  }
+  for (const key of ['startX', 'startY', 'endX', 'endY']) {
+    assert.ok(
+      overlay[key] >= 0 && overlay[key] <= 280,
+      `${key} must lie within the 280px canvas, got ${overlay[key]}`
+    );
+  }
+  assert.equal(buildStrokeGuideOverlay(null, 0, 280, 16), null, 'null medians must return null');
+  assert.equal(buildStrokeGuideOverlay([], 0, 280, 16), null, 'empty medians must return null');
+  assert.equal(buildStrokeGuideOverlay(guoData.medians, -1, 280, 16), null, 'negative strokeIndex must return null');
+  assert.equal(
+    buildStrokeGuideOverlay(guoData.medians, guoData.medians.length, 280, 16),
+    null,
+    'out-of-range strokeIndex must return null'
+  );
+  assert.equal(buildStrokeGuideOverlay(guoData.medians, 0.5, 280, 16), null, 'fractional strokeIndex must return null');
+  assert.equal(buildStrokeGuideOverlay(guoData.medians, 0, 0, 16), null, 'zero size must return null');
+  assert.equal(buildStrokeGuideOverlay(guoData.medians, 0, NaN, 16), null, 'NaN size must return null');
+  assert.equal(
+    buildStrokeGuideOverlay([[[100, 100]]], 0, 280, 16),
+    null,
+    'single-point median must return null'
+  );
+
+  // 4. formatComponentGlyph: strips gloss annotations, slashes and keeps override glyphs.
+  assert.equal(formatComponentGlyph('丶/捺'), '丶');
+  assert.equal(formatComponentGlyph('𠃓 (昜)'), '𠃓');
+  assert.equal(formatComponentGlyph('毛/主'), '毛');
+  assert.equal(formatComponentGlyph('卧/品'), '品');
+  assert.equal(formatComponentGlyph('占/日'), '占');
+  assert.equal(formatComponentGlyph('口 (mouth)'), '口');
+  assert.equal(formatComponentGlyph('走'), '走');
+
+  // 5. inferHanziLayout: spatial structure classification.
+  assert.equal(inferHanziLayout(HANZI_BY_CHAR.get('超')), 'surround');
+  assert.equal(inferHanziLayout(HANZI_BY_CHAR.get('市')), 'top-bottom');
+  const leftRightItem =
+    HANZI_BY_CHAR.get('静') ??
+    HANZI_BY_CHAR.get('挺') ??
+    Array.from(HANZI_BY_CHAR.values()).find((h) => inferHanziLayout(h) === 'left-right');
+  assert.ok(leftRightItem, 'curriculum must contain a left-right structured Hanzi');
+  assert.equal(inferHanziLayout(leftRightItem), 'left-right');
+
+  // 6. buildComponentPuzzle: structural invariants across the entire Book 5 Hanzi set.
+  const allBookHanzi = Array.from(HANZI_BY_CHAR.values());
+  let validPuzzles = 0;
+  for (const item of allBookHanzi) {
+    const puzzle = buildComponentPuzzle(item, allBookHanzi);
+    if (item.components.length >= 2) {
+      assert.ok(puzzle, `${item.char} must produce a component puzzle`);
+      assert.equal(puzzle.slots.length, 2, `${item.char} puzzle must expose exactly 2 slots`);
+      assert.ok(
+        puzzle.choices.length >= 2 && puzzle.choices.length <= 5,
+        `${item.char} puzzle must offer 2-5 choices, got ${puzzle.choices.length}`
+      );
+      const choiceGlyphs = puzzle.choices.map((c) => c.glyph);
+      assert.equal(
+        new Set(choiceGlyphs).size,
+        choiceGlyphs.length,
+        `${item.char} puzzle choices must have unique glyphs`
+      );
+      for (const slot of puzzle.slots) {
+        assert.ok(
+          choiceGlyphs.includes(slot.glyph),
+          `${item.char} puzzle must include target glyph ${slot.glyph} among choices`
+        );
+      }
+      assert.ok(puzzle.contextMasked.includes('＿'), `${item.char} context must include a masked blank`);
+      assert.ok(
+        !puzzle.contextMasked.includes(item.char),
+        `${item.char} masked context must not leak the target char`
+      );
+      validPuzzles += 1;
+    } else {
+      assert.equal(puzzle, null, `${item.char} with <2 components must return null puzzle`);
+    }
+  }
+  const chao = HANZI_BY_CHAR.get('超');
+  assert.ok(chao, 'curriculum must include 超');
+  assert.deepEqual(
+    buildComponentPuzzle(chao, allBookHanzi),
+    buildComponentPuzzle(chao, allBookHanzi),
+    'buildComponentPuzzle must be deterministic'
+  );
+  assert.ok(validPuzzles >= 200, `expected at least 200 valid Book 5 puzzles, got ${validPuzzles}`);
+
+  // 7. computeHanziMastery: tier + progress progression.
+  const unstarted = computeHanziMastery(undefined);
+  assert.equal(unstarted.tier, 'unstarted');
+  assert.equal(unstarted.progress, 0);
+  const traced = computeHanziMastery(undefined, { trace: true });
+  assert.equal(traced.tier, 'learning');
+  assert.ok(traced.progress >= 0.35 && traced.progress < 1, `trace progress out of range: ${traced.progress}`);
+
+  const makeWritingRecord = (stability) => {
+    const base = createInitialRecord(getHanziLexemeId(chao));
+    return {
+      ...base,
+      writingFsrsCard: { ...base.fsrsCard, stability },
+    };
+  };
+  const record1 = makeWritingRecord(1.0);
+  const learning = computeHanziMastery(record1);
+  assert.equal(learning.tier, 'learning');
+  assert.ok(learning.progress > 0.5 && learning.progress < 1, `learning progress out of range: ${learning.progress}`);
+  const mastered = computeHanziMastery(record1, { recall: true });
+  assert.equal(mastered.tier, 'mastered');
+  const stable = computeHanziMastery(makeWritingRecord(2.5));
+  assert.equal(stable.tier, 'mastered');
+  assert.equal(stable.progress, 1);
+
+  // 8. buildGuidedPracticeQueue: two-pass sequencing + mastery prioritization.
+  assert.deepEqual(buildGuidedPracticeQueue([], new Map()), []);
+  const lesson1 = ALL_LESSONS[0].hanzi;
+  assert.ok(lesson1.length >= 3, 'Lesson 1 must contain enough Hanzi for guided practice');
+  const queue = buildGuidedPracticeQueue(lesson1, new Map(), {
+    focusChar: lesson1[1].char,
+    maxChars: 3,
+    distractorPool: allBookHanzi,
+  });
+  assert.ok(queue.length > 0, 'guided queue must not be empty');
+  assert.equal(queue[0].item.char, lesson1[1].char, 'focus character must lead the queue');
+  const firstRecallIdx = queue.findIndex((s) => s.kind === 'recall');
+  assert.ok(firstRecallIdx > 0, 'Pass 2 recall must follow Pass 1 build/trace');
+  for (let i = 0; i < firstRecallIdx; i += 1) {
+    assert.notEqual(queue[i].kind, 'recall', 'no recall steps allowed before Pass 2');
+  }
+  for (let i = firstRecallIdx; i < queue.length; i += 1) {
+    assert.equal(queue[i].kind, 'recall', 'Pass 2 must consist solely of recall steps');
+  }
+  const recallSteps = queue.slice(firstRecallIdx).filter((s) => s.kind === 'recall');
+  assert.equal(recallSteps.length, 3, 'Pass 2 must recall exactly the 3 selected characters');
+  const pass1Introduced = [];
+  for (const step of queue.slice(0, firstRecallIdx)) {
+    if (!pass1Introduced.includes(step.item.char)) pass1Introduced.push(step.item.char);
+  }
+  assert.deepEqual(
+    recallSteps.map((s) => s.item.char),
+    pass1Introduced,
+    'Pass 2 recall order must match first-seen Pass 1 character order'
+  );
+
+  const masteryMap = new Map();
+  const masteredFirst = createInitialRecord(getHanziLexemeId(lesson1[0]));
+  masteryMap.set(getHanziLexemeId(lesson1[0]), {
+    ...masteredFirst,
+    writingFsrsCard: { ...masteredFirst.fsrsCard, stability: 5 },
+  });
+  const prioritized = buildGuidedPracticeQueue(lesson1, masteryMap, {
+    maxChars: 2,
+    distractorPool: allBookHanzi,
+  });
+  const prioritizedChars = [];
+  for (const step of prioritized) {
+    if (!prioritizedChars.includes(step.item.char)) prioritizedChars.push(step.item.char);
+  }
+  assert.equal(prioritizedChars.length, 2, 'queue must select exactly maxChars characters');
+  assert.ok(
+    !prioritizedChars.includes(lesson1[0].char),
+    'mastered character must not be selected ahead of unstarted characters'
+  );
+
+  // 9. CSS, component & page invariants.
+  const css = read('src/index.css');
+  for (const token of [
+    '--mastery-gold',
+    '--mastery-gold-border',
+    '--mastery-gold-soft',
+    '--mastery-gold-text',
+    '@keyframes stroke-guide-flow',
+    '.stroke-guide-dash',
+  ]) {
+    assert.ok(css.includes(token), `src/index.css must include ${token}`);
+  }
+  const reducedMotionStart = css.indexOf('@media (prefers-reduced-motion: reduce)');
+  assert.ok(reducedMotionStart >= 0, 'src/index.css must define a prefers-reduced-motion block');
+  assert.ok(
+    css.slice(reducedMotionStart).includes('.stroke-guide-dash'),
+    '.stroke-guide-dash must be disabled inside prefers-reduced-motion'
+  );
+
+  const strokeGuideOverlay = read('src/components/StrokeGuideOverlay.tsx');
+  for (const needle of ['pointer-events-none', 'buildStrokeGuideOverlay', 'stroke-guide-dash', 'aria-hidden="true"']) {
+    assert.ok(strokeGuideOverlay.includes(needle), `StrokeGuideOverlay.tsx must include ${needle}`);
+  }
+
+  const buildStep = read('src/components/GuidedBuildStep.tsx');
+  for (const needle of ['editorial-sheet', 'panel-reveal', 'playMandarinAudio', "setStatus('idle')"]) {
+    assert.ok(buildStep.includes(needle), `GuidedBuildStep.tsx must include ${needle}`);
+  }
+
+  const traceStep = read('src/components/GuidedTraceStep.tsx');
+  for (const needle of [
+    'StrokeGuideOverlay',
+    'recordStrokePracticeResult',
+    'shouldBlockNonPenEvent',
+    'ResizeObserver',
+    'entry.contentRect.width < 16',
+    'mistakesRef.current',
+  ]) {
+    assert.ok(traceStep.includes(needle), `GuidedTraceStep.tsx must include ${needle}`);
+  }
+
+  const session = read('src/components/GuidedHanziSession.tsx');
+  for (const needle of [
+    'GuidedBuildStep',
+    'GuidedTraceStep',
+    'SealStamp',
+    'stopAllAudio',
+    'studio-glass-edge',
+    'card-swap-enter',
+    'editorial-sheet',
+  ]) {
+    assert.ok(session.includes(needle), `GuidedHanziSession.tsx must include ${needle}`);
+  }
+
+  const hanziLab = read('src/pages/HanziLabPage.tsx');
+  for (const needle of [
+    'GuidedHanziSession',
+    'StrokeGuideOverlay',
+    'buildGuidedPracticeQueue',
+    'computeHanziMastery',
+    '--mastery-gold-border',
+    'Guided Practice',
+  ]) {
+    assert.ok(hanziLab.includes(needle), `HanziLabPage.tsx must include ${needle}`);
+  }
+
+  // Forbidden patterns sweep across all Stage B2 source files.
+  const forbiddenSweep = [
+    'src/lib/hanziGuidedPractice.ts',
+    'src/components/StrokeGuideOverlay.tsx',
+    'src/components/GuidedBuildStep.tsx',
+    'src/components/GuidedTraceStep.tsx',
+    'src/components/GuidedHanziSession.tsx',
+    'src/pages/HanziLabPage.tsx',
+  ];
+  const forbiddenPatterns = [
+    [
+      'sub-11px text class',
+      /text-\[(?:[0-9]|10|11)px\]|text-\[0\.(?:5|6|5625|625|63|64|65|66|67|68|69)rem\]/,
+    ],
+    ['animate-pulse', /animate-pulse/],
+    ['transition-all', /transition-all/],
+    ['transition: all', /transition:\s*all/],
+    ['scale(0)', /scale\(0\)/],
+  ];
+  for (const rel of forbiddenSweep) {
+    const src = read(rel);
+    for (const [label, re] of forbiddenPatterns) {
+      assert.ok(!re.test(src), `${rel} must not contain forbidden pattern: ${label}`);
+    }
+  }
+});
