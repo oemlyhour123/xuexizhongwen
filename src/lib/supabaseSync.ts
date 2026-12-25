@@ -296,6 +296,7 @@ export async function syncWithSupabase(
       client_id: cid,
       payload: { ...stripLocalId(z), clientId: cid },
       created_at: z.createdAt,
+      updated_at: z.updatedAt ?? z.createdAt,
     };
   });
 
