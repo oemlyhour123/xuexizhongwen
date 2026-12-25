@@ -85,6 +85,11 @@ export function mergeStudyRecords(
       .filter((v): v is string => Boolean(v))
       .sort((a, b) => compareIsoDesc(b, a))[0];
 
+    const latestRequestedAt =
+      compareIsoDesc(incoming.requestedReviewAt, existing.requestedReviewAt) > 0
+        ? incoming.requestedReviewAt
+        : existing.requestedReviewAt;
+
     const merged: StudyRecord = {
       lexemeId: existing.lexemeId,
       fsrsCard: recWinner.fsrsCard,
@@ -92,6 +97,7 @@ export function mergeStudyRecords(
       lapses: recWinner.lapses,
       tapCount: Math.max(existing.tapCount ?? 0, incoming.tapCount ?? 0),
       ...(recWinner.lastReviewedAt ? { lastReviewedAt: recWinner.lastReviewedAt } : {}),
+      ...(latestRequestedAt ? { requestedReviewAt: latestRequestedAt } : {}),
       ...(recWinner.lastErrorType ? { lastErrorType: recWinner.lastErrorType } : {}),
       ...(writeWinner?.writingFsrsCard ? { writingFsrsCard: writeWinner.writingFsrsCard } : {}),
       ...(writeWinner?.writingLapses !== undefined
@@ -99,6 +105,7 @@ export function mergeStudyRecords(
         : {}),
       ...(writeWinner?.lastWrittenAt ? { lastWrittenAt: writeWinner.lastWrittenAt } : {}),
       ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
+      ...(existing.quarantined && incoming.quarantined ? { quarantined: true } : {}),
     };
 
     byId.set(incoming.lexemeId, merged);
@@ -275,4 +282,55 @@ export function mergeSyncSnapshots(local: SyncSnapshot, remote: Partial<SyncSnap
     settings,
     settingsUpdatedAt,
   };
+}
+
+/**
+ * Reconciles merged rows against existing local auto-increment rows by stable `clientId`
+ * (or fallback key) so incremental IndexedDB sync preserves existing numeric local IDs
+ * instead of clearing tables and regenerating primary keys.
+ */
+export function reconcileIncrementalRowsByClientId<
+  T extends { id?: number; clientId?: string },
+>(
+  existingLocal: readonly T[],
+  mergedRows: readonly T[],
+  fallbackKey: (row: T) => string
+): { toPut: T[]; toDeleteIds: number[] } {
+  const keyOf = (row: T) =>
+    row.clientId && row.clientId.trim() ? row.clientId.trim() : fallbackKey(row);
+
+  const localIdByKey = new Map<string, number>();
+  for (const row of existingLocal) {
+    if (typeof row.id === 'number') {
+      const k = keyOf(row);
+      if (!localIdByKey.has(k)) {
+        localIdByKey.set(k, row.id);
+      }
+    }
+  }
+
+  const matchedLocalIds = new Set<number>();
+  const toPut: T[] = [];
+
+  for (const row of mergedRows) {
+    const k = keyOf(row);
+    const existingId = localIdByKey.get(k);
+    const copy: T = { ...row };
+    if (existingId !== undefined) {
+      copy.id = existingId;
+      matchedLocalIds.add(existingId);
+    } else {
+      delete copy.id;
+    }
+    toPut.push(copy);
+  }
+
+  const toDeleteIds: number[] = [];
+  for (const row of existingLocal) {
+    if (typeof row.id === 'number' && !matchedLocalIds.has(row.id)) {
+      toDeleteIds.push(row.id);
+    }
+  }
+
+  return { toPut, toDeleteIds };
 }

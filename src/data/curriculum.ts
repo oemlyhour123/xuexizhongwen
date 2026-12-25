@@ -235,37 +235,52 @@ export const LEXEME_MAP: Map<string, LexemeEntry> = (() => {
     });
   }
 
-  // Register Book 5 prerequisite characters so "Need Review" prereqs can enter FSRS seamlessly
+  // Register ALL 597 Books 1-4 prerequisite characters so any prereq can enter FSRS cleanly
   for (const p of UNIQUE_PREREQ_CATALOG) {
-    if (p.inBook5) {
+    if (!map.has(`c-${p.char}`)) {
       const id = `p-${p.char}`;
-      if (!map.has(`c-${p.char}`)) {
-        map.set(id, {
-          lexemeId: id,
-          kind: 'prereq',
-          lessonId: `book${p.book}-l${p.lesson}`,
-          word: p.char,
-          traditional: p.traditional,
-          pinyin: p.pinyin,
-          tones: [p.tone],
-          gloss: p.gloss,
-        });
-      }
+      map.set(id, {
+        lexemeId: id,
+        kind: 'prereq',
+        lessonId: `book${p.book}-l${p.lesson}`,
+        word: p.char,
+        traditional: p.traditional,
+        pinyin: p.pinyin,
+        tones: [p.tone],
+        gloss: p.gloss,
+      });
     }
   }
 
   return map;
 })();
 
+export function resolveCharacterLexemeId(char: string): string | undefined {
+  if (!char || char.length !== 1) return undefined;
+  if (LEXEME_MAP.has(`c-${char}`)) return `c-${char}`;
+  if (LEXEME_MAP.has(`p-${char}`)) return `p-${char}`;
+  return undefined;
+}
+
 export function resolveLexemeId(text: string, explicitId?: string): string | undefined {
-  if (explicitId && LEXEME_MAP.has(explicitId)) return explicitId;
-  const v = VOCAB_BY_WORD.get(text);
-  if (v) return v.id;
-  if (text.length === 1) {
-    if (LEXEME_MAP.has(`c-${text}`)) return `c-${text}`;
-    if (LEXEME_MAP.has(`p-${text}`)) return `p-${text}`;
+  if (explicitId) {
+    if (LEXEME_MAP.has(explicitId)) return explicitId;
+    if (explicitId.startsWith('c-')) {
+      const ch = explicitId.slice(2);
+      if (ch.length === 1 && LEXEME_MAP.has(`p-${ch}`)) return `p-${ch}`;
+    } else if (explicitId.startsWith('p-')) {
+      const ch = explicitId.slice(2);
+      if (ch.length === 1 && LEXEME_MAP.has(`c-${ch}`)) return `c-${ch}`;
+    }
   }
-  return explicitId;
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const v = VOCAB_BY_WORD.get(trimmed);
+  if (v && LEXEME_MAP.has(v.id)) return v.id;
+  if (trimmed.length === 1) {
+    return resolveCharacterLexemeId(trimmed);
+  }
+  return undefined;
 }
 
 export function getLessonById(id: string): LessonData {

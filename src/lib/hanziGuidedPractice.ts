@@ -207,7 +207,7 @@ export interface ComponentChoiceTile {
   role: 'semantic' | 'phonetic' | 'structural';
   hint: string;
   isTarget: boolean;
-  targetSlotIndex?: 0 | 1;
+  targetSlotIndex?: number;
 }
 
 export interface ComponentPuzzle {
@@ -220,8 +220,8 @@ export interface ComponentPuzzle {
   contextMasked: string; // e.g. "＿市" when contextWord is "超市"
   contextGloss: string;
   contextPinyin: string;
-  slots: [ComponentChoiceTile, ComponentChoiceTile];
-  choices: ComponentChoiceTile[]; // deterministically shuffled unique-glyph tiles (up to 5)
+  slots: ComponentChoiceTile[];
+  choices: ComponentChoiceTile[]; // deterministically shuffled unique-glyph tiles
   etymologyNote: string;
 }
 
@@ -278,7 +278,7 @@ export function buildComponentPuzzle(
   const contextGloss = contextCompound?.gloss ?? item.gloss;
   const contextPinyin = contextCompound?.pinyin ?? item.pinyin;
 
-  const makeTarget = (idx: 0 | 1): ComponentChoiceTile => {
+  const makeTarget = (idx: number): ComponentChoiceTile => {
     const comp = item.components[idx];
     const glyph = formatComponentGlyph(comp.part);
     return {
@@ -292,8 +292,9 @@ export function buildComponentPuzzle(
     };
   };
 
-  const slots: [ComponentChoiceTile, ComponentChoiceTile] = [makeTarget(0), makeTarget(1)];
-  const targetGlyphs = new Set<string>([slots[0].glyph, slots[1].glyph]);
+  // Support multi-part decompositions (2, 3, or more authored components such as 茶 and 害).
+  const slots: ComponentChoiceTile[] = item.components.map((_, idx) => makeTarget(idx));
+  const targetGlyphs = new Set<string>(slots.map((s) => s.glyph));
 
   // Collect distractor component candidates from the pool, deduped by normalized glyph.
   const seen = new Set<string>(targetGlyphs);

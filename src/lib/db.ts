@@ -1,13 +1,22 @@
 import Dexie, { type Table } from 'dexie';
-import { ALL_LESSONS, BOOK5_UNITS, getHanziLexemeId, resolveLexemeId } from '../data/curriculum.ts';
+import {
+  ALL_LESSONS,
+  BOOK5_UNITS,
+  getHanziLexemeId,
+  LEXEME_MAP,
+  resolveCharacterLexemeId,
+  resolveLexemeId,
+} from '../data/curriculum.ts';
 import {
   aggregateQuizOutcomes,
   createInitialRecord,
+  createKnownFsrsCard,
   formatIntervalShort,
   gradeRecord,
   gradeWritingRecord,
   reviveFsrsCard,
   Rating,
+  State,
   type Grade,
   type LearningStrand,
   type QuizOutcome,
@@ -18,12 +27,21 @@ import { gradeStrokePerformance } from './strokeGrading.ts';
 import {
   CURRENT_BACKUP_SCHEMA_VERSION,
   mergeImportedSettings,
-  migrateBackupPayload,
   sanitizeSettingsForBackup,
 } from './backupFormat.ts';
+import {
+  parseAndValidateBackupJson,
+  sanitizeNumericSettings,
+  type BackupSummary,
+} from './backupValidation.ts';
 import type { PinyinMode } from './pinyinTools.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
-import type { SyncSnapshot } from './syncMerge.ts';
+import {
+  mergeStudyRecords,
+  mergeSyncSnapshots,
+  reconcileIncrementalRowsByClientId,
+  type SyncSnapshot,
+} from './syncMerge.ts';
 import type { LintIssue } from './zaojuLinter.ts';
 
 export type PrereqKnowledgeStatus = 'unknown' | 'known' | 'needs-review';
@@ -51,6 +69,13 @@ export interface ZaojuEntry {
   createdAt: string;
   updatedAt?: string;
   deletedAt?: string;
+}
+
+export interface LastStudyLocation {
+  tab: 'reader' | 'hanzi' | 'workshop' | 'quiz' | 'review';
+  lessonId?: string;
+  char?: string;
+  updatedAt: string;
 }
 
 export interface AppSettings {
@@ -82,6 +107,8 @@ export interface AppSettings {
   syncEndpoint?: string;
   syncUsername?: string;
   syncPassword?: string;
+  /** Last meaningful study location for Dashboard resume card. */
+  lastStudyLocation?: LastStudyLocation;
 }
 
 export interface ShadowingClipRecord {
@@ -103,6 +130,8 @@ export interface ItemFlagRecord {
   questionId: string;
   quizTitle: string;
   prompt: string;
+  variantIndex?: number;
+  promptSnapshot?: string;
   createdAt: string;
 }
 
@@ -232,6 +261,50 @@ export const SCHEMA_VERSIONS = [1, 2, 3, 4] as const;
 
 export const db = new ZhongwenDatabase();
 
+// Serialize settings writes so concurrent updates never clobber each other
+let settingsWriteChain: Promise<AppSettings> = Promise.resolve({ ...DEFAULT_SETTINGS });
+
+// Pre-restore recovery snapshot stored in memory + best-effort localStorage
+const PRE_RESTORE_SNAPSHOT_KEY = 'zhongwen5-pre-restore-snapshot-v1';
+let memoryPreRestoreSnapshot: string | null = null;
+
+export function hasPreRestoreSnapshot(): boolean {
+  if (memoryPreRestoreSnapshot) return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(window.localStorage.getItem(PRE_RESTORE_SNAPSHOT_KEY));
+  } catch {
+    return false;
+  }
+}
+
+async function capturePreRestoreSnapshot(): Promise<void> {
+  const json = await exportBackupJson();
+  memoryPreRestoreSnapshot = json;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(PRE_RESTORE_SNAPSHOT_KEY, json);
+    } catch {
+      // Ignore quota errors; in-memory snapshot still remains recoverable
+    }
+  }
+}
+
+export async function restorePreRestoreSnapshot(): Promise<{ restoredRecords: number }> {
+  let raw = memoryPreRestoreSnapshot;
+  if (!raw && typeof window !== 'undefined') {
+    try {
+      raw = window.localStorage.getItem(PRE_RESTORE_SNAPSHOT_KEY);
+    } catch {
+      raw = null;
+    }
+  }
+  if (!raw) {
+    throw new Error('No pre-restore snapshot is available.');
+  }
+  return importBackupJson(raw, { skipPreRestoreSnapshot: true });
+}
+
 export async function requestPersistentStorage(): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.storage) return false;
   try {
@@ -258,25 +331,264 @@ export async function loadSettings(): Promise<AppSettings> {
   if (!row || typeof row.value !== 'object' || row.value === null) {
     return { ...DEFAULT_SETTINGS };
   }
-  return { ...DEFAULT_SETTINGS, ...(row.value as Partial<AppSettings>) };
+  return {
+    ...DEFAULT_SETTINGS,
+    ...sanitizeNumericSettings(row.value as Record<string, unknown>),
+  } as AppSettings;
 }
 
 export async function saveSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
-  const current = await loadSettings();
-  const next = { ...current, ...partial };
-  const nowIso = new Date().toISOString();
-  await db.settings.bulkPut([
-    { key: 'app', value: next },
-    { key: 'settingsUpdatedAt', value: nowIso },
-  ]);
-  return next;
+  const sanitized = sanitizeNumericSettings(partial as Record<string, unknown>) as Partial<AppSettings>;
+  const run = async (): Promise<AppSettings> => {
+    const current = await loadSettings();
+    const next: AppSettings = { ...current, ...sanitized };
+    const nowIso = new Date().toISOString();
+    await db.transaction('rw', db.settings, async () => {
+      await db.settings.bulkPut([
+        { key: 'app', value: next },
+        { key: 'settingsUpdatedAt', value: nowIso },
+      ]);
+    });
+    return next;
+  };
+  const nextPromise = settingsWriteChain.then(run, run);
+  settingsWriteChain = nextPromise;
+  return nextPromise;
 }
 
-export async function ensureSeeded(): Promise<void> {
+/** Account-owner metadata for explicit guest-data adoption & safe account switching. */
+export async function getLocalAccountOwner(): Promise<string | null> {
+  const row = await db.settings.get('accountOwnerUserId');
+  return typeof row?.value === 'string' && row.value.trim() ? row.value.trim() : null;
+}
+
+export async function setLocalAccountOwner(userId: string | null): Promise<void> {
+  if (!userId) {
+    await db.settings.delete('accountOwnerUserId');
+  } else {
+    await db.settings.put({ key: 'accountOwnerUserId', value: userId });
+  }
+}
+
+export async function getLocalLearnerSummary(): Promise<{
+  studyRecords: number;
+  reviewedRecords: number;
+  prereqStatus: number;
+  reviewLogs: number;
+  zaojuEntries: number;
+  quizAttempts: number;
+}> {
+  const [studyRecords, prereqStatus, reviewLogs, zaojuEntries, quizAttempts] = await Promise.all([
+    db.studyRecords.toArray(),
+    db.prereqStatus.count(),
+    db.reviewLogs.count(),
+    db.zaojuEntries.filter((e) => !e.deletedAt).count(),
+    db.quizAttempts.count(),
+  ]);
+  const reviewedRecords = studyRecords.filter(
+    (r) => (r.fsrsCard?.reps ?? 0) > 0 || (r.writingFsrsCard?.reps ?? 0) > 0
+  ).length;
+  return {
+    studyRecords: studyRecords.length,
+    reviewedRecords,
+    prereqStatus,
+    reviewLogs,
+    zaojuEntries,
+    quizAttempts,
+  };
+}
+
+export async function resetLocalLearnerDataForAccountSwitch(): Promise<void> {
+  await db.transaction(
+    'rw',
+    [
+      db.studyRecords,
+      db.prereqStatus,
+      db.reviewLogs,
+      db.zaojuEntries,
+      db.quizAttempts,
+      db.itemFlags,
+    ],
+    async () => {
+      await db.studyRecords.clear();
+      await db.prereqStatus.clear();
+      await db.reviewLogs.clear();
+      await db.zaojuEntries.clear();
+      await db.quizAttempts.clear();
+      await db.itemFlags.clear();
+    }
+  );
+}
+
+/**
+ * One-time transactional migration that merges legacy alias studyRecords (e.g. `c-X` -> `p-X`)
+ * preserving the most recent valid `fsrsCard` and `writingFsrsCard` independently, and
+ * flags/quarantines truly unresolvable records without deleting user data.
+ */
+export async function migrateOrphanLexemeRecords(): Promise<{
+  mergedAliases: number;
+  quarantinedIds: string[];
+}> {
+  const alreadyDone = await db.settings.get('orphanMigrationV1Done');
+  const allRecords = await db.studyRecords.toArray();
+  const hasUnresolved = allRecords.some(
+    (r) => !LEXEME_MAP.has(r.lexemeId) && !r.quarantined
+  );
+  if (alreadyDone?.value === true && !hasUnresolved) {
+    const quarantinedIds = allRecords.filter((r) => r.quarantined).map((r) => r.lexemeId);
+    return { mergedAliases: 0, quarantinedIds };
+  }
+
+  let mergedAliases = 0;
+  const quarantinedIds: string[] = [];
+
+  await db.transaction('rw', [db.studyRecords, db.settings], async () => {
+    const records = await db.studyRecords.toArray();
+    for (const rec of records) {
+      if (LEXEME_MAP.has(rec.lexemeId)) {
+        if (rec.quarantined) {
+          await db.studyRecords.update(rec.lexemeId, { quarantined: false });
+        }
+        continue;
+      }
+
+      const canonical = resolveLexemeId(rec.lexemeId, rec.lexemeId);
+      if (canonical && canonical !== rec.lexemeId && LEXEME_MAP.has(canonical)) {
+        const existingCanonical = await db.studyRecords.get(canonical);
+        const remapped: StudyRecord = { ...rec, lexemeId: canonical, quarantined: false };
+        if (existingCanonical) {
+          const [merged] = mergeStudyRecords([existingCanonical], [remapped]);
+          await db.studyRecords.put(merged);
+        } else {
+          await db.studyRecords.put(remapped);
+        }
+        await db.studyRecords.delete(rec.lexemeId);
+        mergedAliases += 1;
+      } else {
+        quarantinedIds.push(rec.lexemeId);
+        if (!rec.quarantined) {
+          await db.studyRecords.update(rec.lexemeId, {
+            quarantined: true,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+    await db.settings.put({ key: 'orphanMigrationV1Done', value: true });
+  });
+
+  return { mergedAliases, quarantinedIds };
+}
+
+export async function ensureSeeded(): Promise<{
+  mergedAliases: number;
+  quarantinedIds: string[];
+}> {
+  const migration = await migrateOrphanLexemeRecords();
   const count = await db.studyRecords.count();
   if (count === 0) {
     await enrollLessonIntoFsrs('lesson-1');
   }
+  return migration;
+}
+
+/**
+ * Resolves a lexeme canonically and enrolls it into FSRS only if missing.
+ * Never overwrites an existing mature card; when `opts.requestReview` is set on an
+ * existing card, records `requestedReviewAt` and increments `tapCount` without touching
+ * `fsrsCard` or `writingFsrsCard`.
+ */
+export async function enrollLexemeIfMissing(
+  lexemeId: string,
+  opts?: { requestReview?: boolean }
+): Promise<{ enrolled: boolean; lexemeId: string | null }> {
+  const canonical = resolveLexemeId(lexemeId, lexemeId);
+  if (!canonical || !LEXEME_MAP.has(canonical)) {
+    return { enrolled: false, lexemeId: null };
+  }
+
+  return db.transaction('rw', db.studyRecords, async () => {
+    const existing = await db.studyRecords.get(canonical);
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    if (!existing) {
+      const created = createInitialRecord(canonical, now, 'recognize');
+      if (opts?.requestReview) {
+        created.requestedReviewAt = nowIso;
+        created.tapCount = 1;
+      }
+      await db.studyRecords.put(created);
+      return { enrolled: true, lexemeId: canonical };
+    }
+
+    if (opts?.requestReview) {
+      await db.studyRecords.update(canonical, {
+        requestedReviewAt: nowIso,
+        tapCount: (existing.tapCount ?? 0) + 1,
+        updatedAt: nowIso,
+      });
+    }
+    return { enrolled: false, lexemeId: canonical };
+  });
+}
+
+/**
+ * Marks a lexeme as already known by creating or upgrading its recognition card to a
+ * valid graduated `State.Review` (numeric 2) FSRS card, preserving `writingFsrsCard` intact.
+ */
+export async function markLexemeKnown(
+  lexemeId: string
+): Promise<{ ok: boolean; lexemeId: string | null }> {
+  const canonical = resolveLexemeId(lexemeId, lexemeId);
+  if (!canonical || !LEXEME_MAP.has(canonical)) {
+    return { ok: false, lexemeId: null };
+  }
+
+  return db.transaction('rw', db.studyRecords, async () => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const existing = await db.studyRecords.get(canonical);
+    const knownCard = createKnownFsrsCard(now);
+
+    if (existing) {
+      const existingCard = reviveFsrsCard(existing.fsrsCard);
+      const nextCard = {
+        ...knownCard,
+        reps: Math.max(1, existingCard.reps),
+        stability: Math.max(knownCard.stability, existingCard.stability || 0),
+        scheduled_days: Math.max(knownCard.scheduled_days, existingCard.scheduled_days || 0),
+        state: State.Review,
+        last_review: now,
+      };
+      const updated: StudyRecord = {
+        ...existing,
+        lexemeId: canonical,
+        fsrsCard: nextCard,
+        skillStage:
+          existing.skillStage && existing.skillStage !== 'recognize'
+            ? existing.skillStage
+            : 'listen-tone',
+        lastReviewedAt: nowIso,
+        updatedAt: nowIso,
+        quarantined: false,
+      };
+      await db.studyRecords.put(updated);
+    } else {
+      const created: StudyRecord = {
+        lexemeId: canonical,
+        fsrsCard: knownCard,
+        skillStage: 'listen-tone',
+        lapses: 0,
+        tapCount: 0,
+        lastReviewedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await db.studyRecords.put(created);
+    }
+
+    return { ok: true, lexemeId: canonical };
+  });
 }
 
 export async function enrollLessonIntoFsrs(lessonId: string): Promise<number> {
@@ -288,22 +600,24 @@ export async function enrollLessonIntoFsrs(lessonId: string): Promise<number> {
       ...lesson.hanzi.map((h) => getHanziLexemeId(h)),
       ...lesson.vocab.map((v) => v.id),
     ])
-  );
+  ).filter((id) => LEXEME_MAP.has(id));
 
-  const existing = await db.studyRecords.bulkGet(ids);
-  const now = new Date();
-  const toInsert: StudyRecord[] = [];
+  return db.transaction('rw', db.studyRecords, async () => {
+    const existing = await db.studyRecords.bulkGet(ids);
+    const now = new Date();
+    const toInsert: StudyRecord[] = [];
 
-  ids.forEach((id, idx) => {
-    if (!existing[idx]) {
-      toInsert.push(createInitialRecord(id, now, 'recognize'));
+    ids.forEach((id, idx) => {
+      if (!existing[idx]) {
+        toInsert.push(createInitialRecord(id, now, 'recognize'));
+      }
+    });
+
+    if (toInsert.length > 0) {
+      await db.studyRecords.bulkPut(toInsert);
     }
+    return toInsert.length;
   });
-
-  if (toInsert.length > 0) {
-    await db.studyRecords.bulkPut(toInsert);
-  }
-  return toInsert.length;
 }
 
 export async function enrollUnitIntoFsrs(unitNumber: number): Promise<number> {
@@ -339,25 +653,37 @@ export async function saveQuizAttempt(attempt: QuizAttemptRecord): Promise<numbe
   });
 }
 
-/** Writes Good/Again ratings from quiz question outcomes to linked FSRS cards. */
+/** Writes Good/Again ratings from quiz question outcomes to linked canonical FSRS cards. */
 export async function applyQuizOutcomesToFsrs(
   outcomes: readonly QuizOutcome[],
   desiredRetention = 0.88
 ): Promise<{ updated: number; correct: number; missed: number }> {
-  const plan = aggregateQuizOutcomes(outcomes);
+  const canonicalOutcomes: QuizOutcome[] = [];
+  for (const o of outcomes) {
+    if (!o.lexemeId) continue;
+    const resolved = resolveLexemeId(o.lexemeId, o.lexemeId);
+    if (!resolved || !LEXEME_MAP.has(resolved)) continue;
+    canonicalOutcomes.push({ lexemeId: resolved, correct: o.correct });
+  }
+
+  const plan = aggregateQuizOutcomes(canonicalOutcomes);
   const now = new Date();
   let updated = 0;
   let correct = 0;
   let missed = 0;
-  for (const { lexemeId, rating } of plan) {
-    const existing = await db.studyRecords.get(lexemeId);
-    const record = existing ?? createInitialRecord(lexemeId, now, 'recognize');
-    const { updated: next } = gradeRecord(record, rating, now, desiredRetention);
-    await db.studyRecords.put(next);
-    updated += 1;
-    if (rating === Rating.Good) correct += 1;
-    else missed += 1;
-  }
+
+  await db.transaction('rw', db.studyRecords, async () => {
+    for (const { lexemeId, rating } of plan) {
+      const existing = await db.studyRecords.get(lexemeId);
+      const record = existing ?? createInitialRecord(lexemeId, now, 'recognize');
+      const { updated: next } = gradeRecord(record, rating, now, desiredRetention);
+      await db.studyRecords.put(next);
+      updated += 1;
+      if (rating === Rating.Good) correct += 1;
+      else missed += 1;
+    }
+  });
+
   return { updated, correct, missed };
 }
 
@@ -372,9 +698,8 @@ export async function recordStrokePracticeResult(
   hintsUsed: number,
   desiredRetention = 0.88
 ): Promise<{ updated: StudyRecord; rating: Grade; nextInterval: string }> {
+  const canonical = resolveLexemeId(lexemeId, lexemeId) ?? lexemeId;
   const now = new Date();
-  const existing = await db.studyRecords.get(lexemeId);
-  const record = existing ?? createInitialRecord(lexemeId, now, 'recognize');
   const suggested = gradeStrokePerformance(mistakes, charCount, hintsUsed).suggestedRating;
   const ratingMap: Record<1 | 2 | 3 | 4, Grade> = {
     1: Rating.Again,
@@ -383,14 +708,26 @@ export async function recordStrokePracticeResult(
     4: Rating.Easy,
   };
   const rating = ratingMap[suggested];
-  const { updated } = gradeWritingRecord(record, rating, now, desiredRetention);
-  await db.studyRecords.put(updated);
-  await logStudyActivity(lexemeId, 'language', 12, rating);
-  return {
-    updated,
-    rating,
-    nextInterval: formatIntervalShort(updated.writingFsrsCard!.due, now),
-  };
+
+  return db.transaction('rw', [db.studyRecords, db.reviewLogs], async () => {
+    const existing = await db.studyRecords.get(canonical);
+    const record = existing ?? createInitialRecord(canonical, now, 'recognize');
+    const { updated } = gradeWritingRecord(record, rating, now, desiredRetention);
+    await db.studyRecords.put(updated);
+    await db.reviewLogs.add({
+      clientId: makeClientId(),
+      lexemeId: canonical,
+      strand: 'language',
+      rating,
+      durationSec: 12,
+      timestamp: now.toISOString(),
+    });
+    return {
+      updated,
+      rating,
+      nextInterval: formatIntervalShort(updated.writingFsrsCard!.due, now),
+    };
+  });
 }
 
 export async function saveShadowingClip(clip: ShadowingClipRecord): Promise<number> {
@@ -403,6 +740,10 @@ export async function getShadowingClipsForLesson(lessonId: string): Promise<Shad
     if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
     return (b.id ?? 0) - (a.id ?? 0);
   });
+}
+
+export async function countShadowingClips(): Promise<number> {
+  return db.shadowingClips.count();
 }
 
 export async function deleteShadowingClip(id: number): Promise<void> {
@@ -470,18 +811,38 @@ export async function restoreZaojuEntry(id: number): Promise<void> {
   });
 }
 
-export async function toggleZaojuPinToFsrs(id: number, pinned: boolean): Promise<void> {
-  await db.transaction('rw', db.zaojuEntries, async () => {
+export async function toggleZaojuPinToFsrs(
+  id: number,
+  pinned: boolean
+): Promise<{ ok: boolean; pinned: boolean; lexemeId?: string; reason?: string }> {
+  return db.transaction('rw', [db.zaojuEntries, db.studyRecords], async () => {
     const entry = await db.zaojuEntries.get(id);
-    if (!entry) return;
-    const lexemeId = entry.lexemeId ?? resolveLexemeId(entry.targetWord);
-    const nowIso = new Date().toISOString();
+    if (!entry) {
+      return { ok: false, pinned: false, reason: 'Sentence entry not found.' };
+    }
+    const resolved = resolveLexemeId(entry.targetWord, entry.lexemeId);
+    const now = new Date();
+    const nowIso = now.toISOString();
 
     if (pinned) {
+      if (!resolved || !LEXEME_MAP.has(resolved)) {
+        return {
+          ok: false,
+          pinned: false,
+          reason: 'No matching FSRS card found for this target.',
+        };
+      }
+
+      // Ensure an FSRS study record exists without overwriting any existing mature card
+      const existingRec = await db.studyRecords.get(resolved);
+      if (!existingRec) {
+        await db.studyRecords.put(createInitialRecord(resolved, now, 'recognize'));
+      }
+
       const siblings = await db.zaojuEntries
         .filter((e) => {
           if (e.id === id || !e.pinnedToFsrs) return false;
-          if (lexemeId && e.lexemeId === lexemeId) return true;
+          if (e.lexemeId === resolved) return true;
           return Boolean(entry.targetWord && e.targetWord === entry.targetWord);
         })
         .toArray();
@@ -493,52 +854,191 @@ export async function toggleZaojuPinToFsrs(id: number, pinned: boolean): Promise
           });
         }
       }
+
+      await db.zaojuEntries.update(id, {
+        pinnedToFsrs: true,
+        lexemeId: resolved,
+        updatedAt: nowIso,
+      });
+      return { ok: true, pinned: true, lexemeId: resolved };
     }
 
     await db.zaojuEntries.update(id, {
-      pinnedToFsrs: pinned,
-      ...(lexemeId ? { lexemeId } : {}),
+      pinnedToFsrs: false,
+      ...(resolved ? { lexemeId: resolved } : {}),
       updatedAt: nowIso,
     });
+    return { ok: true, pinned: false, ...(resolved ? { lexemeId: resolved } : {}) };
   });
 }
 
-export async function trackWordTap(lexemeId: string): Promise<{ tapCount: number; autoAdded: boolean }> {
-  const existing = await db.studyRecords.get(lexemeId);
-  if (existing) {
-    const nextTap = (existing.tapCount ?? 0) + 1;
-    await db.studyRecords.update(lexemeId, {
-      tapCount: nextTap,
-      updatedAt: new Date().toISOString(),
-    });
-    return { tapCount: nextTap, autoAdded: false };
+export async function trackWordTap(
+  lexemeId: string
+): Promise<{ tapCount: number; autoAdded: boolean }> {
+  const canonical = resolveLexemeId(lexemeId, lexemeId);
+  if (!canonical || !LEXEME_MAP.has(canonical)) {
+    return { tapCount: 0, autoAdded: false };
   }
-  // Auto-enroll on tap so adaptive Pinyin & tap-tracking stay unified; start with tapCount=1
-  const created = createInitialRecord(lexemeId, new Date(), 'recognize');
-  created.tapCount = 1;
-  await db.studyRecords.put(created);
-  return { tapCount: 1, autoAdded: true };
+  return db.transaction('rw', db.studyRecords, async () => {
+    const existing = await db.studyRecords.get(canonical);
+    if (existing) {
+      const nextTap = (existing.tapCount ?? 0) + 1;
+      await db.studyRecords.update(canonical, {
+        tapCount: nextTap,
+        updatedAt: new Date().toISOString(),
+      });
+      return { tapCount: nextTap, autoAdded: false };
+    }
+    const created = createInitialRecord(canonical, new Date(), 'recognize');
+    created.tapCount = 1;
+    await db.studyRecords.put(created);
+    return { tapCount: 1, autoAdded: true };
+  });
 }
 
 /**
- * Ensures a prereq character flagged as `needs-review` has an FSRS recognition
+ * Ensures a prereq character flagged as `needs-review` has a canonical FSRS recognition
  * record so it enters the review queue. Does not touch `prereqStatus`.
  */
-export async function enrollPrereqReviewRecord(char: string): Promise<void> {
-  const candidateId = (await db.studyRecords.get(`c-${char}`)) ? `c-${char}` : `p-${char}`;
-  const existing = await db.studyRecords.get(candidateId);
-  if (!existing) {
-    await db.studyRecords.put(createInitialRecord(candidateId, new Date(), 'recognize'));
-  }
+export async function enrollPrereqReviewRecord(char: string): Promise<string | null> {
+  const canonical = resolveCharacterLexemeId(char);
+  if (!canonical) return null;
+  const res = await enrollLexemeIfMissing(canonical, { requestReview: true });
+  return res.enrolled ? canonical : null;
 }
 
-export async function setPrereqKnowledge(char: string, status: PrereqKnowledgeStatus): Promise<void> {
-  const nowIso = new Date().toISOString();
-  await db.prereqStatus.put({ char, status, updatedAt: nowIso });
+export async function setPrereqKnowledge(
+  char: string,
+  status: PrereqKnowledgeStatus
+): Promise<{ createdLexemeId: string | null }> {
+  return db.transaction('rw', [db.prereqStatus, db.studyRecords], async () => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    await db.prereqStatus.put({ char, status, updatedAt: nowIso });
 
-  if (status === 'needs-review') {
-    await enrollPrereqReviewRecord(char);
+    let createdLexemeId: string | null = null;
+    if (status === 'needs-review') {
+      const canonical = resolveCharacterLexemeId(char);
+      if (canonical && LEXEME_MAP.has(canonical)) {
+        const existing = await db.studyRecords.get(canonical);
+        if (!existing) {
+          const created = createInitialRecord(canonical, now, 'recognize');
+          created.requestedReviewAt = nowIso;
+          await db.studyRecords.put(created);
+          createdLexemeId = canonical;
+        } else {
+          await db.studyRecords.update(canonical, {
+            requestedReviewAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+      }
+    }
+    return { createdLexemeId };
+  });
+}
+
+export interface BulkPrereqTransactionResult {
+  affectedChars: string[];
+  priorRecords: PrereqStatusRecord[];
+  createdLexemeIds: string[];
+}
+
+/**
+ * Applies a batch of prerequisite mastery updates and any needed FSRS enrollments in a
+ * single IndexedDB transaction, capturing prior rows and newly created FSRS card IDs
+ * so Undo is clean and sync-safe.
+ */
+export async function applyBulkPrereqUpdates(
+  entries: ReadonlyArray<{ char: string; status: PrereqKnowledgeStatus }>
+): Promise<BulkPrereqTransactionResult> {
+  const deduped = new Map<string, PrereqKnowledgeStatus>();
+  for (const e of entries) {
+    if (e.char) deduped.set(e.char, e.status);
   }
+  const affectedChars = Array.from(deduped.keys());
+  if (affectedChars.length === 0) {
+    return { affectedChars: [], priorRecords: [], createdLexemeIds: [] };
+  }
+
+  return db.transaction('rw', [db.prereqStatus, db.studyRecords], async () => {
+    const prior = (await db.prereqStatus.bulkGet(affectedChars)).filter(
+      (r): r is PrereqStatusRecord => Boolean(r)
+    );
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    await db.prereqStatus.bulkPut(
+      affectedChars.map((char) => ({
+        char,
+        status: deduped.get(char)!,
+        updatedAt: nowIso,
+      }))
+    );
+
+    const createdLexemeIds: string[] = [];
+    for (const [char, status] of deduped.entries()) {
+      if (status !== 'needs-review') continue;
+      const canonical = resolveCharacterLexemeId(char);
+      if (!canonical || !LEXEME_MAP.has(canonical)) continue;
+      const existing = await db.studyRecords.get(canonical);
+      if (!existing) {
+        const created = createInitialRecord(canonical, now, 'recognize');
+        created.requestedReviewAt = nowIso;
+        await db.studyRecords.put(created);
+        createdLexemeIds.push(canonical);
+      }
+    }
+
+    return { affectedChars, priorRecords: prior, createdLexemeIds };
+  });
+}
+
+/**
+ * Transactionally undoes a bulk prerequisite update. Writes fresh `updatedAt` timestamps
+ * (including `status: 'unknown'` for previously unset rows) so cloud LWW sync cannot
+ * resurrect undone changes, and deletes ONLY untouched newly enrolled FSRS cards.
+ */
+export async function undoBulkPrereqUpdates(
+  affectedChars: readonly string[],
+  priorRecords: readonly PrereqStatusRecord[],
+  createdLexemeIds: readonly string[] = []
+): Promise<void> {
+  const priorMap = new Map(priorRecords.map((r) => [r.char, r]));
+  const nowIso = new Date().toISOString();
+
+  await db.transaction('rw', [db.prereqStatus, db.studyRecords], async () => {
+    const toPut: PrereqStatusRecord[] = affectedChars.map((char) => {
+      const prev = priorMap.get(char);
+      return {
+        char,
+        status: prev ? prev.status : 'unknown',
+        updatedAt: nowIso,
+      };
+    });
+    if (toPut.length > 0) {
+      await db.prereqStatus.bulkPut(toPut);
+    }
+
+    if (createdLexemeIds.length > 0) {
+      const existingCards = await db.studyRecords.bulkGet([...createdLexemeIds]);
+      const safeToDelete: string[] = [];
+      for (const rec of existingCards) {
+        if (!rec) continue;
+        const untouched =
+          (rec.fsrsCard?.reps ?? 0) === 0 &&
+          !rec.lastReviewedAt &&
+          !rec.writingFsrsCard &&
+          !rec.lastWrittenAt;
+        if (untouched) {
+          safeToDelete.push(rec.lexemeId);
+        }
+      }
+      if (safeToDelete.length > 0) {
+        await db.studyRecords.bulkDelete(safeToDelete);
+      }
+    }
+  });
 }
 
 export interface BackupPayload {
@@ -576,25 +1076,37 @@ export async function exportBackupJson(): Promise<string> {
     zaojuEntries,
     quizAttempts,
     itemFlags,
-    settings: sanitizeSettingsForBackup(settings as unknown as Record<string, unknown>) as unknown as AppSettings,
+    settings: sanitizeSettingsForBackup(
+      settings as unknown as Record<string, unknown>
+    ) as unknown as AppSettings,
   };
   return JSON.stringify(payload, null, 2);
 }
 
-export async function importBackupJson(rawText: string): Promise<{ restoredRecords: number }> {
-  let rawPayload: unknown;
-  try {
-    rawPayload = JSON.parse(rawText);
-  } catch {
-    throw new Error('Invalid backup file: not valid JSON.');
+/** Validates a backup JSON string and returns its summary without writing to IndexedDB. */
+export function previewBackupImport(rawText: string): BackupSummary {
+  return parseAndValidateBackupJson(rawText).summary;
+}
+
+export async function importBackupJson(
+  rawText: string,
+  opts?: { skipPreRestoreSnapshot?: boolean }
+): Promise<{ restoredRecords: number; summary: BackupSummary }> {
+  // Strict validation runs BEFORE any write transaction or destructive clear!
+  const { payload: parsed, summary } = parseAndValidateBackupJson(rawText);
+
+  if (!opts?.skipPreRestoreSnapshot) {
+    await capturePreRestoreSnapshot();
   }
-  const parsed = migrateBackupPayload(rawPayload);
+
   const studyRecords = parsed.studyRecords as StudyRecord[];
   const currentSettings = await loadSettings();
   const mergedSettings = parsed.settings
-    ? mergeImportedSettings(
-        currentSettings as unknown as Record<string, unknown>,
-        parsed.settings
+    ? sanitizeNumericSettings(
+        mergeImportedSettings(
+          currentSettings as unknown as Record<string, unknown>,
+          parsed.settings
+        )
       )
     : null;
   const revivedRecords: StudyRecord[] = studyRecords.map((r) => ({
@@ -623,20 +1135,56 @@ export async function importBackupJson(rawText: string): Promise<{ restoredRecor
       await db.itemFlags.clear();
 
       if (revivedRecords.length > 0) await db.studyRecords.bulkPut(revivedRecords);
-      if (parsed.prereqStatus.length)
+      if (parsed.prereqStatus.length) {
         await db.prereqStatus.bulkPut(parsed.prereqStatus as PrereqStatusRecord[]);
-      if (parsed.reviewLogs.length) await db.reviewLogs.bulkPut(parsed.reviewLogs as ReviewLogEntry[]);
-      if (parsed.zaojuEntries.length)
-        await db.zaojuEntries.bulkPut(parsed.zaojuEntries as ZaojuEntry[]);
-      if (parsed.quizAttempts.length)
-        await db.quizAttempts.bulkPut(parsed.quizAttempts as QuizAttemptRecord[]);
-      if (parsed.itemFlags.length)
-        await db.itemFlags.bulkPut(parsed.itemFlags as ItemFlagRecord[]);
-      if (mergedSettings) await saveSettings(mergedSettings as Partial<AppSettings>);
+      }
+      if (parsed.reviewLogs.length) {
+        await db.reviewLogs.bulkPut(
+          (parsed.reviewLogs as ReviewLogEntry[]).map((row) => {
+            const copy = { ...row, clientId: row.clientId ?? makeClientId() };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      if (parsed.zaojuEntries.length) {
+        await db.zaojuEntries.bulkPut(
+          (parsed.zaojuEntries as ZaojuEntry[]).map((row) => {
+            const copy = { ...row, clientId: row.clientId ?? makeClientId() };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      if (parsed.quizAttempts.length) {
+        await db.quizAttempts.bulkPut(
+          (parsed.quizAttempts as QuizAttemptRecord[]).map((row) => {
+            const copy = { ...row, clientId: row.clientId ?? makeClientId() };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      if (parsed.itemFlags.length) {
+        await db.itemFlags.bulkPut(
+          (parsed.itemFlags as ItemFlagRecord[]).map((row) => {
+            const copy = { ...row, clientId: row.clientId ?? makeClientId() };
+            delete copy.id;
+            return copy;
+          })
+        );
+      }
+      if (mergedSettings) {
+        await db.settings.bulkPut([
+          { key: 'app', value: { ...DEFAULT_SETTINGS, ...mergedSettings } },
+          { key: 'settingsUpdatedAt', value: new Date().toISOString() },
+        ]);
+      }
     }
   );
 
-  return { restoredRecords: revivedRecords.length };
+  await migrateOrphanLexemeRecords();
+  return { restoredRecords: revivedRecords.length, summary };
 }
 
 export async function getSyncSnapshot(): Promise<SyncSnapshot> {
@@ -672,12 +1220,23 @@ export async function getSyncSnapshot(): Promise<SyncSnapshot> {
   };
 }
 
-export async function applyMergedSyncSnapshot(merged: SyncSnapshot): Promise<void> {
-  const revivedRecords: StudyRecord[] = merged.studyRecords.map((r) => ({
-    ...r,
-    fsrsCard: reviveFsrsCard(r.fsrsCard),
-    ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
-  }));
+/**
+ * Applies a remote/merged sync snapshot incrementally inside a single transaction:
+ * 1) Re-reads live local tables inside the transaction and merges them with `incoming`
+ *    so concurrent local mutations made during network I/O are never lost.
+ * 2) Preserves existing local numeric primary keys for matching `clientId` rows instead
+ *    of blindly clearing tables and regenerating IDs.
+ * 3) Aborts without writing if `opts.isCurrentSession()` returns false (e.g. user signed out).
+ */
+export async function applyMergedSyncSnapshot(
+  incoming: SyncSnapshot,
+  opts?: { isCurrentSession?: () => boolean }
+): Promise<SyncSnapshot | null> {
+  if (opts?.isCurrentSession && !opts.isCurrentSession()) {
+    return null;
+  }
+
+  let finalMerged: SyncSnapshot | null = null;
 
   await db.transaction(
     'rw',
@@ -691,55 +1250,104 @@ export async function applyMergedSyncSnapshot(merged: SyncSnapshot): Promise<voi
       db.settings,
     ],
     async () => {
-      await db.studyRecords.clear();
-      await db.prereqStatus.clear();
-      await db.reviewLogs.clear();
-      await db.zaojuEntries.clear();
-      await db.quizAttempts.clear();
-      await db.itemFlags.clear();
+      if (opts?.isCurrentSession && !opts.isCurrentSession()) {
+        return;
+      }
 
-      if (revivedRecords.length > 0) await db.studyRecords.bulkPut(revivedRecords);
-      if (merged.prereqStatus.length > 0) await db.prereqStatus.bulkPut(merged.prereqStatus);
-      if (merged.reviewLogs.length > 0) {
-        await db.reviewLogs.bulkPut(
-          merged.reviewLogs.map((l) => {
-            const copy = { ...l };
-            delete copy.id;
-            return copy;
-          })
-        );
+      const [
+        liveStudy,
+        livePrereq,
+        liveLogs,
+        liveZaoju,
+        liveQuiz,
+        liveFlags,
+        appRow,
+        updatedRow,
+      ] = await Promise.all([
+        db.studyRecords.toArray(),
+        db.prereqStatus.toArray(),
+        db.reviewLogs.toArray(),
+        db.zaojuEntries.toArray(),
+        db.quizAttempts.toArray(),
+        db.itemFlags.toArray(),
+        db.settings.get('app'),
+        db.settings.get('settingsUpdatedAt'),
+      ]);
+
+      const liveSettings: AppSettings =
+        appRow && typeof appRow.value === 'object' && appRow.value !== null
+          ? ({ ...DEFAULT_SETTINGS, ...(appRow.value as Partial<AppSettings>) } as AppSettings)
+          : { ...DEFAULT_SETTINGS };
+      const liveSettingsUpdatedAt =
+        typeof updatedRow?.value === 'string' && updatedRow.value
+          ? updatedRow.value
+          : new Date(0).toISOString();
+
+      const liveSnapshot: SyncSnapshot = {
+        studyRecords: liveStudy,
+        prereqStatus: livePrereq,
+        reviewLogs: liveLogs,
+        zaojuEntries: liveZaoju,
+        quizAttempts: liveQuiz,
+        itemFlags: liveFlags,
+        settings: liveSettings,
+        settingsUpdatedAt: liveSettingsUpdatedAt,
+      };
+
+      const merged = mergeSyncSnapshots(liveSnapshot, incoming);
+      finalMerged = merged;
+
+      const revivedRecords: StudyRecord[] = merged.studyRecords.map((r) => ({
+        ...r,
+        fsrsCard: reviveFsrsCard(r.fsrsCard),
+        ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
+      }));
+
+      if (revivedRecords.length > 0) {
+        await db.studyRecords.bulkPut(revivedRecords);
       }
-      if (merged.zaojuEntries.length > 0) {
-        await db.zaojuEntries.bulkPut(
-          merged.zaojuEntries.map((z) => {
-            const copy = { ...z };
-            delete copy.id;
-            return copy;
-          })
-        );
+      if (merged.prereqStatus.length > 0) {
+        await db.prereqStatus.bulkPut(merged.prereqStatus);
       }
-      if (merged.quizAttempts.length > 0) {
-        await db.quizAttempts.bulkPut(
-          merged.quizAttempts.map((q) => {
-            const copy = { ...q };
-            delete copy.id;
-            return copy;
-          })
-        );
-      }
-      if (merged.itemFlags.length > 0) {
-        await db.itemFlags.bulkPut(
-          merged.itemFlags.map((f) => {
-            const copy = { ...f };
-            delete copy.id;
-            return copy;
-          })
-        );
-      }
+
+      const logPlan = reconcileIncrementalRowsByClientId(
+        liveLogs,
+        merged.reviewLogs,
+        (r) => `${r.timestamp}|${r.lexemeId}|${r.strand}|${r.rating}`
+      );
+      if (logPlan.toDeleteIds.length > 0) await db.reviewLogs.bulkDelete(logPlan.toDeleteIds);
+      if (logPlan.toPut.length > 0) await db.reviewLogs.bulkPut(logPlan.toPut);
+
+      const zaojuPlan = reconcileIncrementalRowsByClientId(
+        liveZaoju,
+        merged.zaojuEntries,
+        (z) => `${z.createdAt}|${z.lessonId}|${z.targetWord}`
+      );
+      if (zaojuPlan.toDeleteIds.length > 0) await db.zaojuEntries.bulkDelete(zaojuPlan.toDeleteIds);
+      if (zaojuPlan.toPut.length > 0) await db.zaojuEntries.bulkPut(zaojuPlan.toPut);
+
+      const quizPlan = reconcileIncrementalRowsByClientId(
+        liveQuiz,
+        merged.quizAttempts,
+        (q) => `${q.takenAt}|${q.quizId}|${q.scorePct}|${q.variant ?? 0}`
+      );
+      if (quizPlan.toDeleteIds.length > 0) await db.quizAttempts.bulkDelete(quizPlan.toDeleteIds);
+      if (quizPlan.toPut.length > 0) await db.quizAttempts.bulkPut(quizPlan.toPut);
+
+      const flagPlan = reconcileIncrementalRowsByClientId(
+        liveFlags,
+        merged.itemFlags,
+        (f) => `${f.createdAt}|${f.quizId}|${f.questionId}`
+      );
+      if (flagPlan.toDeleteIds.length > 0) await db.itemFlags.bulkDelete(flagPlan.toDeleteIds);
+      if (flagPlan.toPut.length > 0) await db.itemFlags.bulkPut(flagPlan.toPut);
+
       await db.settings.bulkPut([
         { key: 'app', value: merged.settings },
         { key: 'settingsUpdatedAt', value: merged.settingsUpdatedAt },
       ]);
     }
   );
+
+  return finalMerged;
 }

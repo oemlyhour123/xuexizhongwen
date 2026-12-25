@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { handleRovingTabKeyDown } from '../components/AccessibleTabs.tsx';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { SpeakingWorkshop } from '../components/SpeakingWorkshop.tsx';
 import { BOOK5_MEASURE_WORD_REFERENCE, BOOK5_REVIEWS } from '../data/book5Reviews.ts';
@@ -40,6 +41,13 @@ import {
 import { createInitialRecord } from '../lib/fsrs.ts';
 import { alignExampleRuby, buildPatternRuby } from '../lib/grammarHighlight.ts';
 import { isAnswerCorrect, responseSimilarity } from '../lib/quizEngine.ts';
+import {
+  attachZaojuAiFeedback,
+  createZaojuDraft,
+  getActiveAiFeedback,
+  updateZaojuDraftText,
+  type ZaojuDraftState,
+} from '../lib/zaojuDraft.ts';
 import { lintZaojuSentence, type LintIssue } from '../lib/zaojuLinter.ts';
 import type { GrammarPoint, UnitReviewData } from '../types/curriculum.ts';
 
@@ -161,6 +169,8 @@ export function WorkshopPage({
   } | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [zaojuSaveError, setZaojuSaveError] = useState<string | null>(null);
+  const [zaojuSaving, setZaojuSaving] = useState(false);
   const [showAllZaoju, setShowAllZaoju] = useState(false);
   const [activeIssueIdx, setActiveIssueIdx] = useState<number | null>(null);
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
@@ -170,6 +180,11 @@ export function WorkshopPage({
   const [zaojuMobilePane, setZaojuMobilePane] = useState<"write" | "notebook">("write");
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zaojuTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const pendingPromptJumpRef = useRef<{ lessonId: string; promptIdx: number } | null>(null);
+  const zaojuDraftRef = useRef<ZaojuDraftState>(
+    createZaojuDraft(initialLessonId, getLessonById(initialLessonId).zaojuPrompts[0]?.word ?? '')
+  );
 
   useEffect(() => {
     return () => {
@@ -177,6 +192,8 @@ export function WorkshopPage({
         clearTimeout(undoTimerRef.current);
         undoTimerRef.current = null;
       }
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
     };
   }, []);
 
@@ -215,9 +232,18 @@ export function WorkshopPage({
 
   useEffect(() => {
     setLessonId(initialLessonId);
-    setSelectedPromptIdx(0);
+    const pending = pendingPromptJumpRef.current;
+    if (pending && pending.lessonId === initialLessonId) {
+      setSelectedPromptIdx(pending.promptIdx);
+      pendingPromptJumpRef.current = null;
+    } else if (lessonId !== initialLessonId) {
+      setSelectedPromptIdx(0);
+    }
     setGrammarIndex(0);
     setActiveIssueIdx(null);
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    setAiLoading(false);
   }, [initialLessonId]);
 
   useEffect(() => {
@@ -230,6 +256,40 @@ export function WorkshopPage({
 
   const activePrompt = lesson.zaojuPrompts[selectedPromptIdx] ?? lesson.zaojuPrompts[0];
   const activeTargetWord = editingEntry ? editingEntry.targetWord : activePrompt?.word ?? '';
+
+  // Keep revision-safe draft envelope synchronized with active scope and invalidate stale AI feedback on edit.
+  useEffect(() => {
+    const entryClientId = editingEntry?.clientId ?? (editingEntry?.id !== undefined ? String(editingEntry.id) : null);
+    const cur = zaojuDraftRef.current;
+    if (
+      cur.lessonId !== lesson.id ||
+      cur.targetWord !== activeTargetWord ||
+      cur.entryClientId !== entryClientId
+    ) {
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
+      setAiLoading(false);
+      zaojuDraftRef.current = createZaojuDraft(lesson.id, activeTargetWord, {
+        entryClientId,
+        text: sentenceInput,
+      });
+      setAiResult((prev) => {
+        if (!editingEntry?.aiFeedback) return null;
+        return prev;
+      });
+      return;
+    }
+    if (cur.text !== sentenceInput) {
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
+      setAiLoading(false);
+      const updated = updateZaojuDraftText(cur, sentenceInput);
+      zaojuDraftRef.current = updated;
+      if (!getActiveAiFeedback(updated)) {
+        setAiResult(null);
+      }
+    }
+  }, [lesson.id, activeTargetWord, editingEntry, sentenceInput]);
 
   const liveIssues: LintIssue[] = useMemo(
     () => lintZaojuSentence(sentenceInput, activeTargetWord),
@@ -266,10 +326,13 @@ export function WorkshopPage({
   );
 
   const handleCancelEdit = () => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
     setEditingEntryId(null);
     setEditingOriginalInput('');
     setSentenceInput('');
     setAiResult(null);
+    setZaojuSaveError(null);
     setActiveIssueIdx(null);
   };
 
@@ -279,19 +342,35 @@ export function WorkshopPage({
     const matchIdx = targetLesson.zaojuPrompts.findIndex(
       (p) => p.word === entry.targetWord || p.word.includes(entry.targetWord) || entry.targetWord.includes(p.word)
     );
+    const resolvedIdx = matchIdx >= 0 ? matchIdx : 0;
     if (targetLesson.id !== lessonId) {
+      pendingPromptJumpRef.current = { lessonId: targetLesson.id, promptIdx: resolvedIdx };
       setLessonId(targetLesson.id);
     }
-    setSelectedPromptIdx(matchIdx >= 0 ? matchIdx : 0);
+    setSelectedPromptIdx(resolvedIdx);
     setSentenceInput(entry.input);
-    setAiResult(
-      entry.aiFeedback
-        ? { corrected: entry.aiFeedback.corrected, explanation: entry.aiFeedback.explanation }
-        : null
-    );
+    const freshFeedback = entry.aiFeedback
+      ? { corrected: entry.aiFeedback.corrected, explanation: entry.aiFeedback.explanation }
+      : null;
+    setAiResult(freshFeedback);
+    zaojuDraftRef.current = {
+      ...createZaojuDraft(targetLesson.id, entry.targetWord, {
+        entryClientId: entry.clientId ?? String(entry.id),
+        text: entry.input,
+      }),
+      aiFeedback: freshFeedback
+        ? {
+            ...freshFeedback,
+            forRevision: 0,
+            forText: entry.input,
+            forTargetWord: entry.targetWord,
+          }
+        : null,
+    };
     setEditingEntryId(entry.id);
     setEditingOriginalInput(entry.previousInput ?? entry.input);
     setSavedMsg(null);
+    setZaojuSaveError(null);
     setActiveIssueIdx(null);
     setZaojuMobilePane('write');
     requestAnimationFrame(() => {
@@ -300,49 +379,64 @@ export function WorkshopPage({
   };
 
   const handleSaveZaoju = async () => {
+    if (zaojuSaving) return;
     const trimmed = sentenceInput.trim();
     if (!trimmed) return;
     const targetWord = activeTargetWord;
     const lexemeId = resolveLexemeId(targetWord);
+    const freshAi = getActiveAiFeedback(zaojuDraftRef.current);
 
-    if (editingEntryId !== null && editingEntry) {
-      const original = editingOriginalInput || editingEntry.input;
-      await updateZaojuEntry(editingEntryId, {
-        lessonId: editingEntry.lessonId,
-        targetWord: editingEntry.targetWord,
-        input: trimmed,
-        previousInput: trimmed !== original ? original : editingEntry.previousInput,
-        lintIssues: liveIssues,
-        aiFeedback: aiResult
-          ? { corrected: aiResult.corrected, explanation: aiResult.explanation }
-          : undefined,
+    setZaojuSaving(true);
+    setZaojuSaveError(null);
+    setSavedMsg(null);
+    try {
+      if (editingEntryId !== null && editingEntry) {
+        const original = editingOriginalInput || editingEntry.input;
+        await updateZaojuEntry(editingEntryId, {
+          lessonId: editingEntry.lessonId,
+          targetWord: editingEntry.targetWord,
+          input: trimmed,
+          previousInput: trimmed !== original ? original : editingEntry.previousInput,
+          lintIssues: liveIssues,
+          aiFeedback: freshAi
+            ? { corrected: freshAi.corrected, explanation: freshAi.explanation }
+            : undefined,
+          ...(lexemeId ? { lexemeId } : {}),
+        });
+        setEditingEntryId(null);
+        setEditingOriginalInput('');
+        setSentenceInput('');
+        setAiResult(null);
+        setActiveIssueIdx(null);
+        setSavedMsg('Updated saved 造句!');
+        onRefreshData();
+        return;
+      }
+
+      await db.zaojuEntries.add({
+        clientId: makeClientId(),
+        lessonId: lesson.id,
+        targetWord,
         ...(lexemeId ? { lexemeId } : {}),
+        input: trimmed,
+        lintIssues: liveIssues,
+        aiFeedback: freshAi
+          ? { corrected: freshAi.corrected, explanation: freshAi.explanation }
+          : undefined,
+        createdAt: new Date().toISOString(),
       });
-      setEditingEntryId(null);
-      setEditingOriginalInput('');
-      setSentenceInput('');
-      setAiResult(null);
-      setActiveIssueIdx(null);
-      setSavedMsg('Updated saved 造句!');
+      await logStudyActivity(`zaoju-${lesson.id}`, 'output', 20, 3);
+      setSavedMsg('Saved to your 造句 notebook & logged Output time!');
       onRefreshData();
-      return;
+    } catch (err) {
+      setZaojuSaveError(
+        err instanceof Error
+          ? `Could not save sentence (${err.message}). Your draft is preserved — please retry.`
+          : 'Could not save sentence. Your draft is preserved — please retry.'
+      );
+    } finally {
+      setZaojuSaving(false);
     }
-
-    await db.zaojuEntries.add({
-      clientId: makeClientId(),
-      lessonId: lesson.id,
-      targetWord,
-      ...(lexemeId ? { lexemeId } : {}),
-      input: trimmed,
-      lintIssues: liveIssues,
-      aiFeedback: aiResult
-        ? { corrected: aiResult.corrected, explanation: aiResult.explanation }
-        : undefined,
-      createdAt: new Date().toISOString(),
-    });
-    await logStudyActivity(`zaoju-${lesson.id}`, 'output', 20, 3);
-    setSavedMsg('Saved to your 造句 notebook & logged Output time!');
-    onRefreshData();
   };
 
   const handleRecheckZaoju = async (entry: ZaojuEntry) => {
@@ -382,25 +476,67 @@ export function WorkshopPage({
 
   const handleTogglePinZaoju = async (entry: ZaojuEntry) => {
     if (entry.id === undefined) return;
-    await toggleZaojuPinToFsrs(entry.id, !entry.pinnedToFsrs);
-    onRefreshData();
+    try {
+      const outcome: unknown = await toggleZaojuPinToFsrs(entry.id, !entry.pinnedToFsrs);
+      if (
+        outcome &&
+        typeof outcome === 'object' &&
+        'ok' in outcome &&
+        (outcome as { ok: boolean }).ok === false
+      ) {
+        const reason = (outcome as { reason?: string }).reason;
+        setZaojuSaveError(reason ?? `Could not link “${entry.targetWord}” to an FSRS card.`);
+        return;
+      }
+      setZaojuSaveError(null);
+      onRefreshData();
+    } catch (err) {
+      setZaojuSaveError(err instanceof Error ? err.message : 'Could not update FSRS pin.');
+    }
   };
 
   const handleAskAiCoach = async () => {
-    if (!sentenceInput.trim()) return;
+    const trimmed = sentenceInput.trim();
+    if (!trimmed) return;
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    const requestMeta = {
+      lessonId: zaojuDraftRef.current.lessonId,
+      targetWord: zaojuDraftRef.current.targetWord,
+      entryClientId: zaojuDraftRef.current.entryClientId,
+      revision: zaojuDraftRef.current.revision,
+      text: zaojuDraftRef.current.text,
+    };
+
     setAiLoading(true);
     setAiError(null);
     try {
-      const res = await requestAiZaojuCoach(sentenceInput.trim(), activeTargetWord, {
-        endpoint: settings.aiEndpoint ?? '',
-        apiKey: settings.aiApiKey ?? '',
-        model: settings.aiModel ?? 'gpt-4o-mini',
-      });
-      setAiResult(res);
+      const res = await requestAiZaojuCoach(
+        trimmed,
+        activeTargetWord,
+        {
+          endpoint: settings.aiEndpoint ?? '',
+          apiKey: settings.aiApiKey ?? '',
+          model: settings.aiModel ?? 'gpt-4o-mini',
+        },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      const nextDraft = attachZaojuAiFeedback(zaojuDraftRef.current, requestMeta, res);
+      zaojuDraftRef.current = nextDraft;
+      if (getActiveAiFeedback(nextDraft)) {
+        setAiResult(res);
+      }
     } catch (err) {
+      if (controller.signal.aborted) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setAiError(err instanceof Error ? err.message : 'AI request failed.');
     } finally {
-      setAiLoading(false);
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+        setAiLoading(false);
+      }
     }
   };
 
@@ -423,9 +559,13 @@ export function WorkshopPage({
     const matchIdx = targetLesson.zaojuPrompts.findIndex(
       (p) => p.word.includes(word) || word.includes(p.word)
     );
+    const resolvedIdx = matchIdx >= 0 ? matchIdx : 0;
+    pendingPromptJumpRef.current = { lessonId: targetLesson.id, promptIdx: resolvedIdx };
     setLessonId(targetLesson.id);
-    setSelectedPromptIdx(matchIdx >= 0 ? matchIdx : 0);
+    setSelectedPromptIdx(resolvedIdx);
+    setSentenceInput('');
     setSavedMsg(null);
+    setZaojuSaveError(null);
     setAiResult(null);
     setActiveIssueIdx(null);
     setSubTab('zaoju');
@@ -756,6 +896,22 @@ export function WorkshopPage({
           <div
             role="tablist"
             aria-label="Workshop sections"
+            onKeyDown={(e) =>
+              handleRovingTabKeyDown(
+                e,
+                ['grammar', 'zaoju', 'speaking', 'reviews'],
+                subTab,
+                (id) => {
+                  const next = id as WorkshopTab;
+                  setSubTab(next);
+                  onStateChange?.({
+                    subTab: next,
+                    lessonId,
+                    reviewId: activeReviewId,
+                  });
+                }
+              )
+            }
             className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] inline-flex flex-nowrap overflow-x-auto scrollbar-none max-w-full gap-0.5"
           >
             {(
@@ -1247,12 +1403,12 @@ export function WorkshopPage({
 
                     <button
                       type="button"
-                      disabled={!sentenceInput.trim()}
+                      disabled={!sentenceInput.trim() || zaojuSaving}
                       onClick={handleSaveZaoju}
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[44px] rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      {editingEntryId !== null ? 'Save Changes' : 'Save 造句'}
+                      {zaojuSaving ? 'Saving…' : editingEntryId !== null ? 'Save Changes' : 'Save 造句'}
                     </button>
                   </div>
                 </div>
@@ -1287,6 +1443,11 @@ export function WorkshopPage({
                 </div>
               )}
 
+              {zaojuSaveError && (
+                <p role="alert" className="text-xs font-medium text-[var(--seal-text)]">
+                  {zaojuSaveError}
+                </p>
+              )}
               {savedMsg && <p className="text-xs text-[var(--jade-text)] font-medium">{savedMsg}</p>}
             </div>
           </div>

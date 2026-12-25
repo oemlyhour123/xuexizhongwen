@@ -430,8 +430,14 @@ export function evaluateZaojuQuizAnswer(
     reasons.push(`Write at least ${minChars} Hanzi characters (you wrote ${hanziCount}).`);
   }
   const errors = issues.filter((issue) => issue.severity === 'error');
+  const seenMsg = new Set(reasons);
   for (const error of errors) {
-    reasons.push(`${error.span ? `「${error.span}」: ` : ''}${error.message} → ${error.suggestion}`);
+    if (error.ruleId === 'missing-target' && targetWord) continue;
+    const msg = `${error.span ? `「${error.span}」: ` : ''}${error.message} → ${error.suggestion}`;
+    if (!seenMsg.has(msg)) {
+      seenMsg.add(msg);
+      reasons.push(msg);
+    }
   }
   return { ok: reasons.length === 0, reasons, issues, hanziCount };
 }

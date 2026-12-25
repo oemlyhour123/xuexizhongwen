@@ -1,3 +1,4 @@
+import { splitMarkedSyllables } from '../lib/pinyinTools.ts';
 import type { ToneNum } from '../types/curriculum.ts';
 
 export function toneClass(tone: ToneNum, enabled: boolean): string {
@@ -34,6 +35,60 @@ export function ToneColoredWord({
           </span>
         );
       })}
+    </span>
+  );
+}
+
+/**
+ * Renders multi-syllable Pinyin with per-syllable tone colors aligned to `tones`
+ * instead of tinting the whole token with `tones[0]`.
+ */
+export function ToneColoredPinyin({
+  pinyin,
+  tones,
+  text,
+  enabled = true,
+  className = '',
+  separator = ' ',
+}: {
+  pinyin: string;
+  tones: ToneNum[];
+  text?: string;
+  enabled?: boolean;
+  className?: string;
+  separator?: string;
+}) {
+  const clean = pinyin.trim();
+  if (!clean) return null;
+  if (!enabled || tones.length <= 1) {
+    return (
+      <span className={`${enabled ? toneClass(tones[0] ?? 5, true) : ''} ${className}`.trim()}>
+        {clean}
+      </span>
+    );
+  }
+
+  const expectedCount = text
+    ? Array.from(text).filter((ch) => /\p{Script=Han}/u.test(ch)).length || tones.length
+    : tones.length;
+  const syllables = splitMarkedSyllables(clean, expectedCount);
+
+  if (syllables.length <= 1) {
+    return (
+      <span className={`${toneClass(tones[0] ?? 5, true)} ${className}`.trim()}>
+        {clean}
+      </span>
+    );
+  }
+
+  return (
+    <span className={className}>
+      {syllables.map((syl, idx) => (
+        <span key={`${syl}-${idx}`} className={toneClass(tones[idx] ?? tones[tones.length - 1] ?? 5, true)}>
+          {idx > 0 ? separator : ''}
+          {syl}
+        </span>
+      ))}
     </span>
   );
 }

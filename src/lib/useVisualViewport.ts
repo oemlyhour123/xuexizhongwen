@@ -11,13 +11,17 @@ export interface VisualViewportState {
 /**
  * Pure keyboard-inset calculation: the portion of the layout viewport that is
  * covered by the software keyboard / browser chrome below the visual viewport.
+ * Pinch-zoom (`visualViewportScale > 1.05`) shrinks the visual viewport height
+ * without opening a keyboard and is never misclassified as an open keyboard.
  */
 export function computeKeyboardInset(
   layoutHeight: number,
   visualViewportHeight: number,
-  visualViewportOffsetTop = 0
+  visualViewportOffsetTop = 0,
+  visualViewportScale = 1
 ): number {
   if (!Number.isFinite(layoutHeight) || !Number.isFinite(visualViewportHeight)) return 0;
+  if (Number.isFinite(visualViewportScale) && visualViewportScale > 1.05) return 0;
   const offsetTop = Number.isFinite(visualViewportOffsetTop) ? visualViewportOffsetTop : 0;
   return Math.max(0, Math.round(layoutHeight - (visualViewportHeight + offsetTop)));
 }
@@ -58,7 +62,7 @@ export function useVisualViewport(): VisualViewportState {
 
     const measure = (): number => {
       if (!vv) return 0;
-      return computeKeyboardInset(window.innerHeight, vv.height, vv.offsetTop);
+      return computeKeyboardInset(window.innerHeight, vv.height, vv.offsetTop, vv.scale);
     };
 
     const sync = () => {
@@ -83,7 +87,8 @@ export function useVisualViewport(): VisualViewportState {
         const inset = computeKeyboardInset(
           window.innerHeight,
           currentVv.height,
-          currentVv.offsetTop
+          currentVv.offsetTop,
+          currentVv.scale
         );
         if (inset <= KEYBOARD_OPEN_THRESHOLD) return;
         const rect = target.getBoundingClientRect();

@@ -25,8 +25,10 @@ export interface StudyRecord {
   lapses: number;
   tapCount: number;
   lastReviewedAt?: string;
+  requestedReviewAt?: string;
   updatedAt?: string;
   lastErrorType?: 'tone' | 'lookalike' | 'measure-word' | 'grammar';
+  quarantined?: boolean;
 }
 
 export interface ReviewLogEntry {
@@ -90,6 +92,27 @@ export function createInitialRecord(
     lapses: 0,
     tapCount: 0,
     updatedAt: now.toISOString(),
+  };
+}
+
+/**
+ * Creates a valid graduated State.Review (numeric 2) FSRS card for items the learner
+ * explicitly marks as already known, with realistic stability, difficulty, and future due date.
+ */
+export function createKnownFsrsCard(now: Date = new Date()): Card {
+  const scheduledDays = 14;
+  const due = new Date(now.getTime() + scheduledDays * 86400000);
+  return {
+    ...createEmptyCard(now),
+    due,
+    stability: scheduledDays,
+    difficulty: 4.5,
+    scheduled_days: scheduledDays,
+    learning_steps: 0,
+    reps: 1,
+    lapses: 0,
+    state: State.Review,
+    last_review: now,
   };
 }
 
@@ -174,24 +197,34 @@ export interface DailyQueueResult {
   backlogOverflow: number;
   reviewedTodayCount: number;
   newTodayCount: number;
+  nextDueAt?: string | null;
+  learningDueCount?: number;
+}
+
+function isIntraDayLearningCard(card: Card): boolean {
+  return card.state === State.Learning || card.state === State.Relearning;
 }
 
 /**
  * Builds today's review queue with:
- * 1) Sibling burying (never show two cards with the same lexemeId or already reviewed today)
- * 2) Daily cap on new & review items
- * 3) Backlog smoothing (if overdue items exceed maxReviewsPerDay, prioritizes most-retrievable/lowest-interval items
+ * 1) Same-day Learning/Relearning re-entry (cards graded Again/Hard in Learning or Relearning
+ *    become eligible again as soon as `due <= now`, independent of sibling burying)
+ * 2) Sibling burying for graduated Review cards already reviewed today
+ * 3) Daily cap on new & review items
+ * 4) Backlog smoothing (if overdue items exceed maxReviewsPerDay, prioritizes most-retrievable/lowest-interval items
  *    and smooths overflow across coming days rather than triggering an "Again" storm)
  */
 export function buildDailyQueue(
   records: StudyRecord[],
   config: QueueConfig = DEFAULT_QUEUE_CONFIG,
-  now: Date = new Date()
+  now: Date = new Date(),
+  isPlayable?: (lexemeId: string) => boolean
 ): DailyQueueResult {
+  const playable = records.filter((r) => !r.quarantined && (!isPlayable || isPlayable(r.lexemeId)));
   const reviewedToday = new Set<string>();
   let newTodayCount = 0;
 
-  for (const r of records) {
+  for (const r of playable) {
     if (isSameLocalDay(r.lastReviewedAt, now)) {
       reviewedToday.add(r.lexemeId);
       if (r.fsrsCard.reps === 1) {
@@ -200,14 +233,29 @@ export function buildDailyQueue(
     }
   }
 
+  const dueLearning: StudyRecord[] = [];
   const dueReviews: StudyRecord[] = [];
   const newCards: StudyRecord[] = [];
+  let earliestUpcomingLearningMs: number | null = null;
 
-  for (const r of records) {
-    // Sibling burying: skip if already reviewed today
+  for (const r of playable) {
+    const card = reviveFsrsCard(r.fsrsCard);
+
+    if (isIntraDayLearningCard(card)) {
+      if (card.due.getTime() <= now.getTime()) {
+        dueLearning.push(r);
+      } else if (isSameLocalDay(card.due, now)) {
+        const dueMs = card.due.getTime();
+        if (earliestUpcomingLearningMs === null || dueMs < earliestUpcomingLearningMs) {
+          earliestUpcomingLearningMs = dueMs;
+        }
+      }
+      continue;
+    }
+
+    // Sibling burying: skip graduated Review cards already reviewed today
     if (reviewedToday.has(r.lexemeId)) continue;
 
-    const card = reviveFsrsCard(r.fsrsCard);
     if (card.state === State.New) {
       newCards.push(r);
     } else if (card.due.getTime() <= now.getTime()) {
@@ -215,12 +263,22 @@ export function buildDailyQueue(
     }
   }
 
+  dueLearning.sort((a, b) => reviveFsrsCard(a.fsrsCard).due.getTime() - reviveFsrsCard(b.fsrsCard).due.getTime());
+
   // Sort due reviews by lowest stability / earliest due first so fragile items don't decay while smoothing backlog
   dueReviews.sort((a, b) => {
     const da = reviveFsrsCard(a.fsrsCard);
     const db = reviveFsrsCard(b.fsrsCard);
     if (da.stability !== db.stability) return da.stability - db.stability;
     return da.due.getTime() - db.due.getTime();
+  });
+
+  // Prioritize explicitly requested new items before default enrollment order
+  newCards.sort((a, b) => {
+    const aReq = a.requestedReviewAt ? Date.parse(a.requestedReviewAt) : 0;
+    const bReq = b.requestedReviewAt ? Date.parse(b.requestedReviewAt) : 0;
+    if (aReq !== bReq) return bReq - aReq;
+    return 0;
   });
 
   const remainingReviewBudget = Math.max(0, config.maxReviewsPerDay - reviewedToday.size);
@@ -231,12 +289,18 @@ export function buildDailyQueue(
   const remainingNewBudget =
     backlogOverflow > 0
       ? 0
-      : Math.max(0, Math.min(config.newPerDay - newTodayCount, config.maxReviewsPerDay - reviewedToday.size - cappedReviews.length));
+      : Math.max(
+          0,
+          Math.min(
+            config.newPerDay - newTodayCount,
+            config.maxReviewsPerDay - reviewedToday.size - cappedReviews.length
+          )
+        );
 
   const cappedNew = newCards.slice(0, remainingNewBudget);
 
-  // Interleave reviews and new cards smoothly (3 reviews : 1 new)
-  const queue: StudyRecord[] = [];
+  // Place ready same-day learning steps first, then interleave reviews and new cards (3 reviews : 1 new)
+  const queue: StudyRecord[] = [...dueLearning];
   let ri = 0;
   let ni = 0;
   while (ri < cappedReviews.length || ni < cappedNew.length) {
@@ -250,10 +314,12 @@ export function buildDailyQueue(
 
   return {
     queue,
-    totalDueRaw: dueReviews.length,
+    totalDueRaw: dueLearning.length + dueReviews.length,
     backlogOverflow,
     reviewedTodayCount: reviewedToday.size,
     newTodayCount,
+    nextDueAt: earliestUpcomingLearningMs !== null ? new Date(earliestUpcomingLearningMs).toISOString() : null,
+    learningDueCount: dueLearning.length,
   };
 }
 
@@ -305,7 +371,9 @@ export function buildWritingQueue(
   now: Date = new Date(),
   isWritable?: (lexemeId: string) => boolean
 ): DailyQueueResult {
-  const writableRecords = isWritable ? records.filter((r) => isWritable(r.lexemeId)) : records;
+  const writableRecords = records.filter(
+    (r) => !r.quarantined && (!isWritable || isWritable(r.lexemeId))
+  );
   const writtenToday = new Set<string>();
   let newTodayCount = 0;
 
@@ -318,24 +386,39 @@ export function buildWritingQueue(
     }
   }
 
+  const dueLearning: StudyRecord[] = [];
   const dueReviews: StudyRecord[] = [];
   const newCards: StudyRecord[] = [];
+  let earliestUpcomingLearningMs: number | null = null;
 
   for (const r of writableRecords) {
-    if (writtenToday.has(r.lexemeId)) continue;
-
-    if (!r.writingFsrsCard) {
-      newCards.push(r);
+    if (r.writingFsrsCard) {
+      const card = reviveFsrsCard(r.writingFsrsCard);
+      if (isIntraDayLearningCard(card)) {
+        if (card.due.getTime() <= now.getTime()) {
+          dueLearning.push(r);
+        } else if (isSameLocalDay(card.due, now)) {
+          const dueMs = card.due.getTime();
+          if (earliestUpcomingLearningMs === null || dueMs < earliestUpcomingLearningMs) {
+            earliestUpcomingLearningMs = dueMs;
+          }
+        }
+        continue;
+      }
+      if (writtenToday.has(r.lexemeId)) continue;
+      if (card.state === State.New) {
+        newCards.push(r);
+      } else if (card.due.getTime() <= now.getTime()) {
+        dueReviews.push(r);
+      }
       continue;
     }
 
-    const card = reviveFsrsCard(r.writingFsrsCard);
-    if (card.state === State.New) {
-      newCards.push(r);
-    } else if (card.due.getTime() <= now.getTime()) {
-      dueReviews.push(r);
-    }
+    if (writtenToday.has(r.lexemeId)) continue;
+    newCards.push(r);
   }
+
+  dueLearning.sort((a, b) => getWritingCard(a, now).due.getTime() - getWritingCard(b, now).due.getTime());
 
   // Sort due writing reviews by lowest writing stability / earliest due first
   dueReviews.sort((a, b) => {
@@ -369,8 +452,8 @@ export function buildWritingQueue(
 
   const cappedNew = newCards.slice(0, remainingNewBudget);
 
-  // Interleave writing reviews and new writing cards (3 reviews : 1 new)
-  const queue: StudyRecord[] = [];
+  // Place ready same-day writing learning steps first, then interleave (3 reviews : 1 new)
+  const queue: StudyRecord[] = [...dueLearning];
   let ri = 0;
   let ni = 0;
   while (ri < cappedReviews.length || ni < cappedNew.length) {
@@ -384,10 +467,12 @@ export function buildWritingQueue(
 
   return {
     queue,
-    totalDueRaw: dueReviews.length,
+    totalDueRaw: dueLearning.length + dueReviews.length,
     backlogOverflow,
     reviewedTodayCount: writtenToday.size,
     newTodayCount,
+    nextDueAt: earliestUpcomingLearningMs !== null ? new Date(earliestUpcomingLearningMs).toISOString() : null,
+    learningDueCount: dueLearning.length,
   };
 }
 
@@ -410,10 +495,18 @@ export function buildUnifiedQueue(
   records: StudyRecord[],
   config: QueueConfig = DEFAULT_QUEUE_CONFIG,
   now: Date = new Date(),
-  isWritable?: (lexemeId: string) => boolean
+  isWritable?: (lexemeId: string) => boolean,
+  isPlayable?: (lexemeId: string) => boolean
 ): UnifiedQueueResult {
-  const recognitionQueue = buildDailyQueue(records, config, now);
-  const writingQueue = buildWritingQueue(records, config, now, isWritable);
+  const recognitionQueue = buildDailyQueue(records, config, now, isPlayable);
+  const writingQueue = buildWritingQueue(
+    records,
+    config,
+    now,
+    isWritable
+      ? (id) => (!isPlayable || isPlayable(id)) && isWritable(id)
+      : isPlayable
+  );
 
   const items: UnifiedQueueItem[] = [];
   const seen = new Set<string>();

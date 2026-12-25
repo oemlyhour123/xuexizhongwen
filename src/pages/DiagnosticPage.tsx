@@ -25,6 +25,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { handleRovingTabKeyDown } from '../components/AccessibleTabs.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import { ZHONGWEN_BOOK_VOLUMES } from '../data/bookCatalog.ts';
 import {
@@ -38,9 +39,9 @@ import {
 } from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import {
-  db,
-  enrollPrereqReviewRecord,
+  applyBulkPrereqUpdates,
   setPrereqKnowledge,
+  undoBulkPrereqUpdates,
   type AppSettings,
   type PrereqKnowledgeStatus,
   type PrereqStatusRecord,
@@ -48,10 +49,12 @@ import {
 import {
   buildPlacementTest,
   buildPlacementUpdates,
+  createPlacementSeed,
   scorePlacementTest,
   type PlacementBook,
 } from '../lib/placementTest.ts';
 import { getPrereqContext } from '../lib/prereqContext.ts';
+import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
@@ -72,6 +75,7 @@ type DiagnosticMode = 'placement' | 'flash' | 'grid';
 
 type BrushMode = 'click' | 'known' | 'review';
 
+const DIAGNOSTIC_MODES: readonly DiagnosticMode[] = ['placement', 'flash', 'grid'];
 const HANZI_RE = /[\u3400-\u4dbf\u4e00-\u9fff]/g;
 const UNSURE_ANSWER = '__unsure__';
 
@@ -92,6 +96,8 @@ const BOOK_CHARS: Record<number, string[]> = (() => {
   }
   return map;
 })();
+
+const PREREQ_BY_CHAR = new Map(UNIQUE_PREREQ_CATALOG.map((item) => [item.char, item]));
 
 /** Hanzi characters that appear in each Book 5 lesson's texts. */
 const LESSON_CHAR_SETS: Array<{
@@ -124,9 +130,16 @@ const LESSON_CHAR_SETS: Array<{
 interface UndoBulkState {
   label: string;
   affectedChars: string[];
-  /** Snapshot of the rows that existed for affected chars before the update. */
   priorRecords: PrereqStatusRecord[];
+  createdLexemeIds: string[];
   at: number;
+}
+
+interface FlashSessionState {
+  chars: string[];
+  cursor: number;
+  knownMarked: number;
+  reviewMarked: number;
 }
 
 interface DiagnosticPageProps {
@@ -134,6 +147,8 @@ interface DiagnosticPageProps {
   settings: AppSettings;
   onRefreshData: () => void;
   initialLessonFilter?: string;
+  returnToLessonId?: string;
+  onReturnToLesson?: (lessonId: string) => void;
   onOpenQuiz?: (quizId: string) => void;
   onOpenQuizBook?: (book: 1 | 2 | 3 | 4) => void;
 }
@@ -143,6 +158,8 @@ export function DiagnosticPage({
   settings,
   onRefreshData,
   initialLessonFilter,
+  returnToLessonId,
+  onReturnToLesson,
   onOpenQuiz,
   onOpenQuizBook,
 }: DiagnosticPageProps) {
@@ -151,26 +168,27 @@ export function DiagnosticPage({
     initialLessonFilter ? 'grid' : 'placement'
   );
   const [filter, setFilter] = useState<FilterMode>('book5');
+  const [lessonFilter, setLessonFilter] = useState<string>(initialLessonFilter || 'all');
   const [undoState, setUndoState] = useState<UndoBulkState | null>(null);
 
   // ---------------- flash-check ----------------
   const [search, setSearch] = useState('');
-  const [flashIndex, setFlashIndex] = useState(0);
   const [peekPinyin, setPeekPinyin] = useState(false);
   const [contextHints, setContextHints] = useState(true);
+  const [flashSession, setFlashSession] = useState<FlashSessionState | null>(null);
 
   // ---------------- placement ----------------
-  const placementItems = useMemo(() => buildPlacementTest(2026), []);
+  const [placementSeed, setPlacementSeed] = useState<number>(() => createPlacementSeed());
+  const placementItems = useMemo(() => buildPlacementTest(placementSeed), [placementSeed]);
   const [placementIndex, setPlacementIndex] = useState(0);
   const [placementAnswers, setPlacementAnswers] = useState<Record<string, string>>({});
   const [placementDone, setPlacementDone] = useState(false);
   const [placementSelectedBooks, setPlacementSelectedBooks] = useState<PlacementBook[]>([]);
+  const [preserveFlaggedOnPlacement, setPreserveFlaggedOnPlacement] = useState(true);
   const [placementApplied, setPlacementApplied] = useState<string | null>(null);
   const [applyingPlacement, setApplyingPlacement] = useState(false);
 
   // ---------------- catalog grid ----------------
-  const [lessonFilter, setLessonFilter] = useState<string>(initialLessonFilter || 'all');
-
   useEffect(() => {
     if (initialLessonFilter) {
       setViewMode('grid');
@@ -178,6 +196,7 @@ export function DiagnosticPage({
       setLessonFilter(initialLessonFilter);
     }
   }, [initialLessonFilter]);
+
   const [brushMode, setBrushMode] = useState<BrushMode>('click');
   const [draftChars, setDraftChars] = useState<Set<string>>(() => new Set());
   const brushDownRef = useRef(false);
@@ -195,8 +214,14 @@ export function DiagnosticPage({
     [prereqs]
   );
 
+  // Shared filtered list used by BOTH Grid and Flash-Check (including lessonFilter!)
   const filteredChars = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const lessonSet =
+      lessonFilter !== 'all'
+        ? LESSON_CHAR_SETS.find((l) => l.id === lessonFilter)?.chars
+        : undefined;
+
     return UNIQUE_PREREQ_CATALOG.filter((item) => {
       const st = statusMap.get(item.char) ?? 'unknown';
       if (filter === 'book5' && !item.inBook5) return false;
@@ -209,6 +234,7 @@ export function DiagnosticPage({
       if (filter === 'book3' && item.book !== 3) return false;
       if (filter === 'book4' && item.book !== 4) return false;
       if (filter === 'flagged' && st !== 'needs-review') return false;
+      if (lessonSet && !lessonSet.has(item.char)) return false;
       if (q) {
         const hit =
           item.char.includes(q) ||
@@ -219,33 +245,56 @@ export function DiagnosticPage({
       }
       return true;
     });
-  }, [filter, search, statusMap]);
+  }, [filter, lessonFilter, search, statusMap]);
 
-  const gridChars = useMemo(() => {
-    if (lessonFilter === 'all') return filteredChars;
-    const lessonSet = LESSON_CHAR_SETS.find((l) => l.id === lessonFilter)?.chars;
-    if (!lessonSet) return filteredChars;
-    return filteredChars.filter((item) => lessonSet.has(item.char));
-  }, [filteredChars, lessonFilter]);
+  const gridChars = filteredChars;
 
-  // ---------------- bulk status + undo ----------------
+  // Freeze Flash-Check session membership cleanly whenever entering Flash-Check or changing scope filters
+  const buildFrozenFlashSession = useCallback((): FlashSessionState => {
+    const unknown = filteredChars.filter((c) => (statusMap.get(c.char) ?? 'unknown') === 'unknown');
+    const source = unknown.length > 0 ? unknown : filteredChars;
+    return {
+      chars: source.map((c) => c.char),
+      cursor: 0,
+      knownMarked: 0,
+      reviewMarked: 0,
+    };
+  }, [filteredChars, statusMap]);
+
+  useEffect(() => {
+    if (viewMode === 'flash') {
+      setFlashSession(buildFrozenFlashSession());
+      setPeekPinyin(false);
+    }
+    // Intentionally reset frozen session ONLY when entering flash mode or changing scope filters (NOT on every mark!)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, filter, lessonFilter]);
+
+  const activeFlashChar =
+    flashSession && flashSession.cursor < flashSession.chars.length
+      ? flashSession.chars[flashSession.cursor]
+      : undefined;
+  const activeFlashCard = activeFlashChar ? PREREQ_BY_CHAR.get(activeFlashChar) : undefined;
+  const activeContext = activeFlashCard ? getPrereqContext(activeFlashCard.char) : null;
+  const flashDone = Boolean(
+    flashSession && flashSession.chars.length > 0 && flashSession.cursor >= flashSession.chars.length
+  );
+
+  // ---------------- transactional bulk status + sync-safe undo ----------------
   const applyBulkStatus = useCallback(
     async (chars: string[], status: PrereqKnowledgeStatus, label: string) => {
       const uniqueChars = Array.from(new Set(chars));
       if (uniqueChars.length === 0) return;
-      const prior = (await db.prereqStatus.bulkGet(uniqueChars)).filter(
-        (r): r is PrereqStatusRecord => Boolean(r)
+      const result = await applyBulkPrereqUpdates(
+        uniqueChars.map((char) => ({ char, status }))
       );
-      const nowIso = new Date().toISOString();
-      await db.prereqStatus.bulkPut(
-        uniqueChars.map((char) => ({ char, status, updatedAt: nowIso }))
-      );
-      if (status === 'needs-review') {
-        for (const ch of uniqueChars) {
-          await enrollPrereqReviewRecord(ch);
-        }
-      }
-      setUndoState({ label, affectedChars: uniqueChars, priorRecords: prior, at: Date.now() });
+      setUndoState({
+        label,
+        affectedChars: result.affectedChars,
+        priorRecords: result.priorRecords,
+        createdLexemeIds: result.createdLexemeIds,
+        at: Date.now(),
+      });
       onRefreshData();
     },
     [onRefreshData]
@@ -253,18 +302,11 @@ export function DiagnosticPage({
 
   const handleUndo = async () => {
     if (!undoState) return;
-    const priorMap = new Map(undoState.priorRecords.map((r) => [r.char, r]));
-    const restore: PrereqStatusRecord[] = [];
-    const remove: string[] = [];
-    for (const ch of undoState.affectedChars) {
-      const prev = priorMap.get(ch);
-      if (prev) restore.push(prev);
-      else remove.push(ch);
-    }
-    await db.transaction('rw', db.prereqStatus, async () => {
-      if (remove.length > 0) await db.prereqStatus.bulkDelete(remove);
-      if (restore.length > 0) await db.prereqStatus.bulkPut(restore);
-    });
+    await undoBulkPrereqUpdates(
+      undoState.affectedChars,
+      undoState.priorRecords,
+      undoState.createdLexemeIds
+    );
     setUndoState(null);
     setPlacementApplied(null);
     onRefreshData();
@@ -274,45 +316,34 @@ export function DiagnosticPage({
     await applyBulkStatus(chars, 'known', label);
   };
 
-  // ---------------- flash-check logic ----------------
-  const unassessedQueue = useMemo(() => {
-    const unknown = filteredChars.filter((c) => (statusMap.get(c.char) ?? 'unknown') === 'unknown');
-    return unknown.length > 0 ? unknown : filteredChars;
-  }, [filteredChars, statusMap]);
-
-  const activeFlashCard = unassessedQueue[flashIndex % Math.max(1, unassessedQueue.length)];
-  const activeContext = activeFlashCard ? getPrereqContext(activeFlashCard.char) : null;
-
   const handleGridMark = async (char: string, status: PrereqKnowledgeStatus) => {
     await setPrereqKnowledge(char, status);
     onRefreshData();
   };
 
-  const handleFlashMark = async (char: string, status: PrereqKnowledgeStatus) => {
-    const wasUnknown = (statusMap.get(char) ?? 'unknown') === 'unknown';
-    const willBeRemoved = wasUnknown || (filter === 'flagged' && status !== 'needs-review');
-    await setPrereqKnowledge(char, status);
-    setPeekPinyin(false);
-    if (willBeRemoved) {
-      const nextLen = unassessedQueue.length - 1;
-      setFlashIndex((idx) => (nextLen <= 0 ? 0 : idx % nextLen));
-    } else {
-      setFlashIndex((idx) => (idx + 1) % Math.max(1, unassessedQueue.length));
-    }
-    onRefreshData();
-  };
+  const handleFlashMark = useCallback(
+    async (char: string, status: PrereqKnowledgeStatus) => {
+      await setPrereqKnowledge(char, status);
+      setPeekPinyin(false);
+      setFlashSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              cursor: Math.min(prev.chars.length, prev.cursor + 1),
+              knownMarked: prev.knownMarked + (status === 'known' ? 1 : 0),
+              reviewMarked: prev.reviewMarked + (status === 'needs-review' ? 1 : 0),
+            }
+          : prev
+      );
+      onRefreshData();
+    },
+    [onRefreshData]
+  );
 
   useEffect(() => {
     if (viewMode !== 'flash' || !activeFlashCard) return;
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isShortcutBlocked(e)) return;
       const key = e.key.toLowerCase();
       if (key === 'k') {
         void handleFlashMark(activeFlashCard.char, 'known');
@@ -328,8 +359,7 @@ export function DiagnosticPage({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, activeFlashCard, settings.voiceGender, unassessedQueue.length, filter, statusMap]);
+  }, [viewMode, activeFlashCard, settings.voiceGender, handleFlashMark]);
 
   // ---------------- placement logic ----------------
   const placementResult = useMemo(
@@ -337,27 +367,51 @@ export function DiagnosticPage({
     [placementItems, placementAnswers]
   );
 
+  const placementPassedChars = useMemo(() => {
+    const missedSet = new Set(placementResult.missedChars);
+    return placementItems.map((item) => item.char).filter((ch) => !missedSet.has(ch));
+  }, [placementItems, placementResult.missedChars]);
+
   const placementUpdates = useMemo(
     () =>
-      buildPlacementUpdates(placementSelectedBooks, placementResult.missedChars),
-    [placementSelectedBooks, placementResult.missedChars]
+      buildPlacementUpdates(
+        placementSelectedBooks,
+        placementResult.missedChars,
+        UNIQUE_PREREQ_CATALOG,
+        {
+          existingStatuses: statusMap,
+          preserveFlagged: preserveFlaggedOnPlacement,
+          passedChars: placementPassedChars,
+        }
+      ),
+    [
+      placementSelectedBooks,
+      placementResult.missedChars,
+      statusMap,
+      preserveFlaggedOnPlacement,
+      placementPassedChars,
+    ]
   );
 
-  const selectPlacementOption = (value: string) => {
-    const item = placementItems[placementIndex];
-    if (!item) return;
-    const nextAnswers = { ...placementAnswers, [item.char]: value };
-    setPlacementAnswers(nextAnswers);
-    if (placementIndex + 1 >= placementItems.length) {
-      const result = scorePlacementTest(placementItems, nextAnswers);
-      setPlacementSelectedBooks(result.recommendedKnownBooks);
-      setPlacementDone(true);
-    } else {
-      setPlacementIndex(placementIndex + 1);
-    }
-  };
+  const selectPlacementOption = useCallback(
+    (value: string) => {
+      const item = placementItems[placementIndex];
+      if (!item) return;
+      const nextAnswers = { ...placementAnswers, [item.char]: value };
+      setPlacementAnswers(nextAnswers);
+      if (placementIndex + 1 >= placementItems.length) {
+        const result = scorePlacementTest(placementItems, nextAnswers);
+        setPlacementSelectedBooks(result.recommendedKnownBooks);
+        setPlacementDone(true);
+      } else {
+        setPlacementIndex(placementIndex + 1);
+      }
+    },
+    [placementItems, placementIndex, placementAnswers]
+  );
 
   const resetPlacement = () => {
+    setPlacementSeed((prev) => createPlacementSeed(prev));
     setPlacementIndex(0);
     setPlacementAnswers({});
     setPlacementDone(false);
@@ -376,34 +430,31 @@ export function DiagnosticPage({
 
   const handleApplyPlacement = async () => {
     const updates = placementUpdates;
-    const affected = Array.from(new Set([...updates.knownChars, ...updates.reviewChars]));
-    if (affected.length === 0) return;
+    const entries: Array<{ char: string; status: PrereqKnowledgeStatus }> = [
+      ...updates.knownChars.map((char) => ({ char, status: 'known' as const })),
+      ...updates.reviewChars.map((char) => ({ char, status: 'needs-review' as const })),
+    ];
+    if (entries.length === 0) return;
     setApplyingPlacement(true);
     try {
-      const prior = (await db.prereqStatus.bulkGet(affected)).filter(
-        (r): r is PrereqStatusRecord => Boolean(r)
-      );
-      const nowIso = new Date().toISOString();
-      if (updates.knownChars.length > 0) {
-        await db.prereqStatus.bulkPut(
-          updates.knownChars.map((char) => ({
-            char,
-            status: 'known' as const,
-            updatedAt: nowIso,
-          }))
-        );
-      }
-      for (const ch of updates.reviewChars) {
-        await setPrereqKnowledge(ch, 'needs-review');
-      }
+      const txResult = await applyBulkPrereqUpdates(entries);
       setUndoState({
         label: `Placement profile (${formatCount(updates.knownChars.length)} known, ${formatCount(updates.reviewChars.length)} review)`,
-        affectedChars: affected,
-        priorRecords: prior,
+        affectedChars: txResult.affectedChars,
+        priorRecords: txResult.priorRecords,
+        createdLexemeIds: txResult.createdLexemeIds,
         at: Date.now(),
       });
       setPlacementApplied(
-        `Applied: ${formatCount(updates.knownChars.length)} characters marked Known, ${formatCount(updates.reviewChars.length)} flagged Review and enrolled in FSRS.`
+        `Applied: ${formatCount(updates.knownChars.length)} characters marked Known (${formatCount(
+          updates.directlyTestedKnownChars.length
+        )} tested, ${formatCount(updates.inferredKnownChars.length)} inferred), ${formatCount(
+          updates.reviewChars.length
+        )} flagged Review and enrolled in FSRS${
+          updates.preservedFlaggedChars.length > 0
+            ? ` · ${formatCount(updates.preservedFlaggedChars.length)} existing flags preserved`
+            : ''
+        }.`
       );
       onRefreshData();
     } finally {
@@ -416,14 +467,7 @@ export function DiagnosticPage({
     const item = placementItems[placementIndex];
     if (!item) return;
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isShortcutBlocked(e)) return;
       if (['1', '2', '3', '4'].includes(e.key)) {
         const opt = item.options[Number(e.key) - 1];
         if (opt) selectPlacementOption(opt);
@@ -433,8 +477,7 @@ export function DiagnosticPage({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, placementDone, placementIndex, placementItems, placementAnswers]);
+  }, [viewMode, placementDone, placementIndex, placementItems, selectPlacementOption]);
 
   // ---------------- grid brush logic ----------------
   const addDraftChar = (char: string) => {
@@ -559,8 +602,29 @@ export function DiagnosticPage({
       : getPrereqContext(activePlacementItem.char).compounds
     : [];
 
+  const returnLessonMeta = returnToLessonId
+    ? ALL_LESSONS.find((l) => l.id === returnToLessonId)
+    : undefined;
+
   return (
     <div className="space-y-3.5">
+      {/* Return to Lesson breadcrumb when launched from a specific lesson */}
+      {returnLessonMeta && onReturnToLesson && (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onReturnToLesson(returnLessonMeta.id)}
+            className="min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-muted)]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>
+              Return to Lesson {returnLessonMeta.number} ·{' '}
+              <span lang="zh-Hans">{returnLessonMeta.title}</span>
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* Header Summary */}
       <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3.5 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -577,17 +641,17 @@ export function DiagnosticPage({
             <div className="font-mono font-bold text-base text-[var(--jade-text)]">
               {formatCount(book5Cleared)}/{formatCount(book5Total)}
             </div>
-            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Book 5 Ready</div>
+            <div className="text-xs text-[var(--ink-muted)]">Book 5 Ready</div>
           </div>
           <div className="px-3 py-2 rounded-xl bg-[var(--surface-muted)]">
             <div className="font-mono font-bold text-base">{formatCount(knownCount)}</div>
-            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Known</div>
+            <div className="text-xs text-[var(--ink-muted)]">Known</div>
           </div>
           <div className="px-3 py-2 rounded-xl bg-[var(--amber-soft)]">
             <div className="font-mono font-bold text-base text-[var(--amber-text)]">
               {formatCount(reviewCount)}
             </div>
-            <div className="text-[0.6875rem] text-[var(--ink-muted)]">Flagged</div>
+            <div className="text-xs text-[var(--ink-muted)]">Flagged</div>
           </div>
         </div>
       </div>
@@ -622,6 +686,7 @@ export function DiagnosticPage({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-baseline gap-1.5 min-w-0">
                     <span
+                      lang="zh-Hans"
                       className="font-songti text-base font-bold leading-none"
                       style={{ color: `var(${vol.textVar})` }}
                     >
@@ -630,13 +695,13 @@ export function DiagnosticPage({
                     <span className="text-xs font-semibold text-[var(--ink)]">{vol.titleEn}</span>
                   </div>
                   {flagged > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-semibold tabular-nums whitespace-nowrap">
+                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--amber-soft)] text-[var(--amber-text)] text-xs font-semibold tabular-nums whitespace-nowrap">
                       {flagged} flagged
                     </span>
                   )}
                 </div>
                 <p
-                  className="text-[0.6875rem] text-[var(--ink-muted)] truncate"
+                  className="text-xs text-[var(--ink-muted)] truncate"
                   title={vol.theme}
                 >
                   {vol.theme}
@@ -650,7 +715,7 @@ export function DiagnosticPage({
                     }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[0.6875rem] font-mono tabular-nums text-[var(--ink-muted)]">
+                <div className="flex items-center justify-between text-xs font-mono tabular-nums text-[var(--ink-muted)]">
                   <span>
                     {formatCount(known)}/{formatCount(chars.length)} known
                   </span>
@@ -662,10 +727,9 @@ export function DiagnosticPage({
                   type="button"
                   onClick={() => {
                     setFilter(`book${vol.book}` as FilterMode);
-                    setFlashIndex(0);
                     if (viewMode === 'placement') setViewMode('grid');
                   }}
-                  className="flex-1 min-h-[44px] px-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink)] transition-colors"
+                  className="flex-1 min-h-[44px] px-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-xs font-semibold text-[var(--ink)] transition-colors"
                 >
                   Chars
                 </button>
@@ -677,7 +741,7 @@ export function DiagnosticPage({
                       backgroundColor: `var(${vol.softVar})`,
                       color: `var(${vol.textVar})`,
                     }}
-                    className="flex-1 min-h-[44px] px-2 rounded-xl text-[0.6875rem] font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
+                    className="flex-1 min-h-[44px] px-2 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
                   >
                     Quizzes (17)
                   </button>
@@ -686,7 +750,7 @@ export function DiagnosticPage({
                   <button
                     type="button"
                     onClick={() => onOpenQuiz(vol.masteryQuizId)}
-                    className="min-h-[44px] px-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
+                    className="min-h-[44px] px-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
                   >
                     Test
                   </button>
@@ -697,52 +761,46 @@ export function DiagnosticPage({
         })}
       </div>
 
-      {/* Mode Switcher (3-way) + legacy filters */}
+      {/* Mode Switcher (3-way) + shared filters */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div
           className="inline-flex flex-wrap rounded-xl bg-[var(--surface)] border border-[var(--border)] p-1 gap-1 self-start"
           role="tablist"
           aria-label="Diagnostic mode"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'placement'}
-            data-mode="placement"
-            onClick={() => setViewMode('placement')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold ${
-              viewMode === 'placement' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
-            }`}
-          >
-            <Timer className="w-3.5 h-3.5" />
-            3-Min Placement
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'flash'}
-            data-mode="flash"
-            onClick={() => setViewMode('flash')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold ${
-              viewMode === 'flash' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            Rapid Flash-Check
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'grid'}
-            data-mode="grid"
-            onClick={() => setViewMode('grid')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold ${
-              viewMode === 'grid' ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
-            }`}
-          >
-            <Grid className="w-3.5 h-3.5" />
-            Catalog Grid
-          </button>
+          {(
+            [
+              { id: 'placement', label: '3-Min Placement', icon: Timer },
+              { id: 'flash', label: 'Rapid Flash-Check', icon: Zap },
+              { id: 'grid', label: 'Catalog Grid', icon: Grid },
+            ] as const
+          ).map((m) => {
+            const Icon = m.icon;
+            const active = viewMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                role="tab"
+                data-tab-id={m.id}
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                data-mode={m.id}
+                onKeyDown={(e) =>
+                  handleRovingTabKeyDown(e, DIAGNOSTIC_MODES, viewMode, (next) =>
+                    setViewMode(next as DiagnosticMode)
+                  )
+                }
+                onClick={() => setViewMode(m.id)}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[44px] rounded-lg text-xs font-semibold ${
+                  active ? 'bg-[var(--ink)] text-[var(--bg)]' : 'text-[var(--ink-muted)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {m.label}
+              </button>
+            );
+          })}
         </div>
 
         {viewMode !== 'placement' && (
@@ -765,10 +823,7 @@ export function DiagnosticPage({
               <button
                 key={f.id}
                 type="button"
-                onClick={() => {
-                  setFilter(f.id);
-                  setFlashIndex(0);
-                }}
+                onClick={() => setFilter(f.id)}
                 className={`px-3 py-1.5 min-h-[44px] rounded-xl text-xs font-semibold border ${
                   filter === f.id
                     ? 'bg-[var(--seal-fill)] text-white border-[var(--seal-fill)]'
@@ -797,7 +852,7 @@ export function DiagnosticPage({
               type="button"
               onClick={() => void handleUndo()}
               data-undo-bulk
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-lg bg-[var(--surface)] border border-[var(--amber)] text-[0.6875rem] font-semibold text-[var(--amber-text)] hover:bg-[var(--surface-muted)]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-lg bg-[var(--surface)] border border-[var(--amber)] text-xs font-semibold text-[var(--amber-text)] hover:bg-[var(--surface-muted)]"
             >
               <Undo2 className="w-3.5 h-3.5" />
               Undo Last Bulk Update
@@ -823,8 +878,9 @@ export function DiagnosticPage({
                 <div>
                   <h2 className="text-lg font-bold">Books 1–4 Readiness Profile</h2>
                   <p className="text-xs text-[var(--ink-muted)] mt-1">
-                    {placementResult.totalCorrect} / {placementResult.totalItems} correct · Books scoring
-                    80% or higher are pre-ticked. Untick any book you don&apos;t want marked Known.
+                    {placementResult.totalCorrect} / {placementResult.totalItems} correct · Books
+                    scoring 80% or higher are pre-ticked. Untick any book you don&apos;t want marked
+                    Known.
                   </p>
                 </div>
                 <button
@@ -833,7 +889,7 @@ export function DiagnosticPage({
                   className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Retake Placement
+                  Retake Placement (Fresh Sample)
                 </button>
               </div>
 
@@ -860,7 +916,7 @@ export function DiagnosticPage({
                         />
                         <span className="text-sm font-semibold">Book {b.book}</span>
                         {b.recommendedKnown && (
-                          <span className="inline-flex items-center gap-1 text-[0.6875rem] font-bold text-[var(--jade-text)]">
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-[var(--jade-text)]">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             ≥80%
                           </span>
@@ -917,10 +973,37 @@ export function DiagnosticPage({
                 })}
               </div>
 
-              <div className="rounded-xl bg-[var(--surface-muted)] px-3.5 py-2.5 text-xs text-[var(--ink-muted)]">
-                Will mark <strong>{formatCount(placementUpdates.knownChars.length)}</strong>{' '}
-                characters Known and <strong>{formatCount(placementUpdates.reviewChars.length)}</strong>{' '}
-                missed characters for Review (enrolled in FSRS).
+              <label className="min-h-[44px] flex items-center gap-2.5 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={preserveFlaggedOnPlacement}
+                  onChange={(e) => setPreserveFlaggedOnPlacement(e.target.checked)}
+                  className="w-4 h-4 accent-[var(--amber-fill)]"
+                />
+                <span>
+                  Preserve my existing manually flagged <strong>Need Review</strong> characters
+                  (recommended)
+                </span>
+              </label>
+
+              <div className="rounded-xl bg-[var(--surface-muted)] px-3.5 py-3 text-xs text-[var(--ink-muted)] space-y-1">
+                <div>
+                  Will mark <strong>{formatCount(placementUpdates.knownChars.length)}</strong>{' '}
+                  characters Known (
+                  <strong>{formatCount(placementUpdates.directlyTestedKnownChars.length)}</strong>{' '}
+                  directly tested +{' '}
+                  <strong>{formatCount(placementUpdates.inferredKnownChars.length)}</strong>{' '}
+                  inferred from selected books) and{' '}
+                  <strong>{formatCount(placementUpdates.reviewChars.length)}</strong> missed
+                  characters for Review (enrolled in FSRS).
+                </div>
+                {placementUpdates.preservedFlaggedChars.length > 0 && (
+                  <div className="text-[var(--amber-text)] font-medium">
+                    Keeping {formatCount(placementUpdates.preservedFlaggedChars.length)} previously
+                    flagged Need Review character
+                    {placementUpdates.preservedFlaggedChars.length === 1 ? '' : 's'} untouched.
+                  </div>
+                )}
               </div>
 
               {placementApplied && (
@@ -1002,7 +1085,7 @@ export function DiagnosticPage({
             </div>
 
             <div className="text-center space-y-3">
-              <div className="font-kaiti text-7xl sm:text-8xl font-bold leading-none py-2">
+              <div lang="zh-Hans" className="font-kaiti text-7xl sm:text-8xl font-bold leading-none py-2">
                 {activePlacementItem.char}
               </div>
               <button
@@ -1021,8 +1104,8 @@ export function DiagnosticPage({
               {activePlacementContext.length > 0 && (
                 <div className="flex justify-center">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--surface-muted)] border border-[var(--border)] text-xs text-[var(--ink-muted)]">
-                    例词:{' '}
-                    <span className="font-hanzi text-[var(--ink)]">
+                    <span lang="zh-Hans">例词</span>:{' '}
+                    <span lang="zh-Hans" className="font-hanzi text-[var(--ink)]">
                       {activePlacementContext.slice(0, 2).join(' · ')}
                     </span>
                   </span>
@@ -1039,7 +1122,7 @@ export function DiagnosticPage({
                   onClick={() => selectPlacementOption(opt)}
                   className="w-full flex items-center gap-3 text-left px-4 py-3 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--seal)] hover:bg-[var(--surface-muted)] transition-colors"
                 >
-                  <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--border)] flex items-center justify-center text-[0.6875rem] font-mono font-semibold text-[var(--ink-muted)]">
+                  <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--border)] flex items-center justify-center text-xs font-mono font-semibold text-[var(--ink-muted)]">
                     {idx + 1}
                   </span>
                   <span className="text-sm leading-snug">{opt}</span>
@@ -1051,17 +1134,17 @@ export function DiagnosticPage({
                 onClick={() => selectPlacementOption(UNSURE_ANSWER)}
                 className="w-full flex items-center gap-3 text-left px-4 py-3 min-h-11 rounded-xl border border-dashed border-[var(--amber)] bg-[var(--amber-soft)]/50 hover:bg-[var(--amber-soft)] transition-colors"
               >
-                <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--amber)] flex items-center justify-center text-[0.6875rem] font-mono font-semibold text-[var(--amber-text)]">
+                <span className="w-6 h-6 shrink-0 rounded-full border border-[var(--amber)] flex items-center justify-center text-xs font-mono font-semibold text-[var(--amber-text)]">
                   0
                 </span>
                 <span className="text-sm font-semibold text-[var(--amber-text)]">
                   Unsure / Need Review
                 </span>
-                <span className="ml-auto text-[0.6875rem] font-mono text-[var(--ink-muted)]">U</span>
+                <span className="ml-auto text-xs font-mono text-[var(--ink-muted)]">U</span>
               </button>
             </div>
 
-            <div className="flex items-center justify-between text-[0.6875rem] text-[var(--ink-muted)]">
+            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <button
                 type="button"
                 disabled={placementIndex === 0}
@@ -1077,166 +1160,247 @@ export function DiagnosticPage({
         ) : null)}
 
       {/* ============================ RAPID FLASH-CHECK ============================ */}
-      {viewMode === 'flash' &&
-        (activeFlashCard ? (() => {
-          const flashMeta = getBook1To4Lesson(activeFlashCard.book, activeFlashCard.lesson);
-          return (
-          <div key={activeFlashCard.char} className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 text-center space-y-4 shadow-xs card-swap-enter editorial-sheet">
-            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-              <span>
-                Book {activeFlashCard.book} · L{activeFlashCard.lesson}
-                {flashMeta ? ` 《${flashMeta.title}》` : ''}
-                {activeFlashCard.inUnits && activeFlashCard.inUnits.length > 0 && (
-                  <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold">
-                    In Book 5 ({activeFlashCard.inUnits.map((u) => `U${u}`).join(', ')})
-                  </span>
-                )}
-              </span>
-              <span className="font-mono">
-                {formatCount((flashIndex % unassessedQueue.length) + 1)} /{' '}
-                {formatCount(unassessedQueue.length)}
-              </span>
-            </div>
-
-            <div className="flex justify-center">
-              <button
-                type="button"
-                onClick={() => setContextHints((v) => !v)}
-                aria-pressed={contextHints}
-                data-context-hints
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl border text-xs font-semibold transition-colors ${
-                  contextHints
-                    ? 'bg-[var(--amber-soft)] border-[var(--amber)]/60 text-[var(--amber-text)]'
-                    : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
-                }`}
+      {viewMode === 'flash' && (
+        <div className="space-y-3">
+          {/* Shared Lesson Filter bar inside Flash-Check */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
+              <span className="font-semibold whitespace-nowrap">Book 5 Lesson Filter</span>
+              <select
+                aria-label="Flash-Check lesson filter"
+                value={lessonFilter}
+                onChange={(e) => setLessonFilter(e.target.value)}
+                className="px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)]"
               >
-                <Lightbulb className="w-3.5 h-3.5" />
-                Context Hints{' '}
-                <span className="hidden fine-pointer:inline">[C]</span> ·{' '}
-                {contextHints ? 'On' : 'Off'}
-              </button>
-            </div>
+                <option value="all">All Lessons</option>
+                {LESSON_CHAR_SETS.map((lesson) => (
+                  <option key={lesson.id} value={lesson.id}>
+                    {lesson.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {flashSession && flashSession.chars.length > 0 && (
+              <span className="text-xs font-mono text-[var(--ink-muted)] tabular-nums">
+                Completed {formatCount(flashSession.cursor)} / {formatCount(flashSession.chars.length)}
+              </span>
+            )}
+          </div>
 
-            <div className="font-hanzi text-7xl font-bold py-2">
-              <ToneColoredWord
-                text={activeFlashCard.char}
-                tones={[activeFlashCard.tone]}
-                enabled={settings.toneColors && peekPinyin}
-              />
+          {flashDone && flashSession ? (
+            <div className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-4 shadow-xs">
+              <CheckCircle2 className="w-8 h-8 text-[var(--jade-text)] mx-auto" />
+              <h2 className="text-lg font-bold">Flash-Check Session Complete</h2>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Triaged all <strong>{formatCount(flashSession.chars.length)}</strong> characters:{' '}
+                <strong className="text-[var(--jade-text)]">
+                  {formatCount(flashSession.knownMarked)} Known
+                </strong>{' '}
+                ·{' '}
+                <strong className="text-[var(--amber-text)]">
+                  {formatCount(flashSession.reviewMarked)} Need Review (enrolled in FSRS)
+                </strong>
+                .
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFlashSession(buildFrozenFlashSession())}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Start Another Pass
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold"
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                  Inspect in Catalog Grid
+                </button>
+              </div>
             </div>
-
-            {contextHints &&
-              activeContext &&
-              (activeContext.isPolyphone || activeContext.compounds.length > 0) && (
-                <div className="space-y-2" data-flash-context>
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    {activeContext.isPolyphone && (
-                      <span
-                        data-polyphone-badge
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--amber-soft)] border border-[var(--amber)] text-[0.6875rem] font-bold text-[var(--amber-text)]"
-                      >
-                        <AlertTriangle className="w-3 h-3" />
-                        多音字
-                      </span>
-                    )}
-                    {activeContext.compounds.length > 0 && (
-                      <>
-                        <span className="text-[0.6875rem] text-[var(--ink-muted)]">例词:</span>
-                        {activeContext.compounds.map((comp) => (
-                          <span
-                            key={comp}
-                            className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)] border border-[var(--border)] font-hanzi text-sm"
-                          >
-                            {comp}
-                          </span>
-                        ))}
-                      </>
-                    )}
+          ) : activeFlashCard && flashSession ? (
+            (() => {
+              const flashMeta = getBook1To4Lesson(activeFlashCard.book, activeFlashCard.lesson);
+              return (
+                <div
+                  key={activeFlashCard.char}
+                  className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 text-center space-y-4 shadow-xs card-swap-enter editorial-sheet"
+                >
+                  <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+                    <span>
+                      Book {activeFlashCard.book} · L{activeFlashCard.lesson}
+                      {flashMeta ? ` 《${flashMeta.title}》` : ''}
+                      {activeFlashCard.inUnits && activeFlashCard.inUnits.length > 0 && (
+                        <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold">
+                          In Book 5 ({activeFlashCard.inUnits.map((u) => `U${u}`).join(', ')})
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {formatCount(flashSession.cursor + 1)} /{' '}
+                      {formatCount(flashSession.chars.length)}
+                    </span>
                   </div>
-                  {activeContext.isPolyphone &&
-                    peekPinyin &&
-                    (activeContext.polyphoneReadings?.length ?? 0) > 0 && (
-                      <div
-                        className="flex flex-wrap items-center justify-center gap-1.5"
-                        data-polyphone-readings
-                      >
-                        {activeContext.polyphoneReadings!.map((reading) => (
-                          <span
-                            key={reading.pinyin}
-                            className="px-2.5 py-1 rounded-lg bg-[var(--amber-soft)] border border-[var(--amber)]/40 text-xs"
-                          >
-                            <span className="font-mono font-semibold text-[var(--amber-text)]">
-                              {reading.pinyin}
+
+                  <div className="h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
+                    <div
+                      className="h-full w-full origin-left rounded-full bg-[var(--jade-fill)] transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
+                      style={{
+                        transform: `scaleX(${Math.max(
+                          0,
+                          Math.min(1, flashSession.cursor / Math.max(1, flashSession.chars.length))
+                        )})`,
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setContextHints((v) => !v)}
+                      aria-pressed={contextHints}
+                      data-context-hints
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl border text-xs font-semibold transition-colors ${
+                        contextHints
+                          ? 'bg-[var(--amber-soft)] border-[var(--amber)]/60 text-[var(--amber-text)]'
+                          : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
+                      }`}
+                    >
+                      <Lightbulb className="w-3.5 h-3.5" />
+                      Context Hints <span className="hidden fine-pointer:inline">[C]</span> ·{' '}
+                      {contextHints ? 'On' : 'Off'}
+                    </button>
+                  </div>
+
+                  <div lang="zh-Hans" className="font-hanzi text-7xl font-bold py-2">
+                    <ToneColoredWord
+                      text={activeFlashCard.char}
+                      tones={[activeFlashCard.tone]}
+                      enabled={settings.toneColors && peekPinyin}
+                    />
+                  </div>
+
+                  {contextHints &&
+                    activeContext &&
+                    (activeContext.isPolyphone || activeContext.compounds.length > 0) && (
+                      <div className="space-y-2" data-flash-context>
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          {activeContext.isPolyphone && (
+                            <span
+                              data-polyphone-badge
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--amber-soft)] border border-[var(--amber)] text-xs font-bold text-[var(--amber-text)]"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              <span lang="zh-Hans">多音字</span>
                             </span>
-                            <span className="text-[var(--ink-muted)]"> · </span>
-                            <span className="font-hanzi">{reading.sample}</span>
-                          </span>
-                        ))}
+                          )}
+                          {activeContext.compounds.length > 0 && (
+                            <>
+                              <span lang="zh-Hans" className="text-xs text-[var(--ink-muted)]">
+                                例词:
+                              </span>
+                              {activeContext.compounds.map((comp) => (
+                                <span
+                                  key={comp}
+                                  lang="zh-Hans"
+                                  className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)] border border-[var(--border)] font-hanzi text-sm"
+                                >
+                                  {comp}
+                                </span>
+                              ))}
+                            </>
+                          )}
+                        </div>
+                        {activeContext.isPolyphone &&
+                          peekPinyin &&
+                          (activeContext.polyphoneReadings?.length ?? 0) > 0 && (
+                            <div
+                              className="flex flex-wrap items-center justify-center gap-1.5"
+                              data-polyphone-readings
+                            >
+                              {activeContext.polyphoneReadings!.map((reading) => (
+                                <span
+                                  key={reading.pinyin}
+                                  className="px-2.5 py-1 rounded-lg bg-[var(--amber-soft)] border border-[var(--amber)]/40 text-xs"
+                                >
+                                  <span className="font-mono font-semibold text-[var(--amber-text)]">
+                                    {reading.pinyin}
+                                  </span>
+                                  <span className="text-[var(--ink-muted)]"> · </span>
+                                  <span lang="zh-Hans" className="font-hanzi">
+                                    {reading.sample}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
                       </div>
                     )}
-                </div>
-              )}
 
-            {peekPinyin ? (
-              <div className="space-y-1">
-                <div className="font-mono text-lg font-semibold text-[var(--seal-text)]">
-                  {activeFlashCard.pinyin}
-                  {activeFlashCard.traditional && (
-                    <span className="ml-2 text-sm text-[var(--ink-muted)] font-hanzi">
-                      (繁: {activeFlashCard.traditional})
-                    </span>
+                  {peekPinyin ? (
+                    <div className="space-y-1">
+                      <div className="font-mono text-lg font-semibold text-[var(--seal-text)]">
+                        {activeFlashCard.pinyin}
+                        {activeFlashCard.traditional && (
+                          <span lang="zh-Hant" className="ml-2 text-sm text-[var(--ink-muted)] font-hanzi">
+                            (繁: {activeFlashCard.traditional})
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm text-[var(--ink-muted)]">{activeFlashCard.gloss}</div>
+                      {flashMeta?.keySentence && (
+                        <div lang="zh-Hans" className="text-xs text-[var(--ink-muted)] pt-1 font-hanzi">
+                          From 《{flashMeta.title}》: {flashMeta.keySentence}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPeekPinyin(true);
+                        playMandarinAudio({ text: activeFlashCard.char, voice: settings.voiceGender });
+                      }}
+                      className="inline-flex items-center gap-1.5 min-h-11 px-3.5 py-1.5 rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Peek Pinyin &amp; Audio{' '}
+                      <span className="hidden fine-pointer:inline">[Space]</span>
+                    </button>
                   )}
-                </div>
-                <div className="text-sm text-[var(--ink-muted)]">{activeFlashCard.gloss}</div>
-                {flashMeta?.keySentence && (
-                  <div className="text-xs text-[var(--ink-muted)] pt-1 font-hanzi">
-                    From 《{flashMeta.title}》: {flashMeta.keySentence}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setPeekPinyin(true);
-                  playMandarinAudio({ text: activeFlashCard.char, voice: settings.voiceGender });
-                }}
-                className="inline-flex items-center gap-1.5 min-h-11 px-3.5 py-1.5 rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                Peek Pinyin &amp; Audio{' '}
-                <span className="hidden fine-pointer:inline">[Space]</span>
-              </button>
-            )}
 
-            <div className="grid grid-cols-2 gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => void handleFlashMark(activeFlashCard.char, 'needs-review')}
-                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber-text)] text-xs font-bold"
-              >
-                <AlertTriangle className="w-4 h-4" />
-                Need Pinyin + FSRS{' '}
-                <span className="hidden fine-pointer:inline">[R]</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleFlashMark(activeFlashCard.char, 'known')}
-                className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade-text)] text-xs font-bold"
-              >
-                <Check className="w-4 h-4" />
-                I Know This{' '}
-                <span className="hidden fine-pointer:inline">[K]</span>
-              </button>
+                  <div className="grid grid-cols-2 gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleFlashMark(activeFlashCard.char, 'needs-review')}
+                      className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber-text)] text-xs font-bold"
+                    >
+                      <AlertTriangle className="w-4 h-4" />
+                      Need Pinyin + FSRS <span className="hidden fine-pointer:inline">[R]</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleFlashMark(activeFlashCard.char, 'known')}
+                      className="inline-flex items-center justify-center gap-2 min-h-11 px-4 py-3 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade-text)] text-xs font-bold"
+                    >
+                      <Check className="w-4 h-4" />
+                      I Know This <span className="hidden fine-pointer:inline">[K]</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-2">
+              <CheckCircle2 className="w-7 h-7 text-[var(--jade-text)] mx-auto" />
+              <p className="text-sm font-semibold">No matching characters in this filter.</p>
             </div>
-          </div>
-          );
-        })() : (
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-2">
-            <CheckCircle2 className="w-7 h-7 text-[var(--jade-text)] mx-auto" />
-            <p className="text-sm font-semibold">No matching characters in this filter.</p>
-          </div>
-        ))}
+          )}
+        </div>
+      )}
 
       {/* ============================ CATALOG GRID ============================ */}
       {viewMode === 'grid' && (
@@ -1278,34 +1442,35 @@ export function DiagnosticPage({
             </label>
           </div>
 
-          {lessonFilter !== 'all' && (() => {
-            const preds = LESSON_CURRICULUM_BRIDGES[lessonFilter]?.predecessors ?? [];
-            const predSummary = preds
-              .map((p) => {
-                const meta = getBook1To4Lesson(p.book, p.lesson);
-                return `B${p.book}·L${p.lesson}${meta ? ` 《${meta.title}》` : ''}`;
-              })
-              .join(' · ');
-            return (
-              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-[var(--ink-muted)]">
-                  {predSummary ? `Builds on ${predSummary}` : `Filtered to ${lessonFilter}`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setLessonFilter('all')}
-                  className="inline-flex items-center min-h-[44px] px-2.5 rounded-lg text-[var(--accent-text)] font-semibold hover:bg-[var(--surface-muted)] transition-colors"
-                >
-                  Clear lesson filter
-                </button>
-              </div>
-            );
-          })()}
+          {lessonFilter !== 'all' &&
+            (() => {
+              const preds = LESSON_CURRICULUM_BRIDGES[lessonFilter]?.predecessors ?? [];
+              const predSummary = preds
+                .map((p) => {
+                  const meta = getBook1To4Lesson(p.book, p.lesson);
+                  return `B${p.book}·L${p.lesson}${meta ? ` 《${meta.title}》` : ''}`;
+                })
+                .join(' · ');
+              return (
+                <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--ink-muted)]">
+                    {predSummary ? `Builds on ${predSummary}` : `Filtered to ${lessonFilter}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLessonFilter('all')}
+                    className="inline-flex items-center min-h-[44px] px-2.5 rounded-lg text-[var(--accent-text)] font-semibold hover:bg-[var(--surface-muted)] transition-colors"
+                  >
+                    Clear lesson filter
+                  </button>
+                </div>
+              );
+            })()}
 
           {/* Quick Bulk-Mark Bar + Brush Mode */}
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[0.6875rem] font-bold uppercase tracking-wide text-[var(--ink-muted)]">
+              <span className="text-xs font-bold uppercase tracking-wide text-[var(--ink-muted)]">
                 Quick Bulk-Mark
               </span>
               {[1, 2, 3, 4].map((book) => (
@@ -1316,7 +1481,7 @@ export function DiagnosticPage({
                   onClick={() =>
                     void handleBulkKnownChars(BOOK_CHARS[book] ?? [], `Book ${book} Known`)
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/50 text-[0.6875rem] font-semibold text-[var(--jade-text)] hover:bg-[var(--jade-soft)]/70"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl bg-[var(--jade-soft)] border border-[var(--jade)]/50 text-xs font-semibold text-[var(--jade-text)] hover:bg-[var(--jade-soft)]/70"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
                   Mark Book {book} Known
@@ -1331,7 +1496,7 @@ export function DiagnosticPage({
                     `Filtered (${formatCount(gridChars.length)}) Known`
                   )
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] text-[0.6875rem] font-semibold hover:bg-[var(--border)]/50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] text-xs font-semibold hover:bg-[var(--border)]/50"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
                 Mark Filtered ({formatCount(gridChars.length)}) Known
@@ -1339,7 +1504,7 @@ export function DiagnosticPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[0.6875rem] font-bold uppercase tracking-wide text-[var(--ink-muted)]">
+              <span className="text-xs font-bold uppercase tracking-wide text-[var(--ink-muted)]">
                 Brush Mode
               </span>
               <div className="inline-flex rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] p-0.5 gap-0.5">
@@ -1353,7 +1518,7 @@ export function DiagnosticPage({
                       data-brush-mode={m.id}
                       aria-pressed={active}
                       onClick={() => changeBrushMode(m.id)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-[0.6875rem] font-semibold transition-colors ${
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-11 rounded-lg text-xs font-semibold transition-colors ${
                         active
                           ? m.id === 'review'
                             ? 'bg-[var(--amber-fill)] text-white'
@@ -1371,7 +1536,7 @@ export function DiagnosticPage({
               </div>
               {brushMode !== 'click' && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                  <span className="text-xs text-[var(--ink-muted)]">
                     Tap a character, drag sideways or with Apple Pencil to paint{' '}
                     {brushMode === 'review' ? 'Review (enrolls in FSRS)' : 'Known'} — vertical
                     swipe scrolls.
@@ -1436,8 +1601,10 @@ export function DiagnosticPage({
                         className="min-w-[44px] min-h-[44px] flex flex-col justify-center text-left"
                         aria-label={`Hear ${item.char}, ${item.pinyin}, Book ${item.book} Lesson ${item.lesson}`}
                       >
-                        <span className="font-hanzi text-2xl font-bold">{item.char}</span>
-                        <span className="block text-[0.6875rem] font-mono text-[var(--seal-text)]">
+                        <span lang="zh-Hans" className="font-hanzi text-2xl font-bold">
+                          {item.char}
+                        </span>
+                        <span className="block text-xs font-mono text-[var(--seal-text)]">
                           {item.pinyin}
                         </span>
                       </button>

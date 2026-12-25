@@ -1,5 +1,5 @@
 import { Volume2, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import type { AppSettings } from '../lib/db.ts';
 import type { GuidedPracticeStep } from '../lib/hanziGuidedPractice.ts';
@@ -45,12 +45,15 @@ export function GuidedHanziSession({
 }: GuidedHanziSessionProps) {
   const [index, setIndex] = useState(0);
   const [recallSummaries, setRecallSummaries] = useState<GuidedRecallSummary[]>([]);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   const handleExit = useCallback(() => { stopAllAudio(); onExit(); }, [onExit]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[role="dialog"]')) return;
       event.preventDefault();
       handleExit();
     };
@@ -66,6 +69,11 @@ export function GuidedHanziSession({
   useEffect(() => {
     if (!activeStepId || !activeWord) return;
     void playMandarinAudio({ text: activeWord, voice: voiceGender, silentOnAutoplayBlock: true });
+    // Move focus to the step heading so screen readers & keyboard users stay oriented.
+    const frame = window.requestAnimationFrame(() => {
+      headingRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [activeStepId, activeWord, voiceGender]);
 
   const handleAdvance = useCallback(() => setIndex((i) => i + 1), []);
@@ -99,7 +107,9 @@ export function GuidedHanziSession({
         <div className="editorial-sheet rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8 text-center space-y-5">
           <SealStamp label="写会" size="md" animate variant="solid" />
           <div className="space-y-1">
-            <h2 className="font-songti text-xl sm:text-2xl font-bold text-[var(--ink)]">Guided session complete</h2>
+            <h2 ref={headingRef} tabIndex={-1} className="font-songti text-xl sm:text-2xl font-bold text-[var(--ink)] outline-none">
+              Guided session complete
+            </h2>
             <p className="text-sm text-[var(--ink-muted)]">{lessonTitle}</p>
           </div>
           {recallSummaries.length > 0 && (
@@ -136,8 +146,8 @@ export function GuidedHanziSession({
         : `Write the hanzi in "${step.contextGloss}"`;
 
   return (
-    <div className="max-w-xl mx-auto space-y-4 pb-8">
-      <div className="sticky top-0 z-20 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/92 backdrop-blur-md studio-glass-edge px-3 py-2 flex items-center gap-3">
+    <div className="max-w-xl mx-auto space-y-3 pb-6">
+      <div className="sticky top-0 z-20 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/92 backdrop-blur-md studio-glass-edge px-3 py-1.5 flex items-center gap-3">
         <button type="button" onClick={handleExit} aria-label="Exit guided practice" className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors">
           <X className="w-5 h-5" aria-hidden="true" />
         </button>
@@ -150,10 +160,12 @@ export function GuidedHanziSession({
         <span className="shrink-0 text-[0.6875rem] sm:text-xs font-mono tabular-nums text-[var(--ink-muted)]">{index + 1} / {steps.length}</span>
       </div>
 
-      <div key={step.id} className="card-swap-enter editorial-sheet rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-3">
+      <div key={step.id} className="card-swap-enter editorial-sheet rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:p-4 space-y-2">
         <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <p className="text-sm sm:text-base font-semibold leading-snug text-[var(--ink)]">{headline}</p>
+          <div className="min-w-0 space-y-0.5">
+            <h2 ref={headingRef} tabIndex={-1} className="text-sm sm:text-base font-semibold leading-snug text-[var(--ink)] outline-none">
+              {headline}
+            </h2>
             {step.kind !== 'recall' && (
               <p className="font-mono text-xs text-[var(--ink-muted)]">{step.contextPinyin}</p>
             )}
@@ -162,7 +174,7 @@ export function GuidedHanziSession({
             <Volume2 className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
-        <p className="font-hanzi text-3xl sm:text-4xl font-bold tracking-[0.08em] leading-none text-[var(--ink)]">
+        <p className="font-hanzi text-2xl sm:text-3xl font-bold tracking-[0.08em] leading-none text-[var(--ink)]">
           <CompoundText step={step} />
         </p>
       </div>

@@ -1,5 +1,6 @@
-import { useRef, type KeyboardEvent } from 'react';
+import { type KeyboardEvent } from 'react';
 import { getBookVolumeMeta, type ZhongwenBookNumber } from '../data/bookCatalog.ts';
+import { handleRovingTabKeyDown } from './AccessibleTabs.tsx';
 
 export interface BookShelfProgress {
   completed: number;
@@ -27,27 +28,20 @@ export function BookSeriesShelf({
   variant = 'tabs',
   ariaLabel = 'Zhongwen textbook volumes',
 }: BookSeriesShelfProps) {
-  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const isTabs = variant === 'tabs';
+  const bookTabIds = books.map((b) => String(b));
   const gridColsClass =
     books.length === 4
       ? 'flex gap-2.5 overflow-x-auto pb-1 snap-x snap-mandatory scrollbar-none -mx-1 px-1 @[680px]:grid @[680px]:grid-cols-4 @[680px]:overflow-visible @[680px]:mx-0 @[680px]:px-0 @[680px]:pb-0'
       : 'flex gap-2.5 overflow-x-auto pb-1 snap-x snap-mandatory scrollbar-none -mx-1 px-1 @[840px]:grid @[840px]:grid-cols-5 @[840px]:overflow-visible @[840px]:mx-0 @[840px]:px-0 @[840px]:pb-0';
   const cardMinWidthClass = books.length === 4 ? '@[680px]:min-w-0' : '@[840px]:min-w-0';
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, bookNum: ZhongwenBookNumber) => {
     if (!isTabs) return;
-    let nextIndex = -1;
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % books.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + books.length) % books.length;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = books.length - 1;
-    if (nextIndex < 0) return;
-
-    event.preventDefault();
-    const nextBook = books[nextIndex];
-    onSelectBook(nextBook);
-    buttonRefs.current[nextIndex]?.focus();
+    handleRovingTabKeyDown(event, bookTabIds, String(selectedBook ?? bookNum), (nextId) => {
+      const nextBook = Number(nextId) as ZhongwenBookNumber;
+      if (books.includes(nextBook)) onSelectBook(nextBook);
+    });
   };
 
   return (
@@ -57,7 +51,7 @@ export function BookSeriesShelf({
         aria-label={ariaLabel}
         className={gridColsClass}
       >
-        {books.map((bookNum, index) => {
+        {books.map((bookNum) => {
         const meta = getBookVolumeMeta(bookNum);
         const progress = progressByBook[bookNum];
         const active = selectedBook === bookNum;
@@ -69,15 +63,13 @@ export function BookSeriesShelf({
         return (
           <button
             key={bookNum}
-            ref={(el) => {
-              buttonRefs.current[index] = el;
-            }}
             type="button"
             role={isTabs ? 'tab' : undefined}
+            data-tab-id={isTabs ? String(bookNum) : undefined}
             aria-selected={isTabs ? active : undefined}
             tabIndex={isTabs ? (active ? 0 : -1) : undefined}
             onClick={() => onSelectBook(bookNum)}
-            onKeyDown={(e) => handleKeyDown(e, index)}
+            onKeyDown={(e) => handleKeyDown(e, bookNum)}
             style={
               active
                 ? {

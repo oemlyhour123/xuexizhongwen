@@ -15,8 +15,8 @@ export function PwaUpdateBanner({ hasBottomPill = false }: PwaUpdateBannerProps)
   if (!needRefresh) return null;
 
   const bottomPosition = hasBottomPill
-    ? 'bottom-[calc(var(--mobile-nav-h)+5.25rem)] shell-desktop:bottom-[calc(5.75rem+var(--safe-bottom))]'
-    : 'bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))]';
+    ? 'bottom-[calc(var(--mobile-nav-h)+var(--floating-accessory-h,0px)+5.25rem)] shell-desktop:bottom-[calc(5.75rem+var(--floating-accessory-h,0px)+var(--safe-bottom))]'
+    : 'bottom-[calc(var(--mobile-nav-h)+var(--floating-accessory-h,0px)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--floating-accessory-h,0px)+var(--safe-bottom))]';
 
   return (
     <div

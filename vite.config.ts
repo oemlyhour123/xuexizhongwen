@@ -15,14 +15,15 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//, /^\/illustrations\//],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+        cleanupOutdatedCaches: true,
         runtimeCaching: [
           {
-            urlPattern: /\/illustrations\/.*\.webp$/i,
+            urlPattern: /\/illustrations\/.*\.(?:webp|png|jpg|jpeg)$/i,
             handler: 'CacheFirst',
             options: {
               cacheName: 'illustrations-cache-v1',
               expiration: {
-                maxEntries: 60,
+                maxEntries: 80,
                 maxAgeSeconds: 60 * 60 * 24 * 365,
               },
               cacheableResponse: { statuses: [0, 200] },
@@ -34,7 +35,7 @@ export default defineConfig({
             options: {
               cacheName: 'hanzi-stroke-cache-v1',
               expiration: {
-                maxEntries: 1800,
+                maxEntries: 2500,
                 maxAgeSeconds: 60 * 60 * 24 * 365,
               },
               cacheableResponse: { statuses: [0, 200] },

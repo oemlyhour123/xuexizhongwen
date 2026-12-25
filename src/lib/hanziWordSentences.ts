@@ -2,12 +2,14 @@ import { pinyin } from 'pinyin-pro';
 import { BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
 import { COMPOUND_EXAMPLE_SENTENCES } from '../data/compoundExampleSentences.ts';
 import {
+  ALL_HANZI,
   ALL_LESSONS,
   getLessonById,
   HANZI_BY_CHAR,
   VOCAB_BY_WORD,
 } from '../data/curriculum.ts';
 import type { LessonData, ToneNum } from '../types/curriculum.ts';
+import { splitMarkedSyllables } from './pinyinTools.ts';
 
 export type WordSentenceSource =
   | 'vocab'
@@ -39,6 +41,42 @@ export interface WordSentenceLookupOptions {
   fallbackChar?: boolean;
 }
 
+/**
+ * Curated pronunciation lookup built from Book 5 vocab, hanzi compounds,
+ * single characters, and explicit polyphone overrides so words like 有空
+ * (yǒu kòng) and 找得到 (zhǎo de dào) never drift under pinyin-pro fallback.
+ */
+const CURATED_PRONUNCIATION_MAP: Map<string, { pinyin: string; tones: ToneNum[] }> = (() => {
+  const map = new Map<string, { pinyin: string; tones: ToneNum[] }>();
+  const register = (word: string, rawPinyin: string, tones: ToneNum[]) => {
+    const key = word.trim();
+    if (!key || !rawPinyin.trim()) return;
+    if (map.has(key)) return;
+    const hanziCount = Array.from(key).filter((ch) => /\p{Script=Han}/u.test(ch)).length;
+    const syllables = splitMarkedSyllables(rawPinyin, hanziCount);
+    const spaced =
+      syllables.length === hanziCount && hanziCount > 1 ? syllables.join(' ') : rawPinyin.trim();
+    map.set(key, { pinyin: spaced, tones: [...tones] });
+  };
+
+  for (const [word, vocab] of VOCAB_BY_WORD) {
+    register(word, vocab.pinyin, vocab.tones);
+  }
+  for (const h of ALL_HANZI) {
+    for (const comp of h.compounds) {
+      register(comp.word, comp.pinyin, comp.tones);
+    }
+  }
+  for (const [ch, h] of HANZI_BY_CHAR) {
+    register(ch, h.pinyin, [h.tone]);
+  }
+  // Explicit high-impact Book 5 polyphone compound locks
+  register('有空', 'yǒu kòng', [3, 4]);
+  register('没空', 'méi kòng', [2, 4]);
+  register('找得到', 'zhǎo de dào', [3, 5, 4]);
+  return map;
+})();
+
 function toSentencePinyin(sentence: string): string {
   try {
     return pinyin(sentence, { toneType: 'symbol' });
@@ -48,16 +86,22 @@ function toSentencePinyin(sentence: string): string {
 }
 
 export function getWordPinyin(word: string): string {
+  const key = word.trim();
+  const curated = CURATED_PRONUNCIATION_MAP.get(key);
+  if (curated) return curated.pinyin;
   try {
-    return pinyin(word, { toneType: 'symbol' });
+    return pinyin(key, { toneType: 'symbol' });
   } catch {
     return '';
   }
 }
 
 export function getWordTones(word: string): ToneNum[] {
+  const key = word.trim();
+  const curated = CURATED_PRONUNCIATION_MAP.get(key);
+  if (curated && curated.tones.length > 0) return [...curated.tones];
   try {
-    return pinyin(word, { toneType: 'num', type: 'array' }).map((entry): ToneNum => {
+    return pinyin(key, { toneType: 'num', type: 'array' }).map((entry): ToneNum => {
       const match = /(\d)$/.exec(entry);
       const num = match ? Number(match[1]) : 5;
       const clamped = num === 0 ? 5 : Math.min(5, Math.max(1, num));

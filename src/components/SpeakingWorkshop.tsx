@@ -341,29 +341,50 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
       }
 
       if (settings.saveShadowingClips) {
-        URL.revokeObjectURL(result.url);
-        const savedId = await saveShadowingClip({
-          lessonId: lesson.id,
-          sentenceId: key,
-          blob: result.blob,
-          mimeType: result.mimeType,
-          createdAt: new Date().toISOString(),
-        });
-        const allForLesson = await getShadowingClipsForLesson(lesson.id);
-        const older = allForLesson.filter(
-          (row) => row.sentenceId === key && row.id !== undefined && row.id !== savedId
-        );
-        await Promise.all(older.map((row) => deleteShadowingClip(row.id!)));
+        try {
+          const savedId = await saveShadowingClip({
+            lessonId: lesson.id,
+            sentenceId: key,
+            blob: result.blob,
+            mimeType: result.mimeType,
+            createdAt: new Date().toISOString(),
+          });
+          URL.revokeObjectURL(result.url);
+          const allForLesson = await getShadowingClipsForLesson(lesson.id);
+          const older = allForLesson.filter(
+            (row) => row.sentenceId === key && row.id !== undefined && row.id !== savedId
+          );
+          await Promise.all(older.map((row) => deleteShadowingClip(row.id!)));
 
-        setSessionClips((prev) => {
-          if (!prev[key]) return prev;
-          URL.revokeObjectURL(prev[key].url);
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
+          setSessionClips((prev) => {
+            if (!prev[key]) return prev;
+            URL.revokeObjectURL(prev[key].url);
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
 
-        await loadClips();
+          await loadClips();
+        } catch (err) {
+          // Keep temporary URL alive so a failed DB save remains playable & recoverable.
+          setRecordError(
+            err instanceof Error
+              ? `Could not save recording locally (${err.message}). Keeping it for this session.`
+              : 'Could not save recording locally. Keeping it for this session.'
+          );
+          setSessionClips((prev) => {
+            if (prev[key]) URL.revokeObjectURL(prev[key].url);
+            return {
+              ...prev,
+              [key]: {
+                url: result.url,
+                blob: result.blob,
+                mimeType: result.mimeType,
+                createdAt: new Date().toISOString(),
+              },
+            };
+          });
+        }
       } else {
         setSessionClips((prev) => {
           if (prev[key]) URL.revokeObjectURL(prev[key].url);
@@ -392,7 +413,12 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
     }
 
     if (!recorderRef.current) {
-      recorderRef.current = createShadowingRecorder();
+      recorderRef.current = createShadowingRecorder((reason) => {
+        stopTimer();
+        setRecordingKey(null);
+        setElapsedSec(0);
+        setRecordError(reason);
+      });
     }
     const recorder = recorderRef.current;
     if (!recorder.isSupported) {

@@ -365,6 +365,7 @@ export function Sheet({
         ref={panelRef}
         role="dialog"
         aria-modal="true"
+        data-modal-open={open ? 'true' : undefined}
         aria-labelledby={titleId}
         tabIndex={-1}
         style={dragging ? { translate: `0 ${dragY}px` } : undefined}

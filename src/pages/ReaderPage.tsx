@@ -9,7 +9,6 @@ import {
   Languages,
   ListChecks,
   Mic,
-  Pause,
   Play,
   Plus,
   Repeat,
@@ -18,18 +17,21 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { handleRovingTabKeyDown } from '../components/AccessibleTabs.tsx';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { PoetryRecitationView } from '../components/PoetryRecitationView.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
-import { ToneColoredWord } from '../components/ToneText.tsx';
+import { ToneColoredPinyin, ToneColoredWord } from '../components/ToneText.tsx';
 import {
   getHanziInLesson,
   getHanziLexemeId,
   getLessonById,
   HANZI_BY_CHAR,
   LEXEME_MAP,
+  resolveCharacterLexemeId,
   resolveLexemeId,
 } from '../data/curriculum.ts';
+import { LESSON7_POEMS, type PoemMeta } from '../data/poetryParaphrases.ts';
 import {
   getLessonIllustrations,
   type LessonIllustration,
@@ -52,9 +54,11 @@ import {
 import {
   db,
   deleteShadowingClip,
+  enrollLexemeIfMissing,
   enrollLessonIntoFsrs,
   getShadowingClipsForLesson,
   logStudyActivity,
+  markLexemeKnown,
   saveShadowingClip,
   setPrereqKnowledge,
   trackWordTap,
@@ -63,7 +67,7 @@ import {
   type PrereqStatusRecord,
   type ShadowingClipRecord,
 } from '../lib/db.ts';
-import { createInitialRecord, type StudyRecord } from '../lib/fsrs.ts';
+import type { StudyRecord } from '../lib/fsrs.ts';
 import {
   computeActiveTokenIndex,
   firstSpokenTokenIndex,
@@ -75,7 +79,12 @@ import {
   type PronunciationResult,
   type SpeechRecognizer,
 } from '../lib/pronunciation.ts';
-import { formatScript, toTraditional, type ScriptMode } from '../lib/scriptConverter.ts';
+import {
+  createReaderMediaContext,
+  isAsrResultAttachable,
+  switchReaderMediaScope,
+} from '../lib/readerMediaSession.ts';
+import { convertTokensToScript, formatScript, toTraditional, type ScriptMode } from '../lib/scriptConverter.ts';
 import type { HanziItem, Sentence, TextToken } from '../types/curriculum.ts';
 
 type RegisterTab = 'main' | 'dialogue' | 'reading' | 'adult';
@@ -264,6 +273,7 @@ export function ReaderPage({
   const [voice, setVoice] = useState<VoiceGender>(settings.voiceGender);
   const [aaOpen, setAaOpen] = useState(false);
   const [forceProseOnLesson7, setForceProseOnLesson7] = useState(false);
+  const [selectedPoemId, setSelectedPoemId] = useState<PoemMeta['id']>('youziyin');
   const [activeSentenceId, setActiveSentenceId] = useState<string | null>(null);
   const [refTab, setRefTab] = useState<'hanzi' | 'vocab' | 'sentences' | 'bridge'>('hanzi');
   const [isLessonRead, setIsLessonRead] = useState(false);
@@ -328,6 +338,8 @@ export function ReaderPage({
   const recognizerRef = useRef<SpeechRecognizer | null>(null);
   const asrRunRef = useRef(0);
   const recordedUrlsRef = useRef<Record<string, string>>({});
+  const recordedTakeIdRef = useRef<Record<string, number>>({});
+  const mediaCtxRef = useRef(createReaderMediaContext(initialLessonId, 'main', 'youziyin'));
   const loopActiveRef = useRef<string | null>(null);
   const playAllActiveRef = useRef(false);
 
@@ -442,6 +454,33 @@ export function ReaderPage({
     }
   }, [lesson, register]);
 
+  // Cancel active playback, recording & ASR whenever lesson/register/poem switches (F-15).
+  useEffect(() => {
+    const { context, changed } = switchReaderMediaScope(mediaCtxRef.current, {
+      lessonId,
+      register,
+      selectedPoemId:
+        lessonId === 'lesson-7' && (register === 'main' || register === 'reading') && !forceProseOnLesson7
+          ? selectedPoemId
+          : null,
+    });
+    if (!changed) return;
+    mediaCtxRef.current = context;
+    playRunRef.current += 1;
+    playAllActiveRef.current = false;
+    loopActiveRef.current = null;
+    stopAllAudio();
+    setIsPlayingAll(false);
+    setPlayingSentenceId(null);
+    setLoopSentenceId(null);
+    setSpokenToken(null);
+    asrRunRef.current += 1;
+    recognizerRef.current?.abort();
+    setListeningForId(null);
+    recorderRef.current?.cancel();
+    setRecordingForId(null);
+  }, [lessonId, register, selectedPoemId, forceProseOnLesson7]);
+
   useEffect(() => {
     setActiveSentenceId((prev) => {
       if (prev && sentences.some((s) => s.id === prev)) return prev;
@@ -484,12 +523,16 @@ export function ReaderPage({
 
   const getResolvedLexemeId = useCallback(
     (tok: TextToken, existingLexemeId?: string): string | undefined => {
-      if (existingLexemeId) return existingLexemeId;
+      const resolved = resolveLexemeId(tok.text, existingLexemeId);
+      if (resolved && LEXEME_MAP.has(resolved)) return resolved;
       const firstHanzi = Array.from(tok.text).find((c) => /\p{Script=Han}/u.test(c));
       if (!firstHanzi) return undefined;
       const lessonMatch = getHanziInLesson(lessonId, firstHanzi);
-      if (lessonMatch) return getHanziLexemeId(lessonMatch);
-      return `c-${firstHanzi}`;
+      if (lessonMatch) {
+        const lid = getHanziLexemeId(lessonMatch);
+        if (LEXEME_MAP.has(lid)) return lid;
+      }
+      return resolveCharacterLexemeId(firstHanzi);
     },
     [lessonId]
   );
@@ -678,6 +721,22 @@ export function ReaderPage({
       return;
     }
 
+    // When Lesson 7 poetry view is active, Play All plays ONLY the selected poem (F-15).
+    const activePoemMode =
+      lessonId === 'lesson-7' &&
+      (register === 'main' || register === 'reading') &&
+      !forceProseOnLesson7;
+    const targetSentences: Sentence[] = activePoemMode
+      ? (() => {
+          const poem = LESSON7_POEMS.find((p) => p.id === selectedPoemId) ?? LESSON7_POEMS[0];
+          const map = new Map<string, Sentence>();
+          for (const s of [...lesson.mainText, ...lesson.readingText]) map.set(s.id, s);
+          return poem.sentenceIds
+            .map((id) => map.get(id))
+            .filter((s): s is Sentence => Boolean(s));
+        })()
+      : sentences;
+
     const runId = playRunRef.current + 1;
     playRunRef.current = runId;
     loopActiveRef.current = null;
@@ -687,7 +746,7 @@ export function ReaderPage({
     setMicError(null);
     let aborted = false;
 
-    for (const s of sentences) {
+    for (const s of targetSentences) {
       if (!playAllActiveRef.current || playRunRef.current !== runId) break;
       beginSentenceKaraoke(s);
       const text = sentencePlainText(s);
@@ -733,6 +792,7 @@ export function ReaderPage({
         const oldUrl = recordedUrlsRef.current[sentenceId];
         if (oldUrl) URL.revokeObjectURL(oldUrl);
         setRecordedUrls((prev) => ({ ...prev, [sentenceId]: result.url }));
+        recordedTakeIdRef.current[sentenceId] = mediaCtxRef.current.takeId;
         if (settings.saveShadowingClips) {
           const sentence = sentences.find((s) => s.id === sentenceId);
           try {
@@ -792,6 +852,11 @@ export function ReaderPage({
     }
     setMicError(null);
     stopPlayback();
+    const capturedTake = {
+      lessonId,
+      sentenceId: s.id,
+      takeId: mediaCtxRef.current.takeId,
+    };
     const runId = asrRunRef.current + 1;
     asrRunRef.current = runId;
     setListeningForId(s.id);
@@ -805,8 +870,16 @@ export function ReaderPage({
         .join(' ');
       const result = scorePronunciation(target, transcript, targetPinyin);
       setPronResults((prev) => ({ ...prev, [s.id]: result }));
-      // Only attach feedback to a clip recorded in this session.
-      if (settings.saveShadowingClips && recordedUrlsRef.current[s.id]) {
+      // Attach ASR feedback ONLY if the sentence recording belongs to the same active take (F-15/F-16).
+      if (
+        settings.saveShadowingClips &&
+        recordedUrlsRef.current[s.id] &&
+        isAsrResultAttachable(
+          mediaCtxRef.current,
+          capturedTake,
+          recordedTakeIdRef.current[s.id] ?? null
+        )
+      ) {
         await updateLatestClipFeedback(s.id, transcript, result.score);
         await reloadClipsForLesson();
       }
@@ -857,11 +930,11 @@ export function ReaderPage({
     const lexemeId = resolveLexemeId(tok.text, tok.lexemeId);
     let tapNotice: string | undefined;
 
-    // Only track tap priority on words already enrolled in FSRS; bare taps never auto-enroll.
+    // Only track tap counts on words already enrolled in FSRS; bare taps never auto-enroll.
     if (lexemeId && recordMap.has(lexemeId)) {
       const res = await trackWordTap(lexemeId);
       if (res.tapCount >= 2) {
-        tapNotice = `Tapped ${res.tapCount}× — prioritized for FSRS review`;
+        tapNotice = `Tapped ${res.tapCount}× — logged for adaptive Pinyin`;
       }
       onRefreshData();
     }
@@ -884,18 +957,7 @@ export function ReaderPage({
   const handleMarkKnown = async (tok: TextToken, lexemeId?: string) => {
     const id = getResolvedLexemeId(tok, lexemeId);
     if (id) {
-      const existing = recordMap.get(id) ?? createInitialRecord(id);
-      const boosted = {
-        ...existing,
-        updatedAt: new Date().toISOString(),
-        fsrsCard: {
-          ...existing.fsrsCard,
-          stability: Math.max(existing.fsrsCard.stability, 5),
-          reps: Math.max(existing.fsrsCard.reps, 1),
-          due: new Date(Date.now() + 7 * 86400000),
-        },
-      };
-      await db.studyRecords.put(boosted);
+      await markLexemeKnown(id);
     }
     for (const ch of Array.from(tok.text)) {
       if (/\p{Script=Han}/u.test(ch)) {
@@ -909,18 +971,7 @@ export function ReaderPage({
   const handleTrackForReview = async (tok: TextToken, lexemeId?: string) => {
     const id = getResolvedLexemeId(tok, lexemeId);
     if (id) {
-      const now = new Date();
-      const existing = recordMap.get(id);
-      if (!existing) {
-        await db.studyRecords.put(createInitialRecord(id, now, 'recognize'));
-      } else if (existing.fsrsCard.stability >= 3.0) {
-        const fresh = createInitialRecord(id, now, existing.skillStage);
-        await db.studyRecords.put({
-          ...existing,
-          updatedAt: now.toISOString(),
-          fsrsCard: fresh.fsrsCard,
-        });
-      }
+      await enrollLexemeIfMissing(id, { requestReview: true });
     }
     for (const ch of Array.from(tok.text)) {
       if (/\p{Script=Han}/u.test(ch)) {
@@ -1004,7 +1055,7 @@ export function ReaderPage({
 
   const handleEnrollLexeme = async (lexemeId: string) => {
     if (recordMap.has(lexemeId)) return;
-    await db.studyRecords.put(createInitialRecord(lexemeId, new Date(), 'recognize'));
+    await enrollLexemeIfMissing(lexemeId);
     onRefreshData();
   };
 
@@ -1303,6 +1354,17 @@ export function ReaderPage({
         <div
           role="tablist"
           aria-label="Reading registers"
+          onKeyDown={(e) =>
+            handleRovingTabKeyDown(
+              e,
+              ['main', 'dialogue', 'reading', 'adult'],
+              register,
+              (id) => {
+                stopPlayback();
+                setRegister(id as RegisterTab);
+              }
+            )
+          }
           className="min-w-0 flex-1 sm:flex-initial bg-[var(--surface-muted)] p-1 rounded-xl inline-flex flex-nowrap overflow-x-auto scrollbar-none max-w-full gap-0.5"
         >
           {(
@@ -1320,6 +1382,8 @@ export function ReaderPage({
                 key={tab.id}
                 type="button"
                 role="tab"
+                data-tab-id={tab.id}
+                tabIndex={active ? 0 : -1}
                 aria-selected={active}
                 aria-label={label}
                 onClick={() => {
@@ -1446,8 +1510,9 @@ export function ReaderPage({
             {aaOpen && (
               <div
                 role="dialog"
+                aria-modal="true"
                 aria-label="Typography and reading options"
-                className="absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-4 origin-top-right popover-enter studio-glass-edge"
+                className="absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-var(--mobile-header-h)-2rem)] overflow-y-auto overscroll-contain rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-4 origin-top-right popover-enter studio-glass-edge"
               >
                   {/* Compact <sm sheet groups for layout & script */}
                   <div className="sm:hidden space-y-3 pb-3 border-b border-[var(--border)]">
@@ -1697,6 +1762,8 @@ export function ReaderPage({
           <PoetryRecitationView
             lesson={lesson}
             initialRegister={register === 'reading' ? 'reading' : 'main'}
+            selectedPoemId={selectedPoemId}
+            onSelectedPoemChange={setSelectedPoemId}
             scriptMode={scriptMode}
             pinyinMode={settings.pinyinMode}
             toneColors={settings.toneColors}
@@ -1895,14 +1962,17 @@ export function ReaderPage({
                                 </span>
                               )}
 
-                              {s.tokens.map((tok, idx) => {
+                              {(() => {
+                                const convertedTexts = convertTokensToScript(s.tokens, scriptMode);
+                                return s.tokens.map((tok, idx) => {
+                                const displayText = convertedTexts[idx] ?? tok.text;
                                 if (tok.source === 'punct') {
                                   return (
                                     <span
                                       key={idx}
                                       className="relative z-[1] text-[var(--ink)] select-text"
                                     >
-                                      {formatScript(tok.text, scriptMode)}
+                                      {displayText}
                                     </span>
                                   );
                                 }
@@ -1919,7 +1989,6 @@ export function ReaderPage({
                                   isPlaying &&
                                   spokenToken?.sentenceId === s.id &&
                                   spokenToken?.tokenIdx === idx;
-                                const displayText = formatScript(tok.text, scriptMode);
 
                                 return (
                                   <button
@@ -1946,15 +2015,15 @@ export function ReaderPage({
                                     }`}
                                   >
                                     {(showPy || isSelected) && (
-                                      <span
+                                      <ToneColoredPinyin
+                                        pinyin={tok.pinyin}
+                                        tones={tok.tones}
+                                        text={tok.text}
+                                        enabled={settings.toneColors}
                                         className={`text-[0.6875rem] font-mono leading-none mb-0.5 whitespace-nowrap ${
-                                          settings.toneColors
-                                            ? `tone-${tok.tones[0] ?? 5}`
-                                            : 'text-[var(--ink-muted)]'
+                                          settings.toneColors ? '' : 'text-[var(--ink-muted)]'
                                         }`}
-                                      >
-                                        {tok.pinyin}
-                                      </span>
+                                      />
                                     )}
                                     <span
                                       className={`leading-[1.35] ${
@@ -1973,7 +2042,8 @@ export function ReaderPage({
                                     </span>
                                   </button>
                                 );
-                              })}
+                              });
+                              })()}
                               {register === 'main' || register === 'reading' ? ' ' : null}
                             </span>
                           );
@@ -2253,14 +2323,17 @@ export function ReaderPage({
                           }}
                         />
                       )}
-                      {s.tokens.map((tok, idx) => {
+                      {(() => {
+                        const convertedTexts = convertTokensToScript(s.tokens, scriptMode);
+                        return s.tokens.map((tok, idx) => {
+                        const displayText = convertedTexts[idx] ?? tok.text;
                         if (tok.source === 'punct') {
                           return (
                             <span
                               key={idx}
                               className="relative z-[1] text-[var(--ink-muted)] select-text pb-0.5"
                             >
-                              {formatScript(tok.text, scriptMode)}
+                              {displayText}
                             </span>
                           );
                         }
@@ -2274,7 +2347,6 @@ export function ReaderPage({
                           tok.source === 'book5-new' || tok.source === 'book5-reading';
                         const isSelected = selectedToken?.token === tok;
                         const isSpoken = isPlaying && activeTokenIdx === idx;
-                        const displayText = formatScript(tok.text, scriptMode);
 
                         return (
                           <button
@@ -2299,19 +2371,17 @@ export function ReaderPage({
                                 : 'hover:bg-[var(--surface-muted)]'
                             }`}
                           >
-                            <span
+                            <ToneColoredPinyin
+                              pinyin={tok.pinyin}
+                              tones={tok.tones}
+                              text={tok.text}
+                              enabled={settings.toneColors}
                               className={`text-[0.6875rem] font-mono leading-none mb-1 min-h-[13px] ${
                                 showPy || isSelected
                                   ? 'opacity-100'
                                   : 'opacity-0 group-hover:opacity-70 group-focus-visible:opacity-100'
-                              } ${
-                                settings.toneColors
-                                  ? `tone-${tok.tones[0] ?? 5}`
-                                  : 'text-[var(--ink-muted)]'
-                              }`}
-                            >
-                              {tok.pinyin}
-                            </span>
+                              } ${settings.toneColors ? '' : 'text-[var(--ink-muted)]'}`}
+                            />
                             <span
                               className={`leading-tight ${
                                 tok.sandhi
@@ -2329,7 +2399,8 @@ export function ReaderPage({
                             </span>
                           </button>
                         );
-                      })}
+                      });
+                      })()}
                     </div>
 
                     {/* Compact Calm Per-Sentence Footer */}
@@ -2748,15 +2819,15 @@ export function ReaderPage({
                               <span className="font-hanzi text-base font-semibold text-[var(--ink)]">
                                 {displayWord}
                               </span>
-                              <span
+                              <ToneColoredPinyin
+                                pinyin={v.pinyin}
+                                tones={v.tones}
+                                text={v.word}
+                                enabled={settings.toneColors}
                                 className={`font-mono text-xs ${
-                                  settings.toneColors
-                                    ? `tone-${v.tones[0] ?? 5}`
-                                    : 'text-[var(--ink-muted)]'
+                                  settings.toneColors ? '' : 'text-[var(--ink-muted)]'
                                 }`}
-                              >
-                                {v.pinyin}
-                              </span>
+                              />
                               <span className="px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                                 {v.pos}
                               </span>
@@ -2828,15 +2899,15 @@ export function ReaderPage({
                         return (
                           <span key={idx} className="inline-flex flex-col items-center leading-none px-[1px]">
                             {showPy && (
-                              <span
+                              <ToneColoredPinyin
+                                pinyin={tok.pinyin}
+                                tones={tok.tones}
+                                text={tok.text}
+                                enabled={settings.toneColors}
                                 className={`text-[0.6875rem] font-mono leading-none mb-0.5 ${
-                                  settings.toneColors
-                                    ? `tone-${tok.tones[0] ?? 5}`
-                                    : 'text-[var(--ink-muted)]'
+                                  settings.toneColors ? '' : 'text-[var(--ink-muted)]'
                                 }`}
-                              >
-                                {tok.pinyin}
-                              </span>
+                              />
                             )}
                             <span className="leading-[1.35]">
                               <ToneColoredWord
@@ -3098,17 +3169,17 @@ export function ReaderPage({
               aria-label="Audio playback controls"
               className="w-full rounded-full bg-[var(--surface)]/90 backdrop-blur-xl backdrop-saturate-[180%] border border-[var(--border)] px-2 @[340px]:px-2.5 py-1.5 flex items-center justify-between gap-1 @[340px]:gap-1.5 shadow-[inset_0_1px_0_var(--glass-edge),var(--shadow-popover)]"
             >
-              {/* Play / Pause */}
+              {/* Play / Stop */}
               <button
                 type="button"
                 onClick={() => (isAudioActive ? stopPlayback() : void handlePlayAll())}
-                aria-label={isAudioActive ? 'Pause playback' : 'Play all sentences'}
+                aria-label={isAudioActive ? 'Stop playback' : 'Play all sentences'}
                 className={`w-11 h-11 rounded-full bg-[var(--seal-fill)] text-white flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity ${
                   isAudioActive ? 'ring-4 ring-[var(--seal-soft)]' : ''
                 }`}
               >
                 {isAudioActive ? (
-                  <Pause className="w-4 h-4" />
+                  <Square className="w-4 h-4 fill-current" />
                 ) : (
                   <Play className="w-4 h-4 translate-x-[0.5px]" />
                 )}

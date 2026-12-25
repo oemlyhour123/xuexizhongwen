@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BookMarked,
   BookOpen,
   ChevronRight,
@@ -6,6 +7,7 @@ import {
   CloudOff,
   Compass,
   Download,
+  HardDrive,
   Home,
   Layers,
   ListChecks,
@@ -20,12 +22,16 @@ import {
   Settings,
   ShieldCheck,
   Sun,
+  Undo2,
   Upload,
   Volume2,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ALL_LESSONS } from '../data/curriculum.ts';
+import { LESSON_ILLUSTRATIONS } from '../data/lessonIllustrations.ts';
 import { decryptBackupText, encryptBackupText, isEncryptedBackup } from '../lib/backupCrypto.ts';
+import type { BackupSummary } from '../lib/backupValidation.ts';
 import {
   AUDIO_ERROR_EVENT,
   getMandarinVoiceCount,
@@ -36,8 +42,12 @@ import {
 import { downloadBackupFromWebdav, uploadBackupToWebdav } from '../lib/cloudSync.ts';
 import {
   clearShadowingClips,
+  countShadowingClips,
   exportBackupJson,
+  hasPreRestoreSnapshot,
   importBackupJson,
+  previewBackupImport,
+  restorePreRestoreSnapshot,
   type AppSettings,
 } from '../lib/db.ts';
 import { buildAppPath, type AppTab } from '../lib/router.ts';
@@ -46,10 +56,23 @@ import {
   signInWithGoogle,
   signInWithMagicLink,
 } from '../lib/supabaseSync.ts';
+import type { SyncStatus } from '../lib/syncCoordinator.ts';
 import { useVisualViewport } from '../lib/useVisualViewport.ts';
+import { ConfirmAction } from './ConfirmAction.tsx';
 import { Sheet } from './Sheet.tsx';
 
 export type NavTab = AppTab;
+
+interface FeedbackNotice {
+  tone: 'success' | 'error' | 'info';
+  text: string;
+}
+
+interface PendingRestoreState {
+  source: 'file' | 'webdav';
+  rawJson: string;
+  summary: BackupSummary;
+}
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -73,6 +96,8 @@ interface LayoutProps {
   cloudLastSynced?: string | null;
   cloudSyncing?: boolean;
   cloudError?: string | null;
+  syncStatus?: SyncStatus;
+  quarantinedCount?: number;
   onCloudSyncNow?: () => void;
   onCloudSignOut?: () => void;
   /** Hide the mobile bottom navigation (e.g. immersive study screens). */
@@ -131,6 +156,49 @@ const NAV_ITEMS: Array<{
   { id: 'diagnostic', zh: '诊断', en: 'Bk 1–4 Bridge', icon: Compass },
 ];
 
+function noticeColorClass(tone: FeedbackNotice['tone']): string {
+  if (tone === 'error') return 'text-[var(--seal-text)]';
+  if (tone === 'info') return 'text-[var(--amber-text)]';
+  return 'text-[var(--jade-text)]';
+}
+
+function getSyncPresentation(
+  syncStatus: SyncStatus | undefined,
+  cloudSyncing: boolean,
+  cloudEmail: string | null,
+  cloudError: string | null,
+  storagePersisted: boolean
+): { label: string; dotClass: string } {
+  const effective: SyncStatus =
+    syncStatus ??
+    (cloudSyncing
+      ? 'syncing'
+      : cloudError
+        ? 'error'
+        : cloudEmail
+          ? 'synced'
+          : 'local');
+
+  switch (effective) {
+    case 'syncing':
+      return { label: 'Syncing...', dotClass: 'bg-[var(--amber)]' };
+    case 'pending':
+      return { label: 'Sync Pending', dotClass: 'bg-[var(--amber)]' };
+    case 'offline':
+      return { label: 'Offline (Queued)', dotClass: 'bg-[var(--amber)]' };
+    case 'error':
+      return { label: 'Sync Error', dotClass: 'bg-[var(--seal-fill)]' };
+    case 'synced':
+      return { label: 'Supabase Synced', dotClass: 'bg-[var(--jade)]' };
+    case 'local':
+    default:
+      return {
+        label: 'Local IndexedDB',
+        dotClass: storagePersisted ? 'bg-[var(--jade)]' : 'bg-[var(--ink-muted)]/60',
+      };
+  }
+}
+
 export function Layout({
   activeTab,
   onSelectTab,
@@ -144,6 +212,8 @@ export function Layout({
   cloudLastSynced = null,
   cloudSyncing = false,
   cloudError = null,
+  syncStatus,
+  quarantinedCount = 0,
   onCloudSyncNow,
   onCloudSignOut,
   hideMobileNav = false,
@@ -153,10 +223,10 @@ export function Layout({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [settingsFocusSection, setSettingsFocusSection] = useState<string | null>(null);
-  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<FeedbackNotice | null>(null);
   const [passphrase, setPassphrase] = useState('');
   const [encryptBackups, setEncryptBackups] = useState(false);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<FeedbackNotice | null>(null);
   const [audioError, setAudioError] = useState<AudioErrorDetail | null>(null);
   const [mandarinVoiceCount, setMandarinVoiceCount] = useState<number>(() =>
     getMandarinVoiceCount()
@@ -164,10 +234,40 @@ export function Layout({
   const [audioTestStatus, setAudioTestStatus] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
-  const [authStatus, setAuthStatus] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<FeedbackNotice | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+
+  // Buffered settings drafts so typing or backspacing numeric/text inputs never thrashes IndexedDB
+  const [draftNewPerDay, setDraftNewPerDay] = useState(String(settings.newPerDay));
+  const [draftMaxReviews, setDraftMaxReviews] = useState(String(settings.maxReviewsPerDay));
+  const [draftAiEndpoint, setDraftAiEndpoint] = useState(settings.aiEndpoint ?? '');
+  const [draftAiApiKey, setDraftAiApiKey] = useState(settings.aiApiKey ?? '');
+  const [draftAiModel, setDraftAiModel] = useState(settings.aiModel ?? 'gpt-4o-mini');
+  const [draftSyncEndpoint, setDraftSyncEndpoint] = useState(settings.syncEndpoint ?? '');
+  const [draftSyncUsername, setDraftSyncUsername] = useState(settings.syncUsername ?? '');
+  const [draftSyncPassword, setDraftSyncPassword] = useState(settings.syncPassword ?? '');
+
+  // Destructive confirmation modals
+  const [pendingRestore, setPendingRestore] = useState<PendingRestoreState | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [canUndoRestore, setCanUndoRestore] = useState(() => hasPreRestoreSnapshot());
+  const [clearClipsConfirm, setClearClipsConfirm] = useState<{ open: boolean; count: number }>({
+    open: false,
+    count: 0,
+  });
+  const [clearingClips, setClearingClips] = useState(false);
+
+  // Offline cache prep state
+  const [offlineCacheStats, setOfflineCacheStats] = useState<{
+    hanziCached: number;
+    illustrationsCached: number;
+  } | null>(null);
+  const [preppingOffline, setPreppingOffline] = useState(false);
+  const [offlinePrepNotice, setOfflinePrepNotice] = useState<FeedbackNotice | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mobileHeaderRef = useRef<HTMLElement | null>(null);
+  const mobileNavRef = useRef<HTMLElement | null>(null);
   const [systemDark, setSystemDark] = useState(
     () =>
       typeof window !== 'undefined' &&
@@ -179,6 +279,28 @@ export function Layout({
 
   const supabaseEnabled = isSupabaseConfigured();
   const isMoreActive = MORE_MOBILE_TABS.includes(activeTab) || moreOpen;
+
+  // Sync local drafts when Settings opens or external settings update
+  useEffect(() => {
+    setDraftNewPerDay(String(settings.newPerDay));
+    setDraftMaxReviews(String(settings.maxReviewsPerDay));
+    setDraftAiEndpoint(settings.aiEndpoint ?? '');
+    setDraftAiApiKey(settings.aiApiKey ?? '');
+    setDraftAiModel(settings.aiModel ?? 'gpt-4o-mini');
+    setDraftSyncEndpoint(settings.syncEndpoint ?? '');
+    setDraftSyncUsername(settings.syncUsername ?? '');
+    setDraftSyncPassword(settings.syncPassword ?? '');
+  }, [
+    settingsOpen,
+    settings.newPerDay,
+    settings.maxReviewsPerDay,
+    settings.aiEndpoint,
+    settings.aiApiKey,
+    settings.aiModel,
+    settings.syncEndpoint,
+    settings.syncUsername,
+    settings.syncPassword,
+  ]);
 
   // Publish the iOS software-keyboard inset (--kb-inset / data-kb-open) for the shell.
   useVisualViewport();
@@ -267,6 +389,7 @@ export function Layout({
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       if (immersiveMode) return;
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return;
       const target = e.target as HTMLElement | null;
       if (target) {
         const tag = target.tagName;
@@ -275,7 +398,7 @@ export function Layout({
         }
       }
       if (e.key >= '1' && e.key <= '7') {
-        if (settingsOpen || moreOpen) return;
+        if (settingsOpen || moreOpen || pendingRestore || clearClipsConfirm.open) return;
         const item = NAV_ITEMS[Number(e.key) - 1];
         if (!item) return;
         e.preventDefault();
@@ -295,7 +418,7 @@ export function Layout({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [immersiveMode, settingsOpen, moreOpen, onSelectTab]);
+  }, [immersiveMode, settingsOpen, moreOpen, pendingRestore, clearClipsConfirm.open, onSelectTab]);
 
   // Keep --mobile-header-h in sync with the real mobile header height (standalone safe-area,
   // Dynamic Type wrapping) and restore the CSS fallback whenever the header is hidden.
@@ -333,6 +456,42 @@ export function Layout({
       root.style.removeProperty('--mobile-header-h');
     };
   }, [immersiveMode]);
+
+  // Measure live mobile bottom nav height with ResizeObserver and publish --mobile-nav-h.
+  useEffect(() => {
+    const root = document.documentElement;
+    const el = mobileNavRef.current;
+    if (hideMobileNav || immersiveMode || !el) {
+      root.style.removeProperty('--mobile-nav-h');
+      return;
+    }
+
+    const syncNavHeight = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) {
+        root.style.setProperty('--mobile-nav-h', `${Math.ceil(h)}px`);
+      } else {
+        root.style.removeProperty('--mobile-nav-h');
+      }
+    };
+
+    syncNavHeight();
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncNavHeight);
+      observer.observe(el);
+    }
+    window.addEventListener('resize', syncNavHeight);
+    window.addEventListener('orientationchange', syncNavHeight);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', syncNavHeight);
+      window.removeEventListener('orientationchange', syncNavHeight);
+      root.style.removeProperty('--mobile-nav-h');
+    };
+  }, [hideMobileNav, immersiveMode]);
 
   // Track OS color scheme so the "system" theme reacts live.
   useEffect(() => {
@@ -374,6 +533,101 @@ export function Layout({
     };
   }, [settingsOpen, settingsFocusSection]);
 
+  // Inspect offline cache stats when Settings opens
+  const refreshOfflineCacheStats = async () => {
+    if (typeof caches === 'undefined') return;
+    try {
+      const [hanziCache, illCache] = await Promise.all([
+        caches.open('hanzi-stroke-cache-v1'),
+        caches.open('illustrations-cache-v1'),
+      ]);
+      const [hanziKeys, illKeys] = await Promise.all([hanziCache.keys(), illCache.keys()]);
+      setOfflineCacheStats({
+        hanziCached: hanziKeys.length,
+        illustrationsCached: illKeys.length,
+      });
+    } catch {
+      setOfflineCacheStats(null);
+    }
+  };
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setMandarinVoiceCount(getMandarinVoiceCount());
+      setCanUndoRestore(hasPreRestoreSnapshot());
+      void refreshOfflineCacheStats();
+    }
+  }, [settingsOpen]);
+
+  const handlePrepareOfflineAssets = async () => {
+    if (preppingOffline) return;
+    setPreppingOffline(true);
+    setOfflinePrepNotice({ tone: 'info', text: 'Caching Book 5 stroke files & illustrations…' });
+    try {
+      const uniqueChars = Array.from(
+        new Set(
+          ALL_LESSONS.flatMap((l) => [
+            ...l.hanzi.map((h) => h.char),
+            ...l.readingHanzi.map((h) => h.char),
+          ])
+        )
+      );
+      const hanziUrls = uniqueChars.map(
+        (ch) => `/hanzi-data/u${ch.codePointAt(0)!.toString(16)}.json`
+      );
+      const illUrls = Object.values(LESSON_ILLUSTRATIONS)
+        .flat()
+        .map((p) => p.src);
+
+      const fetchBatch = async (urls: string[], cacheName: string) => {
+        const cache = typeof caches !== 'undefined' ? await caches.open(cacheName) : null;
+        let ok = 0;
+        const chunkSize = 12;
+        for (let i = 0; i < urls.length; i += chunkSize) {
+          const slice = urls.slice(i, i + chunkSize);
+          await Promise.all(
+            slice.map(async (url) => {
+              try {
+                if (cache) {
+                  const existing = await cache.match(url);
+                  if (existing) {
+                    ok += 1;
+                    return;
+                  }
+                }
+                const res = await fetch(url);
+                if (res.ok) {
+                  if (cache) await cache.put(url, res.clone());
+                  ok += 1;
+                }
+              } catch {
+                // skip unavailable individual assets
+              }
+            })
+          );
+        }
+        return ok;
+      };
+
+      const [hanziOk, illOk] = await Promise.all([
+        fetchBatch(hanziUrls, 'hanzi-stroke-cache-v1'),
+        fetchBatch(illUrls, 'illustrations-cache-v1'),
+      ]);
+      await refreshOfflineCacheStats();
+      setOfflinePrepNotice({
+        tone: 'success',
+        text: `Offline cache ready: ${hanziOk} stroke files and ${illOk} illustrations cached.`,
+      });
+    } catch (err) {
+      setOfflinePrepNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Offline cache preparation failed.',
+      });
+    } finally {
+      setPreppingOffline(false);
+    }
+  };
+
   const navHref = (tab: NavTab) => buildAppPath({ tab, bookId: 'b5' });
 
   // Left-click navigates in-app; Cmd/Ctrl/Shift/Alt/middle-click keeps the
@@ -412,21 +666,55 @@ export function Layout({
     return () => window.removeEventListener('zhongwen5-open-sync-settings', onOpenSyncSettings);
   }, []);
 
+  const syncPres = getSyncPresentation(
+    syncStatus,
+    cloudSyncing,
+    cloudEmail,
+    cloudError,
+    storagePersisted
+  );
+
   const syncDetailText = cloudEmail
-    ? `${cloudEmail}${cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
+    ? `${cloudEmail}${cloudError ? ` · error: ${cloudError}` : cloudLastSynced ? ` · last synced ${new Date(cloudLastSynced).toLocaleString()}` : ''}`
     : storagePersisted
       ? 'Storage persisted on this device'
       : 'Stored locally in IndexedDB';
 
+  const commitNewPerDay = () => {
+    const parsed = Number.parseInt(draftNewPerDay, 10);
+    const clamped = Number.isFinite(parsed) ? Math.min(50, Math.max(1, parsed)) : settings.newPerDay;
+    setDraftNewPerDay(String(clamped));
+    if (clamped !== settings.newPerDay) {
+      onUpdateSettings({ newPerDay: clamped });
+    }
+  };
+
+  const commitMaxReviews = () => {
+    const parsed = Number.parseInt(draftMaxReviews, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.min(250, Math.max(10, parsed))
+      : settings.maxReviewsPerDay;
+    setDraftMaxReviews(String(clamped));
+    if (clamped !== settings.maxReviewsPerDay) {
+      onUpdateSettings({ maxReviewsPerDay: clamped });
+    }
+  };
+
   const handleMagicLink = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthLoading(true);
-    setAuthStatus(null);
+    setAuthNotice(null);
     try {
       await signInWithMagicLink(authEmail);
-      setAuthStatus('Magic link sent! Check your email and open the link on this device.');
+      setAuthNotice({
+        tone: 'success',
+        text: 'Magic link sent! Check your email and open the link on this device.',
+      });
     } catch (err) {
-      setAuthStatus(err instanceof Error ? err.message : 'Could not send magic link.');
+      setAuthNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not send magic link.',
+      });
     } finally {
       setAuthLoading(false);
     }
@@ -434,11 +722,14 @@ export function Layout({
 
   const handleGoogleLogin = async () => {
     setAuthLoading(true);
-    setAuthStatus(null);
+    setAuthNotice(null);
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthStatus(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setAuthNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Google sign-in failed.',
+      });
       setAuthLoading(false);
     }
   };
@@ -462,61 +753,128 @@ export function Layout({
       }.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setBackupMessage(
-        encryptBackups ? 'Encrypted backup downloaded.' : 'Backup JSON downloaded.'
-      );
+      setBackupNotice({
+        tone: 'success',
+        text: encryptBackups ? 'Encrypted backup downloaded.' : 'Backup JSON downloaded.',
+      });
     } catch (err) {
-      setBackupMessage(err instanceof Error ? err.message : 'Export failed.');
+      setBackupNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Export failed.',
+      });
     }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setBackupNotice(null);
     try {
       let text = await file.text();
       if (isEncryptedBackup(text)) {
         text = await decryptBackupText(text, passphrase);
       }
-      const res = await importBackupJson(text);
-      setBackupMessage(`Restored ${res.restoredRecords} study records.`);
-      onBackupRestored();
+      const summary = previewBackupImport(text);
+      setPendingRestore({ source: 'file', rawJson: text, summary });
     } catch (err) {
-      setBackupMessage(err instanceof Error ? err.message : 'Invalid backup file.');
+      setBackupNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Invalid backup file.',
+      });
     } finally {
       e.target.value = '';
     }
   };
 
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore || restoring) return;
+    setRestoring(true);
+    try {
+      const res = await importBackupJson(pendingRestore.rawJson);
+      setCanUndoRestore(hasPreRestoreSnapshot());
+      const msg =
+        pendingRestore.source === 'webdav'
+          ? `Restored ${res.restoredRecords} study records from WebDAV.`
+          : `Restored ${res.restoredRecords} study records.`;
+      if (pendingRestore.source === 'webdav') {
+        setSyncNotice({ tone: 'success', text: msg });
+      } else {
+        setBackupNotice({ tone: 'success', text: msg });
+      }
+      setPendingRestore(null);
+      onBackupRestored();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Backup restore failed.';
+      if (pendingRestore.source === 'webdav') {
+        setSyncNotice({ tone: 'error', text: msg });
+      } else {
+        setBackupNotice({ tone: 'error', text: msg });
+      }
+      setPendingRestore(null);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleUndoRestore = async () => {
+    try {
+      const res = await restorePreRestoreSnapshot();
+      setBackupNotice({
+        tone: 'success',
+        text: `Rolled back to pre-restore snapshot (${res.restoredRecords} study records).`,
+      });
+      onBackupRestored();
+    } catch (err) {
+      setBackupNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not roll back restore.',
+      });
+    }
+  };
+
   const handleCloudSync = async (direction: 'upload' | 'download') => {
-    if (!settings.syncEndpoint?.trim()) {
-      setSyncMessage('Enter a WebDAV file URL first.');
+    const endpoint = draftSyncEndpoint.trim();
+    if (!endpoint) {
+      setSyncNotice({ tone: 'error', text: 'Enter a WebDAV file URL first.' });
       return;
     }
+    if (
+      endpoint !== (settings.syncEndpoint ?? '') ||
+      draftSyncUsername !== (settings.syncUsername ?? '') ||
+      draftSyncPassword !== (settings.syncPassword ?? '')
+    ) {
+      onUpdateSettings({
+        syncEndpoint: endpoint,
+        syncUsername: draftSyncUsername,
+        syncPassword: draftSyncPassword,
+      });
+    }
     setSyncing(true);
-    setSyncMessage(null);
+    setSyncNotice(null);
     try {
       const config = {
-        url: settings.syncEndpoint,
-        username: settings.syncUsername,
-        password: settings.syncPassword,
+        url: endpoint,
+        username: draftSyncUsername,
+        password: draftSyncPassword,
       };
       if (direction === 'upload') {
         const json = await exportBackupJson();
         const payload = encryptBackups ? await encryptBackupText(json, passphrase) : json;
         await uploadBackupToWebdav(config, payload);
-        setSyncMessage('Backup uploaded to your WebDAV storage.');
+        setSyncNotice({ tone: 'success', text: 'Backup uploaded to your WebDAV storage.' });
       } else {
         let text = await downloadBackupFromWebdav(config);
         if (isEncryptedBackup(text)) {
           text = await decryptBackupText(text, passphrase);
         }
-        const res = await importBackupJson(text);
-        setSyncMessage(`Restored ${res.restoredRecords} study records from WebDAV.`);
-        onBackupRestored();
+        const summary = previewBackupImport(text);
+        setPendingRestore({ source: 'webdav', rawJson: text, summary });
       }
     } catch (err) {
-      setSyncMessage(err instanceof Error ? err.message : 'Sync failed.');
+      setSyncNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Sync failed.',
+      });
     } finally {
       setSyncing(false);
     }
@@ -543,19 +901,41 @@ export function Layout({
     }
   }, []);
 
-  useEffect(() => {
-    if (settingsOpen) {
-      setMandarinVoiceCount(getMandarinVoiceCount());
+  const handleRequestClearClips = async () => {
+    try {
+      const count = await countShadowingClips();
+      if (count === 0) {
+        setBackupNotice({ tone: 'info', text: 'No saved shadowing recordings to delete.' });
+        return;
+      }
+      setClearClipsConfirm({ open: true, count });
+    } catch (err) {
+      setBackupNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not inspect saved recordings.',
+      });
     }
-  }, [settingsOpen]);
+  };
 
-  const handleClearClips = async () => {
+  const handleConfirmClearClips = async () => {
+    if (clearingClips) return;
+    setClearingClips(true);
     try {
       const removed = await clearShadowingClips();
       window.dispatchEvent(new Event('zhongwen5-clips-changed'));
-      setBackupMessage(`Deleted ${removed} saved shadowing clip${removed === 1 ? '' : 's'}.`);
+      setBackupNotice({
+        tone: 'success',
+        text: `Deleted ${removed} saved shadowing clip${removed === 1 ? '' : 's'}.`,
+      });
+      setClearClipsConfirm({ open: false, count: 0 });
     } catch (err) {
-      setBackupMessage(err instanceof Error ? err.message : 'Could not delete clips.');
+      setBackupNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not delete clips.',
+      });
+      setClearClipsConfirm({ open: false, count: 0 });
+    } finally {
+      setClearingClips(false);
     }
   };
 
@@ -577,6 +957,10 @@ export function Layout({
 
   return (
     <div className="app-shell flex flex-col shell-desktop:flex-row bg-[var(--bg)] text-[var(--ink)]">
+      <a href="#studio-main" className="skip-to-content">
+        Skip to content
+      </a>
+
       {/* Desktop Sidebar (collapsible 68px icon rail <-> 256px expanded sidebar) */}
       {!immersiveMode && (
         <aside
@@ -596,17 +980,23 @@ export function Layout({
               >
                 <PanelLeftOpen className="w-4 h-4" />
               </button>
-              <div className="w-9 h-9 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2">
+              <div
+                lang="zh-Hans"
+                className="w-9 h-9 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2"
+              >
                 文
               </div>
             </div>
           ) : (
             <div className="px-3 py-4 border-b border-[var(--border)] flex items-center gap-2.5 shrink-0">
-              <div className="w-9 h-9 shrink-0 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2">
+              <div
+                lang="zh-Hans"
+                className="w-9 h-9 shrink-0 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-2 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-xl font-bold leading-none -rotate-2"
+              >
                 文
               </div>
               <div className="min-w-0 flex-1">
-                <div className="font-songti font-bold text-sm tracking-tight truncate">
+                <div lang="zh-Hans" className="font-songti font-bold text-sm tracking-tight truncate">
                   中文·第五册 Studio
                 </div>
                 <div className="text-xs text-[var(--ink-muted)] truncate">
@@ -660,7 +1050,7 @@ export function Layout({
                     <>
                       <span className="flex items-center gap-2.5 min-w-0">
                         <Icon className="w-4 h-4 shrink-0" />
-                        <span>{item.zh}</span>
+                        <span lang="zh-Hans">{item.zh}</span>
                         <span className="text-xs opacity-80 font-normal truncate">{item.en}</span>
                       </span>
                       {dueBadge ? (
@@ -669,7 +1059,7 @@ export function Layout({
                         </span>
                       ) : (
                         <kbd
-                          className="hidden fine-pointer:inline font-mono text-[0.6875rem] text-[var(--ink-muted)] opacity-70 shrink-0"
+                          className="hidden fine-pointer:inline font-mono text-xs text-[var(--ink-muted)] opacity-70 shrink-0"
                           aria-hidden="true"
                         >
                           ⌘{idx + 1}
@@ -691,13 +1081,7 @@ export function Layout({
               title={syncDetailText}
             >
               <span
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                  cloudSyncing
-                    ? 'bg-[var(--amber)]'
-                    : cloudEmail || storagePersisted
-                      ? 'bg-[var(--jade)]'
-                      : 'bg-[var(--ink-muted)]/60'
-                }`}
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${syncPres.dotClass}`}
                 aria-hidden="true"
               />
             </button>
@@ -710,18 +1094,10 @@ export function Layout({
               title={syncDetailText}
             >
               <span
-                className={`w-[7px] h-[7px] rounded-full shrink-0 ${
-                  cloudSyncing
-                    ? 'bg-[var(--amber)]'
-                    : cloudEmail || storagePersisted
-                      ? 'bg-[var(--jade)]'
-                      : 'bg-[var(--ink-muted)]/60'
-                }`}
+                className={`w-[7px] h-[7px] rounded-full shrink-0 ${syncPres.dotClass}`}
                 aria-hidden="true"
               />
-              <span className="truncate">
-                {cloudSyncing ? 'Syncing...' : cloudEmail ? 'Supabase Synced' : 'Local IndexedDB'}
-              </span>
+              <span className="truncate">{syncPres.label}</span>
             </button>
           )}
 
@@ -754,7 +1130,7 @@ export function Layout({
               {!sidebarCollapsed && <span>Settings</span>}
               {!sidebarCollapsed && (
                 <kbd
-                  className="hidden fine-pointer:inline font-mono text-[0.6875rem] text-[var(--ink-muted)] opacity-70"
+                  className="hidden fine-pointer:inline font-mono text-xs text-[var(--ink-muted)] opacity-70"
                   aria-hidden="true"
                 >
                   ⌘,
@@ -771,36 +1147,43 @@ export function Layout({
           ref={mobileHeaderRef}
           className="shell-desktop:hidden sticky top-0 z-30 pt-safe pb-2.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] bg-[var(--glass-bg-strong)] backdrop-blur-xl backdrop-saturate-[180%] border-b border-[var(--border)] flex items-center justify-between"
         >
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-1 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-base font-bold leading-none -rotate-2">
-            文
+          <div className="flex items-center gap-2.5">
+            <div
+              lang="zh-Hans"
+              className="w-7 h-7 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-1 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-base font-bold leading-none -rotate-2"
+            >
+              文
+            </div>
+            <span lang="zh-Hans" className="font-songti font-bold text-sm">
+              中文·第五册 Studio
+            </span>
           </div>
-          <span className="font-songti font-bold text-sm">中文·第五册 Studio</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleToggleTheme}
-            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
-            aria-label="Toggle color theme"
-          >
-            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
-            aria-label="Open settings"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
+              aria-label="Toggle color theme"
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)]"
+              aria-label="Open settings"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
       )}
 
       {/* Main Content */}
       <main
-        className={`flex-1 min-w-0 pr-[var(--safe-right)] kb-open:pb-[calc(var(--kb-inset)+1.5rem)] ${
+        id="studio-main"
+        tabIndex={-1}
+        className={`flex-1 min-w-0 outline-none pr-[var(--safe-right)] kb-open:pb-[calc(var(--kb-inset)+1.5rem)] ${
           immersiveMode
             ? 'pt-[var(--safe-top)] pl-[var(--safe-left)]'
             : 'pl-[var(--safe-left)] shell-desktop:pl-0 shell-desktop:pt-[var(--safe-top)]'
@@ -817,13 +1200,28 @@ export function Layout({
               : 'max-w-[960px] xl:max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-5'
           }
         >
+          {quarantinedCount > 0 && !immersiveMode && (
+            <div
+              role="status"
+              className="mb-3 rounded-xl border border-[var(--amber)]/50 bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs text-[var(--amber-text)] flex items-center justify-between gap-3"
+            >
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {quarantinedCount} legacy study record{quarantinedCount === 1 ? '' : 's'} with
+                  unrecognized IDs {quarantinedCount === 1 ? 'was' : 'were'} safely quarantined
+                  outside your active FSRS queue (preserved in backups).
+                </span>
+              </span>
+            </div>
+          )}
           {children}
         </div>
       </main>
 
-      {/* Audio failure toast aligned to <main> above the mobile bottom nav */}
+      {/* Audio failure toast aligned to <main> above the mobile bottom nav & floating accessories */}
       {audioError && (
-        <div className="fixed kb-open:hidden immersive:hidden bottom-[calc(var(--mobile-nav-h)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--safe-bottom))] left-[calc(var(--main-left-offset)+0.75rem)] right-[calc(var(--safe-right)+0.75rem)] z-40 pointer-events-none flex justify-center">
+        <div className="fixed kb-open:hidden immersive:hidden bottom-[calc(var(--mobile-nav-h)+var(--floating-accessory-h,0px)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--floating-accessory-h,0px)+var(--safe-bottom))] left-[calc(var(--main-left-offset)+0.75rem)] right-[calc(var(--safe-right)+0.75rem)] z-40 pointer-events-none flex justify-center">
           <div
             role="status"
             aria-live="polite"
@@ -832,7 +1230,7 @@ export function Layout({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-0.5">
                 <p className="text-xs text-[var(--ink)] leading-snug">{audioError.message}</p>
-                <p className="text-[0.6875rem] text-[var(--ink-muted)] leading-snug">
+                <p className="text-xs text-[var(--ink-muted)] leading-snug">
                   Check your phone&apos;s Silent/Mute switch or tap Test Voice.
                 </p>
               </div>
@@ -872,6 +1270,7 @@ export function Layout({
       {/* Mobile Bottom Nav (4 primary tabs + More sheet) */}
       {!(hideMobileNav || immersiveMode) && (
         <nav
+          ref={mobileNavRef}
           aria-label="Primary mobile navigation"
           className="shell-desktop:hidden kb-open:hidden fixed bottom-0 inset-x-0 z-30 pb-safe pl-[var(--safe-left)] pr-[var(--safe-right)] bg-[var(--surface)]/85 backdrop-blur-xl backdrop-saturate-[180%] shadow-[inset_0_1px_0_var(--glass-edge)] border-t border-[var(--border)] grid grid-cols-5"
         >
@@ -948,7 +1347,7 @@ export function Layout({
         header={
           <div className="pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] pb-3 flex items-center justify-between">
             <h2 id="more-drawer-title" className="text-sm font-semibold text-[var(--ink)]">
-              More · 更多
+              More · <span lang="zh-Hans">更多</span>
             </h2>
             <button
               type="button"
@@ -962,250 +1361,250 @@ export function Layout({
         }
       >
         <div className="pl-[var(--safe-left)] pr-[var(--safe-right)] pb-[calc(1.5rem+var(--safe-bottom))]">
-            <div className="px-4 pb-2 space-y-5">
-              {/* Section 1: Study Tools */}
-              <div>
-                <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
-                  Study Tools
-                </div>
-                <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
-                  <a
-                    href={buildAppPath({ tab: 'quiz', bookId: 'b5' })}
-                    onClick={handleMoreLinkClick('quiz')}
-                    aria-current={activeTab === 'quiz' ? 'page' : undefined}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <ListChecks
-                        className={`w-5 h-5 shrink-0 ${
-                          activeTab === 'quiz' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <div
-                          className={`text-sm font-medium ${
-                            activeTab === 'quiz' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
-                          }`}
-                        >
-                          Lesson &amp; HSK Quizzes
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          测验 · Lesson, review &amp; HSK mocks
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </a>
-                  <a
-                    href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'zaoju' })}
-                    onClick={handleMoreLinkClick('workshop', { workshopTab: 'zaoju' })}
-                    aria-current={activeTab === 'workshop' ? 'page' : undefined}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <PenTool
-                        className={`w-5 h-5 shrink-0 ${
-                          activeTab === 'workshop' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <div
-                          className={`text-sm font-medium ${
-                            activeTab === 'workshop' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
-                          }`}
-                        >
-                          Grammar &amp; 造句 Coach
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          语法扩展与造句练习
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </a>
-                </div>
+          <div className="px-4 pb-2 space-y-5">
+            {/* Section 1: Study Tools */}
+            <div>
+              <div className="text-xs font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
+                Study Tools
               </div>
-
-              {/* Section 2: Reference */}
-              <div>
-                <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
-                  Reference
-                </div>
-                <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
-                  <a
-                    href={buildAppPath({ tab: 'diagnostic', bookId: 'b5' })}
-                    onClick={handleMoreLinkClick('diagnostic')}
-                    aria-current={activeTab === 'diagnostic' ? 'page' : undefined}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Compass
-                        className={`w-5 h-5 shrink-0 ${
-                          activeTab === 'diagnostic' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+              <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                <a
+                  href={buildAppPath({ tab: 'quiz', bookId: 'b5' })}
+                  onClick={handleMoreLinkClick('quiz')}
+                  aria-current={activeTab === 'quiz' ? 'page' : undefined}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ListChecks
+                      className={`w-5 h-5 shrink-0 ${
+                        activeTab === 'quiz' ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div
+                        className={`text-sm font-medium ${
+                          activeTab === 'quiz' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
                         }`}
-                      />
-                      <div className="min-w-0">
-                        <div
-                          className={`text-sm font-medium ${
-                            activeTab === 'diagnostic' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
-                          }`}
-                        >
-                          Books 1–4 Readiness Bridge
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          一至四册汉字诊断
-                        </div>
+                      >
+                        Lesson &amp; HSK Quizzes
+                      </div>
+                      <div className="text-xs text-[var(--ink-muted)] truncate">
+                        <span lang="zh-Hans">测验</span> · Lesson, review &amp; HSK mocks
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </a>
-                  <a
-                    href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'grammar' })}
-                    onClick={handleMoreLinkClick('workshop', {
-                      workshopTab: 'grammar',
-                      scrollToId: 'measure-words-reference',
-                    })}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <BookMarked className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-[var(--ink)]">
-                          26 Measure Words
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          量词表 · Units 1–4 quick reference
-                        </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </a>
+                <a
+                  href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'zaoju' })}
+                  onClick={handleMoreLinkClick('workshop', { workshopTab: 'zaoju' })}
+                  aria-current={activeTab === 'workshop' ? 'page' : undefined}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <PenTool
+                      className={`w-5 h-5 shrink-0 ${
+                        activeTab === 'workshop'
+                          ? 'text-[var(--accent-text)]'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div
+                        className={`text-sm font-medium ${
+                          activeTab === 'workshop'
+                            ? 'text-[var(--accent-text)]'
+                            : 'text-[var(--ink)]'
+                        }`}
+                      >
+                        Grammar &amp; <span lang="zh-Hans">造句</span> Coach
+                      </div>
+                      <div lang="zh-Hans" className="text-xs text-[var(--ink-muted)] truncate">
+                        语法扩展与造句练习
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </a>
-                  <a
-                    href={buildAppPath({
-                      tab: 'workshop',
-                      bookId: 'b5',
-                      workshopTab: 'reviews',
-                      reviewId: 'review-1',
-                    })}
-                    onClick={handleMoreLinkClick('workshop', {
-                      workshopTab: 'reviews',
-                      reviewId: 'review-1',
-                    })}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <ListChecks className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-[var(--ink)]">
-                          Reviews 1–4 &amp; 总练习
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          综合练习 · Dictation, cloze &amp; review
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </a>
-                </div>
-              </div>
-
-              {/* Section 3: Workspace */}
-              <div>
-                <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
-                  Workspace
-                </div>
-                <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => openSettingsAt('settings-section-sync')}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {cloudEmail ? (
-                        <Cloud className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
-                      ) : (
-                        <CloudOff className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-[var(--ink)]">
-                          Cloud Sync &amp; Encrypted Backup
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          {cloudSyncing
-                            ? 'Syncing...'
-                            : cloudEmail
-                              ? 'Supabase synced'
-                              : 'Local IndexedDB · JSON/AES backup'}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openSettingsAt('settings-section-audio')}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Volume2 className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-[var(--ink)]">
-                          Audio &amp; Offline Cache
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          {`${settings.voiceGender === 'female' ? 'Voice A' : 'Voice B'} · ${
-                            storagePersisted ? 'Storage persisted' : 'Browser-managed'
-                          }`}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openSettingsAt('settings-section-appearance')}
-                    className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {isDark ? (
-                        <Moon className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
-                      ) : (
-                        <Sun className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-[var(--ink)]">
-                          Appearance
-                        </div>
-                        <div className="text-xs text-[var(--ink-muted)] truncate">
-                          {settings.theme === 'system'
-                            ? 'System'
-                            : settings.theme === 'dark'
-                              ? 'Dark (Ink)'
-                              : 'Light (Paper)'}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-                    </div>
-                  </button>
-                </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </a>
               </div>
             </div>
+
+            {/* Section 2: Reference */}
+            <div>
+              <div className="text-xs font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
+                Reference
+              </div>
+              <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                <a
+                  href={buildAppPath({ tab: 'diagnostic', bookId: 'b5' })}
+                  onClick={handleMoreLinkClick('diagnostic')}
+                  aria-current={activeTab === 'diagnostic' ? 'page' : undefined}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Compass
+                      className={`w-5 h-5 shrink-0 ${
+                        activeTab === 'diagnostic'
+                          ? 'text-[var(--accent-text)]'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div
+                        className={`text-sm font-medium ${
+                          activeTab === 'diagnostic'
+                            ? 'text-[var(--accent-text)]'
+                            : 'text-[var(--ink)]'
+                        }`}
+                      >
+                        Books 1–4 Readiness Bridge
+                      </div>
+                      <div lang="zh-Hans" className="text-xs text-[var(--ink-muted)] truncate">
+                        一至四册汉字诊断
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </a>
+                <a
+                  href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'grammar' })}
+                  onClick={handleMoreLinkClick('workshop', {
+                    workshopTab: 'grammar',
+                    scrollToId: 'measure-words-reference',
+                  })}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <BookMarked className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[var(--ink)]">26 Measure Words</div>
+                      <div className="text-xs text-[var(--ink-muted)] truncate">
+                        <span lang="zh-Hans">量词表</span> · Units 1–4 quick reference
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </a>
+                <a
+                  href={buildAppPath({
+                    tab: 'workshop',
+                    bookId: 'b5',
+                    workshopTab: 'reviews',
+                    reviewId: 'review-1',
+                  })}
+                  onClick={handleMoreLinkClick('workshop', {
+                    workshopTab: 'reviews',
+                    reviewId: 'review-1',
+                  })}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ListChecks className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[var(--ink)]">
+                        Reviews 1–4 &amp; <span lang="zh-Hans">总练习</span>
+                      </div>
+                      <div className="text-xs text-[var(--ink-muted)] truncate">
+                        <span lang="zh-Hans">综合练习</span> · Dictation, cloze &amp; review
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </a>
+              </div>
+            </div>
+
+            {/* Section 3: Workspace */}
+            <div>
+              <div className="text-xs font-semibold text-[var(--ink-muted)] px-1.5 mb-1.5">
+                Workspace
+              </div>
+              <div className="bg-[var(--surface)] rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => openSettingsAt('settings-section-sync')}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {cloudEmail ? (
+                      <Cloud className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    ) : (
+                      <CloudOff className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[var(--ink)]">
+                        Cloud Sync &amp; Encrypted Backup
+                      </div>
+                      <div className="text-xs text-[var(--ink-muted)] truncate">
+                        {syncPres.label}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openSettingsAt('settings-section-audio')}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Volume2 className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[var(--ink)]">
+                        Audio &amp; Offline Cache
+                      </div>
+                      <div className="text-xs text-[var(--ink-muted)] truncate">
+                        {`${settings.voiceGender === 'female' ? 'Voice A' : 'Voice B'} · ${
+                          storagePersisted ? 'Storage persisted' : 'Browser-managed'
+                        }`}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openSettingsAt('settings-section-appearance')}
+                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {isDark ? (
+                      <Moon className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    ) : (
+                      <Sun className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[var(--ink)]">Appearance</div>
+                      <div className="text-xs text-[var(--ink-muted)] truncate">
+                        {settings.theme === 'system'
+                          ? 'System'
+                          : settings.theme === 'dark'
+                            ? 'Dark (Ink)'
+                            : 'Light (Paper)'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ChevronRight className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </Sheet>
 
@@ -1213,8 +1612,10 @@ export function Layout({
       <Sheet
         open={settingsOpen}
         onClose={() => {
+          commitNewPerDay();
+          commitMaxReviews();
           setSettingsOpen(false);
-          setBackupMessage(null);
+          setBackupNotice(null);
         }}
         titleId="settings-title"
         backdropLabel="Close settings"
@@ -1233,8 +1634,10 @@ export function Layout({
             <button
               type="button"
               onClick={() => {
+                commitNewPerDay();
+                commitMaxReviews();
                 setSettingsOpen(false);
-                setBackupMessage(null);
+                setBackupNotice(null);
               }}
               className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-[var(--surface-muted)] shrink-0"
               aria-label="Close settings"
@@ -1245,601 +1648,769 @@ export function Layout({
         }
       >
         <div className="space-y-4 text-sm pt-4 pb-[calc(1.25rem+var(--safe-bottom))] sm:pb-5 pl-[calc(1.25rem+var(--safe-left))] pr-[calc(1.25rem+var(--safe-right))] sm:px-5">
-              <div id="settings-section-appearance" className="space-y-2 scroll-mt-4">
-                <div>
-                  <div className="font-medium">Appearance</div>
-                  <div className="text-xs text-[var(--ink-muted)]">
-                    Match system appearance or choose Paper/Ink
-                  </div>
-                </div>
-                <div
-                  role="group"
-                  aria-label="Appearance"
-                  className="bg-[var(--surface-muted)] p-1 rounded-xl grid grid-cols-3 gap-1"
-                >
-                  {(
-                    [
-                      { value: 'system', label: 'System' },
-                      { value: 'light', label: 'Light' },
-                      { value: 'dark', label: 'Dark' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => onUpdateSettings({ theme: opt.value })}
-                      aria-pressed={settings.theme === opt.value}
-                      className={`min-h-[44px] rounded-lg text-xs transition-colors ${
-                        settings.theme === opt.value
-                          ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] shadow-[var(--shadow-subtle)] font-semibold'
-                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+          <div id="settings-section-appearance" className="space-y-2 scroll-mt-4">
+            <div>
+              <div className="font-medium">Appearance</div>
+              <div className="text-xs text-[var(--ink-muted)]">
+                Match system appearance or choose Paper/Ink
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <span className="text-xs font-medium text-[var(--ink-muted)]">New Cards / Day</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    inputMode="numeric"
-                    enterKeyHint="done"
-                    value={settings.newPerDay}
-                    onChange={(e) => onUpdateSettings({ newPerDay: Number(e.target.value) || 12 })}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-xs font-medium text-[var(--ink-muted)]">Max Reviews / Day</span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={250}
-                    inputMode="numeric"
-                    enterKeyHint="done"
-                    value={settings.maxReviewsPerDay}
-                    onChange={(e) =>
-                      onUpdateSettings({ maxReviewsPerDay: Number(e.target.value) || 60 })
-                    }
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
-                </label>
-              </div>
-
-              <div id="settings-section-audio" className="grid grid-cols-2 gap-3 scroll-mt-4">
-                <label className="space-y-1">
-                  <span className="text-xs font-medium text-[var(--ink-muted)]">
-                    Target Retention ({Math.round(settings.desiredRetention * 100)}%)
-                  </span>
-                  <input
-                    type="range"
-                    min={0.8}
-                    max={0.95}
-                    step={0.01}
-                    value={settings.desiredRetention}
-                    onChange={(e) =>
-                      onUpdateSettings({ desiredRetention: Number(e.target.value) })
-                    }
-                    className="w-full accent-[var(--accent)]"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-xs font-medium text-[var(--ink-muted)]">HVPT Voice Default</span>
-                  <select
-                    value={settings.voiceGender}
-                    onChange={(e) =>
-                      onUpdateSettings({ voiceGender: e.target.value as 'female' | 'male' })
-                    }
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  >
-                    <option value="female">Voice A (Female)</option>
-                    <option value="male">Voice B (Male)</option>
-                  </select>
-                </label>
-                <div className="col-span-2 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleTestMandarinVoice}
-                    className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--surface-muted)] transition-colors"
-                  >
-                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                    Test Mandarin Voice
-                  </button>
-                  <span className="text-[0.6875rem] text-[var(--ink-muted)]">
-                    {mandarinVoiceCount > 0
-                      ? `${mandarinVoiceCount} Mandarin voice${mandarinVoiceCount === 1 ? '' : 's'} detected`
-                      : 'No Mandarin voices detected'}
-                  </span>
-                  {audioTestStatus && (
-                    <span
-                      className={`w-full text-[0.6875rem] font-medium ${
-                        audioTestStatus.startsWith('Voice test failed')
-                          ? 'text-[var(--seal-text)]'
-                          : 'text-[var(--jade-text)]'
-                      }`}
-                    >
-                      {audioTestStatus}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between py-2 border-t border-[var(--border)]">
-                <div>
-                  <div className="font-medium">Tone Color Highlighting</div>
-                  <div className="text-xs text-[var(--ink-muted)]">
-                    Color Hanzi by Mandarin tones 1–5
-                  </div>
-                </div>
+            </div>
+            <div
+              role="group"
+              aria-label="Appearance"
+              className="bg-[var(--surface-muted)] p-1 rounded-xl grid grid-cols-3 gap-1"
+            >
+              {(
+                [
+                  { value: 'system', label: 'System' },
+                  { value: 'light', label: 'Light' },
+                  { value: 'dark', label: 'Dark' },
+                ] as const
+              ).map((opt) => (
                 <button
+                  key={opt.value}
                   type="button"
-                  aria-pressed={settings.toneColors}
-                  onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
-                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
-                    settings.toneColors
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                      : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                  onClick={() => onUpdateSettings({ theme: opt.value })}
+                  aria-pressed={settings.theme === opt.value}
+                  className={`min-h-[44px] rounded-lg text-xs transition-colors ${
+                    settings.theme === opt.value
+                      ? 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] shadow-[var(--shadow-subtle)] font-semibold'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
-                  {settings.toneColors ? 'Enabled' : 'Muted'}
+                  {opt.label}
                 </button>
-              </div>
+              ))}
+            </div>
+          </div>
 
-              <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
-                <div>
-                  <div className="font-medium">Dual-coding visual cues</div>
-                  <div className="text-xs text-[var(--ink-muted)]">
-                    Show picture / usage cues on review cards (Hanzi masked on fronts)
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-pressed={settings.reviewShowVisuals}
-                  onClick={() =>
-                    onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
-                  }
-                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
-                    settings.reviewShowVisuals
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                      : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                  }`}
-                >
-                  {settings.reviewShowVisuals ? 'Enabled' : 'Off'}
-                </button>
-              </div>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
+                New Cards / Day (1–50)
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                inputMode="numeric"
+                enterKeyHint="done"
+                value={draftNewPerDay}
+                onChange={(e) => setDraftNewPerDay(e.target.value)}
+                onBlur={commitNewPerDay}
+                className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
+                Max Reviews / Day (10–250)
+              </span>
+              <input
+                type="number"
+                min={10}
+                max={250}
+                inputMode="numeric"
+                enterKeyHint="done"
+                value={draftMaxReviews}
+                onChange={(e) => setDraftMaxReviews(e.target.value)}
+                onBlur={commitMaxReviews}
+                className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+              />
+            </label>
+          </div>
 
-              <label className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
-                <div>
-                  <div className="font-medium">Stroke practice default</div>
-                  <div className="text-xs text-[var(--ink-muted)]">
-                    Off, 1-tap scratchpad on the answer, or start in Stroke Recall
-                  </div>
-                </div>
-                <select
-                  value={settings.reviewStrokeDefault}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      reviewStrokeDefault: e.target
-                        .value as AppSettings['reviewStrokeDefault'],
-                    })
-                  }
-                  aria-label="Default stroke practice in review"
-                  className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs shrink-0"
-                >
-                  <option value="off">Off</option>
-                  <option value="scratchpad">Scratchpad</option>
-                  <option value="recall">Stroke Recall mode</option>
-                </select>
-              </label>
-
-              <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
-                <div className="font-medium">Optional Tier-2 AI 造句 Coach</div>
-                <p className="text-xs text-[var(--ink-muted)]">
-                  Leave blank to use only the free offline L2 Rule Linter. Stored locally in your browser.
-                </p>
-                <div className="space-y-1">
-                  <label
-                    htmlFor="settings-ai-endpoint"
-                    className="block text-xs font-medium text-[var(--ink-muted)]"
-                  >
-                    AI Endpoint
-                  </label>
-                  <input
-                    id="settings-ai-endpoint"
-                    type="url"
-                    inputMode="url"
-                    enterKeyHint="done"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    placeholder="https://api.openai.com/v1"
-                    value={settings.aiEndpoint ?? ''}
-                    onChange={(e) => onUpdateSettings({ aiEndpoint: e.target.value })}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="settings-ai-api-key"
-                      className="block text-xs font-medium text-[var(--ink-muted)]"
-                    >
-                      AI API Key
-                    </label>
-                    <input
-                      id="settings-ai-api-key"
-                      type="password"
-                      autoComplete="off"
-                      enterKeyHint="done"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      placeholder="sk-…"
-                      value={settings.aiApiKey ?? ''}
-                      onChange={(e) => onUpdateSettings({ aiApiKey: e.target.value })}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="settings-ai-model"
-                      className="block text-xs font-medium text-[var(--ink-muted)]"
-                    >
-                      AI Model
-                    </label>
-                    <input
-                      id="settings-ai-model"
-                      type="text"
-                      inputMode="text"
-                      enterKeyHint="done"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      placeholder="gpt-4o-mini"
-                      value={settings.aiModel ?? 'gpt-4o-mini'}
-                      onChange={(e) => onUpdateSettings({ aiModel: e.target.value })}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
-                <div>
-                  <div className="font-medium">Two-way FSRS quiz bridge</div>
-                  <div className="text-xs text-[var(--ink-muted)]">
-                    Update linked cards from quiz answers (correct → Good, missed → Again)
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-pressed={settings.fsrsQuizBridge}
-                  onClick={() => onUpdateSettings({ fsrsQuizBridge: !settings.fsrsQuizBridge })}
-                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
-                    settings.fsrsQuizBridge
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                      : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                  }`}
-                >
-                  {settings.fsrsQuizBridge ? 'Enabled' : 'Off'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
-                <div>
-                  <div className="font-medium">Save shadowing clips locally</div>
-                  <div className="text-xs text-[var(--ink-muted)]">
-                    Store recordings in IndexedDB so they survive reloads. Off = session only.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-pressed={settings.saveShadowingClips}
-                  onClick={() =>
-                    onUpdateSettings({ saveShadowingClips: !settings.saveShadowingClips })
-                  }
-                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
-                    settings.saveShadowingClips
-                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                      : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                  }`}
-                >
-                  {settings.saveShadowingClips ? 'Saving' : 'Session only'}
-                </button>
-              </div>
+          <div id="settings-section-audio" className="grid grid-cols-2 gap-3 scroll-mt-4">
+            <label className="space-y-1">
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
+                Target Retention ({Math.round(settings.desiredRetention * 100)}%)
+              </span>
+              <input
+                type="range"
+                min={0.8}
+                max={0.95}
+                step={0.01}
+                value={settings.desiredRetention}
+                onChange={(e) =>
+                  onUpdateSettings({ desiredRetention: Number(e.target.value) })
+                }
+                className="w-full accent-[var(--accent)]"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs font-medium text-[var(--ink-muted)]">HVPT Voice Default</span>
+              <select
+                value={settings.voiceGender}
+                onChange={(e) =>
+                  onUpdateSettings({ voiceGender: e.target.value as 'female' | 'male' })
+                }
+                className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+              >
+                <option value="female">Voice A (Female)</option>
+                <option value="male">Voice B (Male)</option>
+              </select>
+            </label>
+            <div className="col-span-2 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => void handleClearClips()}
-                className="min-h-[44px] inline-flex items-center text-xs text-[var(--seal-text)] underline text-left"
+                onClick={handleTestMandarinVoice}
+                className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--surface-muted)] transition-colors"
               >
-                Delete all saved shadowing recordings
+                <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                Test Mandarin Voice
               </button>
-
-              <div id="settings-section-sync" className="pt-2 border-t border-[var(--border)] space-y-2.5 scroll-mt-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-medium flex items-center gap-1.5">
-                    {cloudEmail ? (
-                      <Cloud className="w-4 h-4 text-[var(--jade-text)]" />
-                    ) : (
-                      <CloudOff className="w-4 h-4 text-[var(--ink-muted)]" />
-                    )}
-                    <span>Cloud Sync (Supabase)</span>
-                  </div>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.6875rem] font-semibold ${
-                      storagePersisted
-                        ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                        : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3 h-3" />
-                    {storagePersisted ? 'Storage Persisted' : 'Browser-Managed'}
+              <span className="text-xs text-[var(--ink-muted)]">
+                {mandarinVoiceCount > 0
+                  ? `${mandarinVoiceCount} Mandarin voice${mandarinVoiceCount === 1 ? '' : 's'} detected`
+                  : 'No Mandarin voices detected'}
+              </span>
+              {audioTestStatus && (
+                <span
+                  className={`w-full text-xs font-medium ${
+                    audioTestStatus.startsWith('Voice test failed')
+                      ? 'text-[var(--seal-text)]'
+                      : 'text-[var(--jade-text)]'
+                  }`}
+                >
+                  {audioTestStatus}
+                </span>
+              )}
+            </div>
+            <div className="col-span-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                  <HardDrive className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                  <span>Offline Lesson Assets</span>
+                </div>
+                {offlineCacheStats && (
+                  <span className="text-xs font-mono text-[var(--ink-muted)] tabular-nums">
+                    {offlineCacheStats.hanziCached} stroke files · {offlineCacheStats.illustrationsCached}{' '}
+                    illustrations
                   </span>
-                </div>
-
-                {!supabaseEnabled ? (
-                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs text-[var(--ink-muted)] space-y-1">
-                    <div className="font-semibold text-[var(--ink)]">Guest Local-Only Mode</div>
-                    <p>
-                      Studying offline in local IndexedDB. To sync FSRS cards, quizzes &amp; 造句
-                      across laptop + phone, add <code className="font-mono">VITE_SUPABASE_URL</code>{' '}
-                      and <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> in Vercel (see{' '}
-                      <code className="font-mono">docs/VERCEL_SUPABASE_SETUP.md</code>).
-                    </p>
-                  </div>
-                ) : cloudEmail ? (
-                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-[var(--jade-text)] break-words [overflow-wrap:anywhere]">
-                          Signed in as {cloudEmail}
-                        </div>
-                        <div className="text-[var(--ink-muted)] mt-0.5">
-                          {cloudLastSynced
-                            ? `Last synced: ${new Date(cloudLastSynced).toLocaleTimeString()}`
-                            : 'Ready to sync per-record across devices'}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={cloudSyncing}
-                        onClick={() => onCloudSyncNow?.()}
-                        className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
-                        {cloudSyncing ? 'Syncing...' : 'Sync Now'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onCloudSignOut?.()}
-                        className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] font-semibold"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        Sign Out
-                      </button>
-                    </div>
-                    {cloudError && <p className="text-[var(--seal-text)] font-medium">{cloudError}</p>}
-                  </div>
-                ) : (
-                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
-                    <p className="text-[var(--ink-muted)]">
-                      Sign in optionally to merge FSRS cards, quiz scores, and 造句 notes across your
-                      phone and computer (per-record LWW + append-only logs).
-                    </p>
-                    <form onSubmit={handleMagicLink} className="flex gap-2">
-                      <label htmlFor="settings-magic-link-email" className="sr-only">
-                        Magic Link Email
-                      </label>
-                      <input
-                        id="settings-magic-link-email"
-                        type="email"
-                        required
-                        inputMode="email"
-                        enterKeyHint="send"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        placeholder="you@example.com"
-                        autoComplete="email"
-                        value={authEmail}
-                        onChange={(e) => setAuthEmail(e.target.value)}
-                        className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={authLoading}
-                        className="min-h-[44px] px-3 py-2 rounded-lg bg-[var(--seal-fill)] text-white font-semibold shrink-0 disabled:opacity-50"
-                      >
-                        Magic Link
-                      </button>
-                    </form>
-                    <button
-                      type="button"
-                      disabled={authLoading}
-                      onClick={() => void handleGoogleLogin()}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] font-semibold disabled:opacity-50"
-                    >
-                      Continue with Google
-                    </button>
-                    {authStatus && <p className="text-[var(--jade-text)] font-medium">{authStatus}</p>}
-                  </div>
                 )}
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={preppingOffline}
+                  onClick={() => void handlePrepareOfflineAssets()}
+                  className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)] disabled:opacity-50"
+                >
+                  {preppingOffline ? 'Caching offline assets…' : 'Prepare Offline Cache'}
+                </button>
+                <span className="text-xs text-[var(--ink-muted)]">
+                  Pre-caches Book 5 stroke data &amp; plates for flights or offline study.
+                </span>
+              </div>
+              {offlinePrepNotice && (
+                <p className={`text-xs font-medium ${noticeColorClass(offlinePrepNotice.tone)}`}>
+                  {offlinePrepNotice.text}
+                </p>
+              )}
+            </div>
+          </div>
 
-              <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
-                <div className="font-medium">Data Backup &amp; Restore</div>
-                <label className="min-h-[44px] flex items-center gap-2.5 py-1.5 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="w-4 h-4 shrink-0"
-                    checked={encryptBackups}
-                    onChange={(e) => setEncryptBackups(e.target.checked)}
-                  />
-                  <span>Encrypt backups with the passphrase below (AES-256-GCM)</span>
+          <div className="flex items-center justify-between py-2 border-t border-[var(--border)]">
+            <div>
+              <div className="font-medium">Tone Color Highlighting</div>
+              <div className="text-xs text-[var(--ink-muted)]">
+                Color Hanzi by Mandarin tones 1–5
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-pressed={settings.toneColors}
+              onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
+              className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                settings.toneColors
+                  ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+              }`}
+            >
+              {settings.toneColors ? 'Enabled' : 'Muted'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+            <div>
+              <div className="font-medium">Dual-coding visual cues</div>
+              <div className="text-xs text-[var(--ink-muted)]">
+                Show picture / usage cues on review cards (Hanzi masked on fronts)
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-pressed={settings.reviewShowVisuals}
+              onClick={() =>
+                onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
+              }
+              className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                settings.reviewShowVisuals
+                  ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+              }`}
+            >
+              {settings.reviewShowVisuals ? 'Enabled' : 'Off'}
+            </button>
+          </div>
+
+          <label className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+            <div>
+              <div className="font-medium">Stroke practice default</div>
+              <div className="text-xs text-[var(--ink-muted)]">
+                Off, 1-tap scratchpad on the answer, or start in Stroke Recall
+              </div>
+            </div>
+            <select
+              value={settings.reviewStrokeDefault}
+              onChange={(e) =>
+                onUpdateSettings({
+                  reviewStrokeDefault: e.target
+                    .value as AppSettings['reviewStrokeDefault'],
+                })
+              }
+              aria-label="Default stroke practice in review"
+              className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-xs shrink-0"
+            >
+              <option value="off">Off</option>
+              <option value="scratchpad">Scratchpad</option>
+              <option value="recall">Stroke Recall mode</option>
+            </select>
+          </label>
+
+          <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
+            <div className="font-medium">
+              Optional Tier-2 AI <span lang="zh-Hans">造句</span> Coach
+            </div>
+            <p className="text-xs text-[var(--ink-muted)]">
+              Leave blank to use only the free offline L2 Rule Linter. Stored locally in your browser.
+            </p>
+            <div className="space-y-1">
+              <label
+                htmlFor="settings-ai-endpoint"
+                className="block text-xs font-medium text-[var(--ink-muted)]"
+              >
+                AI Endpoint
+              </label>
+              <input
+                id="settings-ai-endpoint"
+                type="url"
+                inputMode="url"
+                enterKeyHint="done"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="https://api.openai.com/v1"
+                value={draftAiEndpoint}
+                onChange={(e) => setDraftAiEndpoint(e.target.value)}
+                onBlur={() => {
+                  const trimmed = draftAiEndpoint.trim();
+                  if (trimmed !== (settings.aiEndpoint ?? '')) {
+                    onUpdateSettings({ aiEndpoint: trimmed });
+                  }
+                }}
+                className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="settings-ai-api-key"
+                  className="block text-xs font-medium text-[var(--ink-muted)]"
+                >
+                  AI API Key
                 </label>
-                <div className="space-y-1">
-                  <label
-                    htmlFor="settings-backup-passphrase"
-                    className="block text-xs font-medium text-[var(--ink-muted)]"
-                  >
-                    Backup Passphrase
-                  </label>
-                  <input
-                    id="settings-backup-passphrase"
-                    type="password"
-                    enterKeyHint="done"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    placeholder="Needed for encrypted export and import"
-                    autoComplete="new-password"
-                    value={passphrase}
-                    onChange={(e) => setPassphrase(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExport}
-                    className="flex-1 min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    {encryptBackups ? 'Export encrypted' : 'Export JSON'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex-1 min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Import JSON
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="application/json,.json,.enc"
-                    onChange={handleImportFile}
-                    className="hidden"
-                  />
-                </div>
-                {backupMessage && (
-                  <p className="text-xs text-[var(--jade-text)] font-medium">{backupMessage}</p>
+                <input
+                  id="settings-ai-api-key"
+                  type="password"
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="sk-…"
+                  value={draftAiApiKey}
+                  onChange={(e) => setDraftAiApiKey(e.target.value)}
+                  onBlur={() => {
+                    if (draftAiApiKey !== (settings.aiApiKey ?? '')) {
+                      onUpdateSettings({ aiApiKey: draftAiApiKey });
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="settings-ai-model"
+                  className="block text-xs font-medium text-[var(--ink-muted)]"
+                >
+                  AI Model
+                </label>
+                <input
+                  id="settings-ai-model"
+                  type="text"
+                  inputMode="text"
+                  enterKeyHint="done"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="gpt-4o-mini"
+                  value={draftAiModel}
+                  onChange={(e) => setDraftAiModel(e.target.value)}
+                  onBlur={() => {
+                    const nextModel = draftAiModel.trim() || 'gpt-4o-mini';
+                    setDraftAiModel(nextModel);
+                    if (nextModel !== (settings.aiModel ?? 'gpt-4o-mini')) {
+                      onUpdateSettings({ aiModel: nextModel });
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+            <div>
+              <div className="font-medium">Two-way FSRS quiz bridge</div>
+              <div className="text-xs text-[var(--ink-muted)]">
+                Update linked cards from quiz answers (correct → Good, missed → Again)
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-pressed={settings.fsrsQuizBridge}
+              onClick={() => onUpdateSettings({ fsrsQuizBridge: !settings.fsrsQuizBridge })}
+              className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                settings.fsrsQuizBridge
+                  ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+              }`}
+            >
+              {settings.fsrsQuizBridge ? 'Enabled' : 'Off'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between py-2 border-t border-[var(--border)] gap-3">
+            <div>
+              <div className="font-medium">Save shadowing clips locally</div>
+              <div className="text-xs text-[var(--ink-muted)]">
+                Store recordings in IndexedDB so they survive reloads. Off = session only.
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-pressed={settings.saveShadowingClips}
+              onClick={() =>
+                onUpdateSettings({ saveShadowingClips: !settings.saveShadowingClips })
+              }
+              className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                settings.saveShadowingClips
+                  ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+              }`}
+            >
+              {settings.saveShadowingClips ? 'Saving' : 'Session only'}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRequestClearClips()}
+            className="min-h-[44px] inline-flex items-center text-xs text-[var(--seal-text)] underline text-left"
+          >
+            Delete all saved shadowing recordings
+          </button>
+
+          <div
+            id="settings-section-sync"
+            className="pt-2 border-t border-[var(--border)] space-y-2.5 scroll-mt-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-medium flex items-center gap-1.5">
+                {cloudEmail ? (
+                  <Cloud className="w-4 h-4 text-[var(--jade-text)]" />
+                ) : (
+                  <CloudOff className="w-4 h-4 text-[var(--ink-muted)]" />
                 )}
-                <p className="text-[0.6875rem] text-[var(--ink-muted)] leading-relaxed">
-                  Encrypted files use PBKDF2-SHA256 (150,000 iterations) + AES-256-GCM.
-                  Shadowing audio blobs are not included in JSON backups. Backup schema v2
-                  accepts older v1 files and preserves item flags and quiz outcomes. Secrets (AI
-                  key, WebDAV password) are removed from exports and are never imported from a file.
+                <span>Cloud Sync (Supabase)</span>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${
+                  storagePersisted
+                    ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                    : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                }`}
+              >
+                <ShieldCheck className="w-3 h-3" />
+                {storagePersisted ? 'Storage Persisted' : 'Browser-Managed'}
+              </span>
+            </div>
+
+            {!supabaseEnabled ? (
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs text-[var(--ink-muted)] space-y-1">
+                <div className="font-semibold text-[var(--ink)]">Guest Local-Only Mode</div>
+                <p>
+                  Studying offline in local IndexedDB. To sync FSRS cards, quizzes &amp; 造句
+                  across laptop + phone, add <code className="font-mono">VITE_SUPABASE_URL</code>{' '}
+                  and <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> in Vercel (see{' '}
+                  <code className="font-mono">docs/VERCEL_SUPABASE_SETUP.md</code>).
                 </p>
               </div>
-
-              <details className="pt-2 border-t border-[var(--border)] space-y-2.5">
-                <summary className="min-h-[44px] flex items-center cursor-pointer font-medium text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] select-none">
-                  Advanced: Manual WebDAV File Sync
-                </summary>
-                <p className="text-xs text-[var(--ink-muted)] pt-2">
-                  Point to one existing backup file on your own WebDAV server (Nextcloud, ownCloud,
-                  etc.). Upload overwrites that file; download replaces local data. The server must
-                  allow browser CORS requests. Credentials stay in this browser's IndexedDB, are
-                  excluded from backups, and are not encrypted at rest. Uploads use the encryption
-                  settings above; the passphrase is kept only in memory.
-                </p>
-                <div className="space-y-1">
-                  <label
-                    htmlFor="settings-webdav-url"
-                    className="block text-xs font-medium text-[var(--ink-muted)]"
-                  >
-                    WebDAV URL
-                  </label>
-                  <input
-                    id="settings-webdav-url"
-                    type="url"
-                    inputMode="url"
-                    enterKeyHint="done"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    placeholder="https://cloud.example.com/.../zhongwen5-backup.json"
-                    value={settings.syncEndpoint ?? ''}
-                    onChange={(e) => onUpdateSettings({ syncEndpoint: e.target.value })}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="settings-webdav-username"
-                      className="block text-xs font-medium text-[var(--ink-muted)]"
-                    >
-                      WebDAV Username
-                    </label>
-                    <input
-                      id="settings-webdav-username"
-                      type="text"
-                      inputMode="text"
-                      enterKeyHint="next"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      placeholder="username"
-                      autoComplete="username"
-                      value={settings.syncUsername ?? ''}
-                      onChange={(e) => onUpdateSettings({ syncUsername: e.target.value })}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="settings-webdav-password"
-                      className="block text-xs font-medium text-[var(--ink-muted)]"
-                    >
-                      WebDAV Password
-                    </label>
-                    <input
-                      id="settings-webdav-password"
-                      type="password"
-                      enterKeyHint="done"
-                      placeholder="password"
-                      autoComplete="current-password"
-                      value={settings.syncPassword ?? ''}
-                      onChange={(e) => onUpdateSettings({ syncPassword: e.target.value })}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
-                    />
+            ) : cloudEmail ? (
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-[var(--jade-text)] break-words [overflow-wrap:anywhere]">
+                      Signed in as {cloudEmail}
+                    </div>
+                    <div className="text-[var(--ink-muted)] mt-0.5">
+                      {syncPres.label}
+                      {cloudLastSynced
+                        ? ` · Last synced ${new Date(cloudLastSynced).toLocaleTimeString()}`
+                        : ''}
+                    </div>
                   </div>
                 </div>
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    disabled={syncing}
-                    onClick={() => void handleCloudSync('upload')}
-                    className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+                    disabled={cloudSyncing}
+                    onClick={() => onCloudSyncNow?.()}
+                    className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold disabled:opacity-50"
                   >
-                    Upload backup
+                    <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                    {cloudSyncing ? 'Syncing...' : 'Sync Now'}
                   </button>
                   <button
                     type="button"
-                    disabled={syncing}
-                    onClick={() => void handleCloudSync('download')}
-                    className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+                    onClick={() => onCloudSignOut?.()}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] font-semibold"
                   >
-                    Download &amp; restore
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
                   </button>
                 </div>
-                {syncMessage && (
-                  <p className="text-xs text-[var(--jade-text)] font-medium">{syncMessage}</p>
+                {cloudError && (
+                  <p role="alert" className="text-[var(--seal-text)] font-medium">
+                    {cloudError}
+                  </p>
                 )}
-              </details>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 text-xs space-y-2.5">
+                <p className="text-[var(--ink-muted)]">
+                  Sign in optionally to merge FSRS cards, quiz scores, and 造句 notes across your
+                  phone and computer (per-record LWW + append-only logs).
+                </p>
+                <form onSubmit={handleMagicLink} className="flex gap-2">
+                  <label htmlFor="settings-magic-link-email" className="sr-only">
+                    Magic Link Email
+                  </label>
+                  <input
+                    id="settings-magic-link-email"
+                    type="email"
+                    required
+                    inputMode="email"
+                    enterKeyHint="send"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="min-h-[44px] px-3 py-2 rounded-lg bg-[var(--seal-fill)] text-white font-semibold shrink-0 disabled:opacity-50"
+                  >
+                    Magic Link
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={() => void handleGoogleLogin()}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] font-semibold disabled:opacity-50"
+                >
+                  Continue with Google
+                </button>
+                {authNotice && (
+                  <p
+                    role={authNotice.tone === 'error' ? 'alert' : 'status'}
+                    className={`font-medium ${noticeColorClass(authNotice.tone)}`}
+                  >
+                    {authNotice.text}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
+            <div className="font-medium">Data Backup &amp; Restore</div>
+            <label className="min-h-[44px] flex items-center gap-2.5 py-1.5 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                className="w-4 h-4 shrink-0"
+                checked={encryptBackups}
+                onChange={(e) => setEncryptBackups(e.target.checked)}
+              />
+              <span>Encrypt backups with the passphrase below (AES-256-GCM)</span>
+            </label>
+            <div className="space-y-1">
+              <label
+                htmlFor="settings-backup-passphrase"
+                className="block text-xs font-medium text-[var(--ink-muted)]"
+              >
+                Backup Passphrase
+              </label>
+              <input
+                id="settings-backup-passphrase"
+                type="password"
+                enterKeyHint="done"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="Needed for encrypted export and import"
+                autoComplete="new-password"
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleExport}
+                className="flex-1 min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {encryptBackups ? 'Export encrypted' : 'Export JSON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex-1 min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Import JSON
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json,.enc"
+                onChange={handleImportFile}
+                className="hidden"
+              />
+            </div>
+            {canUndoRestore && (
+              <button
+                type="button"
+                onClick={() => void handleUndoRestore()}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--amber)] bg-[var(--amber-soft)] text-xs font-semibold text-[var(--amber-text)]"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                Undo Last Backup Restore
+              </button>
+            )}
+            {backupNotice && (
+              <p
+                role={backupNotice.tone === 'error' ? 'alert' : 'status'}
+                className={`text-xs font-medium ${noticeColorClass(backupNotice.tone)}`}
+              >
+                {backupNotice.text}
+              </p>
+            )}
+            <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+              Encrypted files use PBKDF2-SHA256 (150,000 iterations) + AES-256-GCM. Shadowing
+              audio blobs are not included in JSON backups. Backup schema v2 validates all tables
+              before writing and keeps a pre-restore snapshot so you can roll back. Secrets (AI key,
+              WebDAV password) are removed from exports and are never imported from a file.
+            </p>
+          </div>
+
+          <details className="pt-2 border-t border-[var(--border)] space-y-2.5">
+            <summary className="min-h-[44px] flex items-center cursor-pointer font-medium text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] select-none">
+              Advanced: Manual WebDAV File Sync
+            </summary>
+            <p className="text-xs text-[var(--ink-muted)] pt-2">
+              Point to one existing backup file on your own WebDAV server (Nextcloud, ownCloud,
+              etc.). Upload overwrites that file; download previews and confirms before replacing
+              local data. The server must allow browser CORS requests. Credentials stay in this
+              browser&apos;s IndexedDB, are excluded from backups, and are not encrypted at rest.
+            </p>
+            <div className="space-y-1">
+              <label
+                htmlFor="settings-webdav-url"
+                className="block text-xs font-medium text-[var(--ink-muted)]"
+              >
+                WebDAV URL
+              </label>
+              <input
+                id="settings-webdav-url"
+                type="url"
+                inputMode="url"
+                enterKeyHint="done"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="https://cloud.example.com/.../zhongwen5-backup.json"
+                value={draftSyncEndpoint}
+                onChange={(e) => setDraftSyncEndpoint(e.target.value)}
+                onBlur={() => {
+                  const trimmed = draftSyncEndpoint.trim();
+                  if (trimmed !== (settings.syncEndpoint ?? '')) {
+                    onUpdateSettings({ syncEndpoint: trimmed });
+                  }
+                }}
+                className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="settings-webdav-username"
+                  className="block text-xs font-medium text-[var(--ink-muted)]"
+                >
+                  WebDAV Username
+                </label>
+                <input
+                  id="settings-webdav-username"
+                  type="text"
+                  inputMode="text"
+                  enterKeyHint="next"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="username"
+                  autoComplete="username"
+                  value={draftSyncUsername}
+                  onChange={(e) => setDraftSyncUsername(e.target.value)}
+                  onBlur={() => {
+                    if (draftSyncUsername !== (settings.syncUsername ?? '')) {
+                      onUpdateSettings({ syncUsername: draftSyncUsername });
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="settings-webdav-password"
+                  className="block text-xs font-medium text-[var(--ink-muted)]"
+                >
+                  WebDAV Password
+                </label>
+                <input
+                  id="settings-webdav-password"
+                  type="password"
+                  enterKeyHint="done"
+                  placeholder="password"
+                  autoComplete="current-password"
+                  value={draftSyncPassword}
+                  onChange={(e) => setDraftSyncPassword(e.target.value)}
+                  onBlur={() => {
+                    if (draftSyncPassword !== (settings.syncPassword ?? '')) {
+                      onUpdateSettings({ syncPassword: draftSyncPassword });
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => void handleCloudSync('upload')}
+                className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+              >
+                Upload backup
+              </button>
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => void handleCloudSync('download')}
+                className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] text-xs font-semibold disabled:opacity-50"
+              >
+                Download &amp; restore
+              </button>
+            </div>
+            {syncNotice && (
+              <p
+                role={syncNotice.tone === 'error' ? 'alert' : 'status'}
+                className={`text-xs font-medium ${noticeColorClass(syncNotice.tone)}`}
+              >
+                {syncNotice.text}
+              </p>
+            )}
+          </details>
         </div>
       </Sheet>
+
+      {/* Restore Backup Preview & Confirmation Modal */}
+      <ConfirmAction
+        open={Boolean(pendingRestore)}
+        title={
+          pendingRestore?.source === 'webdav'
+            ? 'Confirm WebDAV Backup Restore'
+            : 'Confirm Backup Restore'
+        }
+        description="Restoring replaces your current local study tables with the validated backup below. A pre-restore snapshot will be saved automatically so you can roll back if needed."
+        confirmLabel="Replace Local Data & Restore"
+        cancelLabel="Cancel"
+        tone="danger"
+        busy={restoring}
+        onCancel={() => setPendingRestore(null)}
+        onConfirm={() => void handleConfirmRestore()}
+        details={
+          pendingRestore ? (
+            <>
+              <div className="font-semibold text-[var(--ink)]">
+                Backup Summary (Schema v{pendingRestore.summary.schemaVersion})
+              </div>
+              <div className="text-[var(--ink-muted)]">
+                Exported: {new Date(pendingRestore.summary.exportedAt).toLocaleString()}
+              </div>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-1 font-mono text-[var(--ink)]">
+                <span>Study records: {pendingRestore.summary.studyRecords}</span>
+                <span>Prereq statuses: {pendingRestore.summary.prereqStatus}</span>
+                <span>Review logs: {pendingRestore.summary.reviewLogs}</span>
+                <span>造句 entries: {pendingRestore.summary.zaojuEntries}</span>
+                <span>Quiz attempts: {pendingRestore.summary.quizAttempts}</span>
+                <span>Item flags: {pendingRestore.summary.itemFlags}</span>
+              </div>
+              {pendingRestore.summary.warnings.length > 0 && (
+                <div className="pt-1 text-[var(--amber-text)]">
+                  {pendingRestore.summary.warnings.slice(0, 3).join(' ')}
+                </div>
+              )}
+            </>
+          ) : null
+        }
+      />
+
+      {/* Delete Saved Shadowing Clips Confirmation Modal (F-35) */}
+      <ConfirmAction
+        open={clearClipsConfirm.open}
+        title="Delete All Saved Shadowing Recordings?"
+        description="This permanently removes your recorded shadowing audio clips from this browser's IndexedDB. Shadowing audio blobs are NOT included in JSON backups or cloud sync and cannot be recovered once deleted."
+        confirmLabel={`Delete ${clearClipsConfirm.count} Recording${clearClipsConfirm.count === 1 ? '' : 's'}`}
+        cancelLabel="Keep Recordings"
+        tone="danger"
+        busy={clearingClips}
+        onCancel={() => setClearClipsConfirm({ open: false, count: 0 })}
+        onConfirm={() => void handleConfirmClearClips()}
+        details={
+          <div className="text-[var(--ink)]">
+            <strong>{clearClipsConfirm.count}</strong> saved audio{' '}
+            {clearClipsConfirm.count === 1 ? 'recording' : 'recordings'} will be permanently
+            erased.
+          </div>
+        }
+      />
     </div>
   );
 }

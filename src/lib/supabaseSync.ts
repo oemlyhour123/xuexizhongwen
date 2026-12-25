@@ -13,6 +13,9 @@ function stripLocalId<T extends { id?: number }>(row: T): Omit<T, 'id'> {
   return copy;
 }
 
+const PAGE_SIZE = 1000;
+const UPSERT_CHUNK_SIZE = 500;
+
 let cachedClient: SupabaseClient | null = null;
 
 function readSupabaseEnv(): { url: string; anonKey: string } {
@@ -100,79 +103,183 @@ export interface SyncResult {
   quizAttempts: number;
 }
 
-export async function syncWithSupabase(userId: string): Promise<SyncResult> {
+/**
+ * Deterministic paginated fetch so tables with >1,000 rows (e.g. review logs)
+ * never suffer silent PostgREST truncation.
+ */
+async function fetchAllPaginated<T>(
+  client: SupabaseClient,
+  table: string,
+  columns: string,
+  userId: string,
+  orderCol: string,
+  tieBreakerCol?: string
+): Promise<T[]> {
+  const all: T[] = [];
+  let offset = 0;
+
+  while (true) {
+    let query = client
+      .from(table)
+      .select(columns)
+      .eq('user_id', userId)
+      .order(orderCol, { ascending: true });
+    if (tieBreakerCol && tieBreakerCol !== orderCol) {
+      query = query.order(tieBreakerCol, { ascending: true });
+    }
+    const { data, error } = await query.range(offset, offset + PAGE_SIZE - 1);
+    if (error) {
+      throw new Error(`Supabase pull failed (${table}): ${error.message}`);
+    }
+    const page = (data ?? []) as T[];
+    all.push(...page);
+    if (page.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+  }
+
+  return all;
+}
+
+async function upsertInChunks(
+  client: SupabaseClient,
+  table: string,
+  rows: Record<string, unknown>[],
+  options: { onConflict: string; ignoreDuplicates?: boolean }
+): Promise<void> {
+  for (let i = 0; i < rows.length; i += UPSERT_CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + UPSERT_CHUNK_SIZE);
+    const { error } = await client.from(table).upsert(chunk, options);
+    if (error) {
+      throw new Error(`Supabase push failed (${table}): ${error.message}`);
+    }
+  }
+}
+
+export async function syncWithSupabase(
+  userId: string,
+  opts?: { isCurrentSession?: () => boolean }
+): Promise<SyncResult> {
   const client = getSupabaseClient();
   if (!client) throw new Error('Supabase is not configured.');
 
-  const local = await getSyncSnapshot();
+  const checkSession = () => {
+    if (opts?.isCurrentSession && !opts.isCurrentSession()) {
+      throw new Error('Sync cancelled because the session changed.');
+    }
+  };
 
-  const [srRes, preRes, logRes, zRes, qaRes, flagRes, setRes] = await Promise.all([
-    client.from('study_records').select('payload').eq('user_id', userId),
-    client.from('prereq_status').select('char, status, updated_at').eq('user_id', userId),
-    client.from('review_logs').select('client_id, payload').eq('user_id', userId),
-    client.from('zaoju_entries').select('client_id, payload').eq('user_id', userId),
-    client.from('quiz_attempts').select('client_id, payload').eq('user_id', userId),
-    client.from('item_flags').select('client_id, payload').eq('user_id', userId),
+  checkSession();
+
+  const [srRows, preRows, logRows, zRows, qaRows, flagRows, setRes] = await Promise.all([
+    fetchAllPaginated<{ payload: SyncSnapshot['studyRecords'][number] }>(
+      client,
+      'study_records',
+      'payload',
+      userId,
+      'lexeme_id'
+    ),
+    fetchAllPaginated<{ char: string; status: SyncSnapshot['prereqStatus'][number]['status']; updated_at: string }>(
+      client,
+      'prereq_status',
+      'char, status, updated_at',
+      userId,
+      'char'
+    ),
+    fetchAllPaginated<{ client_id: string; payload: Record<string, unknown> }>(
+      client,
+      'review_logs',
+      'client_id, payload',
+      userId,
+      'created_at',
+      'client_id'
+    ),
+    fetchAllPaginated<{ client_id: string; payload: Record<string, unknown> }>(
+      client,
+      'zaoju_entries',
+      'client_id, payload',
+      userId,
+      'created_at',
+      'client_id'
+    ),
+    fetchAllPaginated<{ client_id: string; payload: Record<string, unknown> }>(
+      client,
+      'quiz_attempts',
+      'client_id, payload',
+      userId,
+      'created_at',
+      'client_id'
+    ),
+    fetchAllPaginated<{ client_id: string; payload: Record<string, unknown> }>(
+      client,
+      'item_flags',
+      'client_id, payload',
+      userId,
+      'created_at',
+      'client_id'
+    ),
     client.from('user_settings').select('payload, updated_at').eq('user_id', userId).maybeSingle(),
   ]);
 
-  const firstError =
-    srRes.error ??
-    preRes.error ??
-    logRes.error ??
-    zRes.error ??
-    qaRes.error ??
-    flagRes.error ??
-    setRes.error;
-  if (firstError) {
-    throw new Error(`Supabase pull failed: ${firstError.message}`);
+  if (setRes.error) {
+    throw new Error(`Supabase pull failed (user_settings): ${setRes.error.message}`);
   }
 
+  checkSession();
+
   const remote: Partial<SyncSnapshot> = {
-    studyRecords: (srRes.data ?? []).map((r) => r.payload),
-    prereqStatus: (preRes.data ?? []).map((r) => ({
-      char: r.char as string,
+    studyRecords: srRows.map((r) => r.payload),
+    prereqStatus: preRows.map((r) => ({
+      char: r.char,
       status: r.status,
-      updatedAt: r.updated_at as string,
+      updatedAt: r.updated_at,
     })),
-    reviewLogs: (logRes.data ?? []).map((r) => ({
-      ...(r.payload as Record<string, unknown>),
-      clientId: r.client_id as string,
+    reviewLogs: logRows.map((r) => ({
+      ...r.payload,
+      clientId: r.client_id,
     })) as SyncSnapshot['reviewLogs'],
-    zaojuEntries: (zRes.data ?? []).map((r) => ({
-      ...(r.payload as Record<string, unknown>),
-      clientId: r.client_id as string,
+    zaojuEntries: zRows.map((r) => ({
+      ...r.payload,
+      clientId: r.client_id,
     })) as SyncSnapshot['zaojuEntries'],
-    quizAttempts: (qaRes.data ?? []).map((r) => ({
-      ...(r.payload as Record<string, unknown>),
-      clientId: r.client_id as string,
+    quizAttempts: qaRows.map((r) => ({
+      ...r.payload,
+      clientId: r.client_id,
     })) as SyncSnapshot['quizAttempts'],
-    itemFlags: (flagRes.data ?? []).map((r) => ({
-      ...(r.payload as Record<string, unknown>),
-      clientId: r.client_id as string,
+    itemFlags: flagRows.map((r) => ({
+      ...r.payload,
+      clientId: r.client_id,
     })) as SyncSnapshot['itemFlags'],
     settings: setRes.data?.payload as AppSettings | undefined,
     settingsUpdatedAt: setRes.data?.updated_at as string | undefined,
   };
 
-  const merged = mergeSyncSnapshots(local, remote);
-  await applyMergedSyncSnapshot(merged);
+  // Merge remote with live local snapshot inside a single transaction (preserving IDs & concurrent edits)
+  const preMergeLocal = await getSyncSnapshot();
+  const initialMerged = mergeSyncSnapshots(preMergeLocal, remote);
+  const applied = await applyMergedSyncSnapshot(initialMerged, {
+    isCurrentSession: opts?.isCurrentSession,
+  });
+  if (!applied) {
+    throw new Error('Sync cancelled because the session changed.');
+  }
 
-  const studyRows = merged.studyRecords.map((rec) => ({
+  checkSession();
+
+  const studyRows = applied.studyRecords.map((rec) => ({
     user_id: userId,
     lexeme_id: rec.lexemeId,
     payload: rec,
     updated_at: rec.updatedAt ?? rec.lastReviewedAt ?? new Date().toISOString(),
   }));
 
-  const prereqRows = merged.prereqStatus.map((p) => ({
+  const prereqRows = applied.prereqStatus.map((p) => ({
     user_id: userId,
     char: p.char,
     status: p.status,
     updated_at: p.updatedAt,
   }));
 
-  const reviewLogRows = merged.reviewLogs.map((l) => {
+  const reviewLogRows = applied.reviewLogs.map((l) => {
     const cid = l.clientId || `${l.timestamp}|${l.lexemeId}|${l.strand}|${l.rating}`;
     return {
       user_id: userId,
@@ -182,7 +289,7 @@ export async function syncWithSupabase(userId: string): Promise<SyncResult> {
     };
   });
 
-  const zaojuRows = merged.zaojuEntries.map((z) => {
+  const zaojuRows = applied.zaojuEntries.map((z) => {
     const cid = z.clientId || `${z.createdAt}|${z.lessonId}|${z.targetWord}`;
     return {
       user_id: userId,
@@ -192,7 +299,7 @@ export async function syncWithSupabase(userId: string): Promise<SyncResult> {
     };
   });
 
-  const quizRows = merged.quizAttempts.map((q) => {
+  const quizRows = applied.quizAttempts.map((q) => {
     const cid = q.clientId || `${q.takenAt}|${q.quizId}|${q.scorePct}|${q.variant ?? 0}`;
     return {
       user_id: userId,
@@ -202,7 +309,7 @@ export async function syncWithSupabase(userId: string): Promise<SyncResult> {
     };
   });
 
-  const flagRows = merged.itemFlags.map((f) => {
+  const flagRowsOut = applied.itemFlags.map((f) => {
     const cid = f.clientId || `${f.createdAt}|${f.quizId}|${f.questionId}`;
     return {
       user_id: userId,
@@ -213,48 +320,58 @@ export async function syncWithSupabase(userId: string): Promise<SyncResult> {
   });
 
   const safeSettings = sanitizeSettingsForBackup(
-    merged.settings as unknown as Record<string, unknown>
+    applied.settings as unknown as Record<string, unknown>
   );
 
-  const pushOps: Array<PromiseLike<{ error: { message: string } | null }>> = [
-    client.from('user_settings').upsert(
-      {
-        user_id: userId,
-        payload: safeSettings,
-        updated_at: merged.settingsUpdatedAt,
-      },
-      { onConflict: 'user_id' }
-    ),
-  ];
-
-  if (studyRows.length > 0) {
-    pushOps.push(client.from('study_records').upsert(studyRows, { onConflict: 'user_id,lexeme_id' }));
-  }
-  if (prereqRows.length > 0) {
-    pushOps.push(client.from('prereq_status').upsert(prereqRows, { onConflict: 'user_id,char' }));
-  }
-  if (reviewLogRows.length > 0) {
-    pushOps.push(client.from('review_logs').upsert(reviewLogRows, { onConflict: 'user_id,client_id', ignoreDuplicates: true }));
-  }
-  if (zaojuRows.length > 0) {
-    pushOps.push(client.from('zaoju_entries').upsert(zaojuRows, { onConflict: 'user_id,client_id', ignoreDuplicates: false }));
-  }
-  if (quizRows.length > 0) {
-    pushOps.push(client.from('quiz_attempts').upsert(quizRows, { onConflict: 'user_id,client_id', ignoreDuplicates: true }));
-  }
-  if (flagRows.length > 0) {
-    pushOps.push(client.from('item_flags').upsert(flagRows, { onConflict: 'user_id,client_id', ignoreDuplicates: true }));
+  const settingsRes = await client.from('user_settings').upsert(
+    {
+      user_id: userId,
+      payload: safeSettings,
+      updated_at: applied.settingsUpdatedAt,
+    },
+    { onConflict: 'user_id' }
+  );
+  if (settingsRes.error) {
+    throw new Error(`Supabase push failed (user_settings): ${settingsRes.error.message}`);
   }
 
-  const pushResults = await Promise.all(pushOps);
-  for (const res of pushResults) {
-    if (res.error) throw new Error(`Supabase push failed: ${res.error.message}`);
-  }
+  await Promise.all([
+    studyRows.length > 0
+      ? upsertInChunks(client, 'study_records', studyRows, { onConflict: 'user_id,lexeme_id' })
+      : Promise.resolve(),
+    prereqRows.length > 0
+      ? upsertInChunks(client, 'prereq_status', prereqRows, { onConflict: 'user_id,char' })
+      : Promise.resolve(),
+    reviewLogRows.length > 0
+      ? upsertInChunks(client, 'review_logs', reviewLogRows, {
+          onConflict: 'user_id,client_id',
+          ignoreDuplicates: true,
+        })
+      : Promise.resolve(),
+    zaojuRows.length > 0
+      ? upsertInChunks(client, 'zaoju_entries', zaojuRows, {
+          onConflict: 'user_id,client_id',
+          ignoreDuplicates: false,
+        })
+      : Promise.resolve(),
+    quizRows.length > 0
+      ? upsertInChunks(client, 'quiz_attempts', quizRows, {
+          onConflict: 'user_id,client_id',
+          ignoreDuplicates: true,
+        })
+      : Promise.resolve(),
+    flagRowsOut.length > 0
+      ? upsertInChunks(client, 'item_flags', flagRowsOut, {
+          onConflict: 'user_id,client_id',
+          ignoreDuplicates: true,
+        })
+      : Promise.resolve(),
+  ]);
 
   return {
     syncedAt: new Date().toISOString(),
-    studyRecords: merged.studyRecords.length,
-    reviewLogs: merged.reviewLogs.length,
-    quizAttempts: merged.quizAttempts.length,
+    studyRecords: applied.studyRecords.length,
+    reviewLogs: applied.reviewLogs.length,
+    quizAttempts: applied.quizAttempts.length,
   };
 }

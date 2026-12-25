@@ -4450,10 +4450,14 @@ test('Hanzi Lab Guided Practice: directional stroke guide geometry, component pu
     const puzzle = buildComponentPuzzle(item, allBookHanzi);
     if (item.components.length >= 2) {
       assert.ok(puzzle, `${item.char} must produce a component puzzle`);
-      assert.equal(puzzle.slots.length, 2, `${item.char} puzzle must expose exactly 2 slots`);
+      assert.equal(
+        puzzle.slots.length,
+        item.components.length,
+        `${item.char} puzzle must expose all ${item.components.length} authored component slots`
+      );
       assert.ok(
-        puzzle.choices.length >= 2 && puzzle.choices.length <= 5,
-        `${item.char} puzzle must offer 2-5 choices, got ${puzzle.choices.length}`
+        puzzle.choices.length >= puzzle.slots.length && puzzle.choices.length <= Math.max(5, puzzle.slots.length + 3),
+        `${item.char} puzzle must offer ${puzzle.slots.length}-${Math.max(5, puzzle.slots.length + 3)} choices, got ${puzzle.choices.length}`
       );
       const choiceGlyphs = puzzle.choices.map((c) => c.glyph);
       assert.equal(

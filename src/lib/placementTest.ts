@@ -35,6 +35,21 @@ export interface PlacementResult {
 export interface PlacementUpdates {
   knownChars: string[];
   reviewChars: string[];
+  directlyTestedKnownChars: string[];
+  inferredKnownChars: string[];
+  preservedFlaggedChars: string[];
+}
+
+/**
+ * Generates a fresh reproducible integer seed for each placement attempt so retakes
+ * sample different characters instead of repeating the exact same 28 items.
+ */
+export function createPlacementSeed(prevSeed?: number): number {
+  let candidate = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+  if (candidate === 0 || candidate === prevSeed) {
+    candidate = ((prevSeed ?? 2026) + 7919) >>> 0;
+  }
+  return candidate;
 }
 
 const PLACEMENT_BOOKS: readonly PlacementBook[] = [1, 2, 3, 4];
@@ -214,25 +229,51 @@ export function scorePlacementTest(
 
 /**
  * Turns a chosen set of "known" books plus missed placement chars into bulk
- * Prereq updates: known books' characters become Known (minus any missed),
+ * Prereq updates: known books' characters become Known (minus any missed and
+ * minus existing manually flagged needs-review characters when preserveFlagged is enabled),
  * and every missed char goes to Review.
  */
 export function buildPlacementUpdates(
   selectedKnownBooks: readonly number[],
   missedChars: readonly string[],
-  catalog: readonly PrereqChar[] = UNIQUE_PREREQ_CATALOG
+  catalog: readonly PrereqChar[] = UNIQUE_PREREQ_CATALOG,
+  options?: {
+    existingStatuses?: ReadonlyMap<string, 'unknown' | 'known' | 'needs-review'>;
+    preserveFlagged?: boolean;
+    passedChars?: readonly string[];
+  }
 ): PlacementUpdates {
   const selected = new Set(selectedKnownBooks);
   const missed = new Set((missedChars ?? []).filter((ch) => Boolean(ch)));
+  const passed = new Set((options?.passedChars ?? []).filter((ch) => Boolean(ch)));
+  const preserveFlagged = options?.preserveFlagged !== false;
+  const existingStatuses = options?.existingStatuses;
+
   const knownChars: string[] = [];
+  const directlyTestedKnownChars: string[] = [];
+  const inferredKnownChars: string[] = [];
+  const preservedFlaggedChars: string[] = [];
   const seenKnown = new Set<string>();
 
   for (const item of catalog) {
     if (!selected.has(item.book)) continue;
     if (missed.has(item.char)) continue;
     if (seenKnown.has(item.char)) continue;
+    if (
+      preserveFlagged &&
+      existingStatuses?.get(item.char) === 'needs-review' &&
+      !passed.has(item.char)
+    ) {
+      preservedFlaggedChars.push(item.char);
+      continue;
+    }
     seenKnown.add(item.char);
     knownChars.push(item.char);
+    if (passed.has(item.char)) {
+      directlyTestedKnownChars.push(item.char);
+    } else {
+      inferredKnownChars.push(item.char);
+    }
   }
 
   const reviewChars: string[] = [];
@@ -243,5 +284,11 @@ export function buildPlacementUpdates(
     reviewChars.push(ch);
   }
 
-  return { knownChars, reviewChars };
+  return {
+    knownChars,
+    reviewChars,
+    directlyTestedKnownChars,
+    inferredKnownChars,
+    preservedFlaggedChars,
+  };
 }

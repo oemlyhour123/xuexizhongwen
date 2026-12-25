@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookSeriesShelf, type BookShelfProgress } from '../components/BookSeriesShelf.tsx';
+import { ExamQuestionMap } from '../components/ExamQuestionMap.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
@@ -57,14 +58,24 @@ import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import {
   applyQuizOutcomesToFsrs,
   db,
+  enrollLexemeIfMissing,
   listItemFlags,
   logStudyActivity,
   saveItemFlag,
   saveQuizAttempt,
-  trackWordTap,
   type AppSettings,
   type ItemFlagRecord,
 } from '../lib/db.ts';
+import { getExamPolicy, isHskMockQuiz } from '../lib/examPolicy.ts';
+import {
+  clearPersistedQuizSession,
+  createExamDeadlineMs,
+  getRemainingSeconds,
+  isQuestionAnswered,
+  loadPersistedQuizSession,
+  neutralPictureOptionLabel,
+  savePersistedQuizSession,
+} from '../lib/quizSession.ts';
 import {
   computeHskScoreBreakdown,
   computeItemStats,
@@ -311,11 +322,16 @@ export function QuizPage({
   const [strokeSummaries, setStrokeSummaries] = useState<Record<string, StrokeQuizSummary>>({});
   const [hintOpen, setHintOpen] = useState<Record<string, boolean>>({});
   const [audioPlays, setAudioPlays] = useState<Record<string, number>>({});
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [timeLeftSec, setTimeLeftSec] = useState<number | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [confirmAbandon, setConfirmAbandon] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [saving, setSaving] = useState(false);
   const submittingRef = useRef(false);
+  const examDeadlineMsRef = useRef<number | null>(null);
+  const lastHydratedRouteRef = useRef<string | undefined | null>(undefined);
+  const questionHeadingRef = useRef<HTMLHeadingElement>(null);
 
   // Results state
   const [result, setResult] = useState<QuizResult | null>(null);
@@ -371,8 +387,11 @@ export function QuizPage({
     setStrokeSummaries({});
     setHintOpen({});
     setAudioPlays({});
+    setAudioError(null);
     setTimeLeftSec(null);
+    examDeadlineMsRef.current = null;
     setConfirmSubmit(false);
+    setConfirmAbandon(false);
     setSessionMode('study');
     setManualFocus(false);
     setSpeaking(false);
@@ -401,7 +420,14 @@ export function QuizPage({
         modeOverride ?? (canonical.kind === 'hsk-mock' ? 'exam' : 'study');
       setActiveVariant(nextVariant);
       setSessionMode(mode);
-      setTimeLeftSec(mode === 'exam' && canonical.timeLimitSec ? canonical.timeLimitSec : null);
+      if (mode === 'exam' && canonical.timeLimitSec) {
+        const deadline = createExamDeadlineMs(canonical.timeLimitSec, Date.now());
+        examDeadlineMsRef.current = deadline;
+        setTimeLeftSec(getRemainingSeconds(deadline));
+      } else {
+        examDeadlineMsRef.current = null;
+        setTimeLeftSec(null);
+      }
       setActiveQuizId(quizId);
       setScreen('quiz');
       if (notify) onQuizChange?.(quizId);
@@ -410,8 +436,39 @@ export function QuizPage({
     [resetSession, onQuizChange]
   );
 
+  // Separate route hydration (initialQuizId changes) from parent callback rerenders (F-01).
   useEffect(() => {
+    const normalizedRoute = initialQuizId ?? null;
+    if (lastHydratedRouteRef.current === normalizedRoute) return;
+    lastHydratedRouteRef.current = normalizedRoute;
+
     if (initialQuizId && findQuiz(initialQuizId)) {
+      const saved = loadPersistedQuizSession(initialQuizId);
+      if (saved && (Object.keys(saved.answers).length > 0 || saved.questionIndex > 0)) {
+        const canonical = findQuiz(initialQuizId)!;
+        const stillValidDeadline =
+          saved.sessionMode === 'exam' && saved.deadlineMs !== null
+            ? getRemainingSeconds(saved.deadlineMs)
+            : null;
+        if (saved.sessionMode !== 'exam' || (stillValidDeadline !== null && stillValidDeadline > 0)) {
+          resetSession();
+          setSelectedBook((canonical.bookNumber as BookTab | undefined) ?? 5);
+          setActiveVariant(saved.variant);
+          setSessionMode(saved.sessionMode);
+          setQuestionIndex(saved.questionIndex);
+          setAnswers(saved.answers);
+          setCheckedIds(saved.checkedIds);
+          setScramblePicks(saved.scramblePicks);
+          setAudioPlays(saved.audioPlays);
+          startedAtRef.current = saved.startedAtMs;
+          examDeadlineMsRef.current = saved.deadlineMs;
+          setTimeLeftSec(stillValidDeadline);
+          setActiveQuizId(initialQuizId);
+          setScreen('quiz');
+          return;
+        }
+        clearPersistedQuizSession(initialQuizId);
+      }
       startQuiz(initialQuizId, undefined, false);
     } else if (initialQuizId === undefined) {
       stopAudio();
@@ -428,15 +485,40 @@ export function QuizPage({
     }
   }, [initialBook, initialQuizId, screen]);
 
-  // Clear any pending inline submit confirmation when navigating to another question.
+  // Clear pending inline confirmations & audio error when navigating to another question.
   useEffect(() => {
     setConfirmSubmit(false);
+    setConfirmAbandon(false);
+    setAudioError(null);
   }, [questionIndex]);
 
   useEffect(() => {
     if (screen === 'list') return;
     scrollToTop();
+    if (screen === 'quiz') {
+      const frame = window.requestAnimationFrame(() => {
+        questionHeadingRef.current?.focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
   }, [questionIndex, screen]);
+
+  // Persist in-progress quiz session to sessionStorage for safe reload recovery.
+  useEffect(() => {
+    if (screen !== 'quiz' || !activeQuizId) return;
+    savePersistedQuizSession({
+      quizId: activeQuizId,
+      variant: activeVariant,
+      sessionMode,
+      questionIndex,
+      answers,
+      checkedIds,
+      scramblePicks,
+      audioPlays,
+      startedAtMs: startedAtRef.current,
+      deadlineMs: examDeadlineMsRef.current,
+    });
+  }, [screen, activeQuizId, activeVariant, sessionMode, questionIndex, answers, checkedIds, scramblePicks, audioPlays]);
 
   const activeQuiz = useMemo(
     () => findQuizVariant(activeQuizId ?? undefined, activeVariant),
@@ -459,14 +541,23 @@ export function QuizPage({
     return () => onFocusModeChange?.(false);
   }, [focusedStudy, onFocusModeChange]);
 
-  // Exam mode countdown timer (stops on results/list screens).
-  const timerActive = screen === 'quiz' && examMode && timeLeftSec !== null;
+  // Exam mode absolute-deadline countdown (immune to background tab throttling).
+  const timerActive = screen === 'quiz' && examMode && examDeadlineMsRef.current !== null;
   useEffect(() => {
     if (!timerActive) return;
-    const id = window.setInterval(() => {
-      setTimeLeftSec((prev) => (prev === null ? prev : Math.max(0, prev - 1)));
-    }, 1000);
-    return () => window.clearInterval(id);
+    const syncRemaining = () => {
+      if (examDeadlineMsRef.current === null) return;
+      setTimeLeftSec(getRemainingSeconds(examDeadlineMsRef.current));
+    };
+    syncRemaining();
+    const id = window.setInterval(syncRemaining, 1000);
+    document.addEventListener('visibilitychange', syncRemaining);
+    window.addEventListener('focus', syncRemaining);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', syncRemaining);
+      window.removeEventListener('focus', syncRemaining);
+    };
   }, [timerActive]);
 
   const isCorrect = useMemo(() => {
@@ -495,25 +586,14 @@ export function QuizPage({
   }, [question, currentAnswer]);
 
   const hskBreakdown = useMemo(() => {
-    if (!activeQuiz || !activeQuiz.timeLimitSec) return null;
+    if (!activeQuiz || !isHskMockQuiz(activeQuiz)) return null;
     return computeHskScoreBreakdown(activeQuiz.questions, answers);
   }, [activeQuiz, answers]);
 
   const canCheck = useMemo(() => {
     if (!question || isChecked || examMode) return false;
-    if (question.kind === 'scramble') {
-      return (question.chunks?.length ?? 0) > 0 && picks.length === (question.chunks?.length ?? 0);
-    }
-    if (question.kind === 'matching') {
-      const pairs = question.pairs ?? [];
-      const map = parseMatchingAnswer(answers[question.id] ?? '');
-      return (
-        pairs.length > 0 &&
-        pairs.every((p) => typeof map[p.id] === 'string' && map[p.id].trim().length > 0)
-      );
-    }
-    return currentAnswer.trim().length > 0;
-  }, [question, isChecked, examMode, picks, currentAnswer, answers]);
+    return isQuestionAnswered(question, answers[question.id], picks);
+  }, [question, isChecked, examMode, picks, answers]);
 
   const stats = useMemo(() => {
     const totalAttempts = attempts.length;
@@ -532,8 +612,10 @@ export function QuizPage({
 
   const examAnsweredCount = useMemo(() => {
     if (!activeQuiz) return 0;
-    return activeQuiz.questions.filter((q) => (answers[q.id] ?? '').trim().length > 0).length;
-  }, [activeQuiz, answers]);
+    return activeQuiz.questions.filter((q) =>
+      isQuestionAnswered(q, answers[q.id], scramblePicks[q.id])
+    ).length;
+  }, [activeQuiz, answers, scramblePicks]);
 
   const missedQuestions = useMemo(() => {
     if (!activeQuiz || !result) return [];
@@ -557,20 +639,33 @@ export function QuizPage({
   // ---------------------------------------------------------------- handlers
   const handlePlayAudio = async () => {
     if (!question?.audioText) return;
+    const policy = getExamPolicy(question, examMode);
+    if (!policy.allowAudio) return;
     const limit = examMode ? question.maxAudioPlays : undefined;
     const used = audioPlays[question.id] ?? 0;
     if (limit !== undefined && used >= limit) return;
-    if (limit !== undefined) {
-      setAudioPlays((prev) => ({ ...prev, [question.id]: (prev[question.id] ?? 0) + 1 }));
-    }
     const runId = audioRunRef.current + 1;
     audioRunRef.current = runId;
+    setAudioError(null);
     setSpeaking(true);
+    let charged = false;
     try {
       await playMandarinAudio({
         text: question.audioText,
         voice: settings.voiceGender,
         rate: 0.95,
+        onStart: () => {
+          // Charge play count ONLY after playback genuinely begins (F-10).
+          if (limit !== undefined && !charged && audioRunRef.current === runId) {
+            charged = true;
+            setAudioPlays((prev) => ({ ...prev, [question.id]: (prev[question.id] ?? 0) + 1 }));
+          }
+        },
+        onError: (_code, message) => {
+          if (audioRunRef.current === runId) {
+            setAudioError(message || 'Audio playback failed. Tap Retry to try again.');
+          }
+        },
       });
     } finally {
       if (audioRunRef.current === runId) setSpeaking(false);
@@ -674,14 +769,8 @@ export function QuizPage({
 
   const handlePinyinModeChange = (mode: PinyinInputMode) => {
     if (!question || isChecked) return;
+    // Preserve existing answers when toggling between Type and Write input modes (F-09).
     setPinyinModes((prev) => ({ ...prev, [question.id]: mode }));
-    setAnswers((prev) => ({ ...prev, [question.id]: '' }));
-    setStrokeSummaries((prev) => {
-      if (!(question.id in prev)) return prev;
-      const next = { ...prev };
-      delete next[question.id];
-      return next;
-    });
   };
 
   const handleStrokeComplete = (q: QuizQuestion, sum: StrokeQuizSummary) => {
@@ -765,6 +854,8 @@ export function QuizPage({
           : 'Results shown, but saving the attempt failed.'
       );
     } finally {
+      clearPersistedQuizSession(activeQuiz.id);
+      examDeadlineMsRef.current = null;
       submittingRef.current = false;
       setSaving(false);
       setScreen('results');
@@ -814,10 +905,19 @@ export function QuizPage({
     void finishQuiz();
   };
 
-  const handleBackToList = () => {
+  const handleBackToList = (force = false) => {
+    const hasProgress = screen === 'quiz' && examAnsweredCount > 0;
+    if (hasProgress && !force && !confirmAbandon) {
+      setConfirmAbandon(true);
+      return;
+    }
+    if (activeQuizId && screen === 'quiz') {
+      clearPersistedQuizSession(activeQuizId);
+    }
     stopAudio();
     resetSession();
     setActiveQuizId(null);
+    lastHydratedRouteRef.current = null;
     setScreen('list');
     onQuizChange?.(undefined);
     scrollToTop();
@@ -825,27 +925,28 @@ export function QuizPage({
 
   const handleAddMissedToFsrs = async () => {
     if (missedLexemeIds.length === 0) return;
+    const added = new Set<string>(addedFsrsIds);
+    let enrolledCount = 0;
     for (const lexemeId of missedLexemeIds) {
-      await trackWordTap(lexemeId);
+      const res = await enrollLexemeIfMissing(lexemeId, { requestReview: true });
+      if (res.lexemeId) {
+        added.add(res.lexemeId);
+        enrolledCount += 1;
+      }
     }
-    setFsrsAdded(missedLexemeIds.length);
-    setAddedFsrsIds(new Set(missedLexemeIds));
+    setFsrsAdded(enrolledCount);
+    setAddedFsrsIds(added);
     onRefreshData();
   };
 
-  const handleToggleMissedFsrs = async (lexemeId: string) => {
-    if (addedFsrsIds.has(lexemeId)) {
-      setAddedFsrsIds((prev) => {
-        const next = new Set(prev);
-        next.delete(lexemeId);
-        return next;
-      });
-      return;
-    }
-    await trackWordTap(lexemeId);
+  const handleAddSingleMissedToFsrs = async (lexemeId: string) => {
+    if (addedFsrsIds.has(lexemeId)) return;
+    const res = await enrollLexemeIfMissing(lexemeId, { requestReview: true });
+    if (!res.lexemeId) return;
     setAddedFsrsIds((prev) => {
       const next = new Set(prev);
       next.add(lexemeId);
+      next.add(res.lexemeId!);
       return next;
     });
     onRefreshData();
@@ -859,7 +960,7 @@ export function QuizPage({
       quizId: activeQuiz.id,
       questionId: q.id,
       quizTitle: activeQuiz.title,
-      prompt: q.promptZh ? `${q.promptZh}: ${q.prompt}` : q.prompt,
+      prompt: `[v${activeVariant + 1}] ${q.promptZh ? `${q.promptZh}: ${q.prompt}` : q.prompt}`,
       createdAt: new Date().toISOString(),
     });
     setFlags(await listItemFlags());
@@ -1536,22 +1637,25 @@ export function QuizPage({
     const tone = scoreTone(result.scorePct);
     const attemptNumber = activeQuizAttempts.length;
     const bestScore = stats.bestByQuiz.get(activeQuiz.id) ?? result.scorePct;
-    const isHskMock = Boolean(activeQuiz.timeLimitSec);
+    const isHskMock = isHskMockQuiz(activeQuiz);
     const reviewQuestions = reviewScope === 'all' ? activeQuiz.questions : missedQuestions;
+    const isBook5Lesson =
+      activeQuiz.kind === 'lesson' &&
+      (activeQuiz.bookNumber === undefined || activeQuiz.bookNumber === 5);
 
     return (
       <div className="max-w-[640px] mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
-            onClick={handleBackToList}
+            onClick={() => handleBackToList(true)}
             className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             All quizzes
           </button>
           <div className="flex flex-wrap gap-2">
-            {activeQuiz.kind === 'lesson' && onOpenReader && activeQuiz.lessonId && (
+            {isBook5Lesson && onOpenReader && activeQuiz.lessonId && (
               <button
                 type="button"
                 onClick={() => onOpenReader(activeQuiz.lessonId!)}
@@ -1684,7 +1788,7 @@ export function QuizPage({
             )}
             <button
               type="button"
-              onClick={handleBackToList}
+              onClick={() => handleBackToList(true)}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-11 rounded-xl border border-[var(--border)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
             >
               <ListChecks className="w-3.5 h-3.5" />
@@ -2019,19 +2123,21 @@ export function QuizPage({
                     )}
                     <p className="text-sm leading-relaxed text-[var(--ink)]">{q.explanation}</p>
                     {!ok && q.lexemeId && (
-                      <label className="inline-flex items-center gap-2 min-h-[44px] cursor-pointer text-xs font-medium text-[var(--ink)]">
-                        <input
-                          type="checkbox"
-                          checked={addedFsrsIds.has(q.lexemeId)}
-                          onChange={() => void handleToggleMissedFsrs(q.lexemeId!)}
-                          className="w-4 h-4 rounded accent-[var(--accent)]"
-                        />
+                      <button
+                        type="button"
+                        disabled={addedFsrsIds.has(q.lexemeId)}
+                        onClick={() => void handleAddSingleMissedToFsrs(q.lexemeId!)}
+                        className={`inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-xl border text-xs font-semibold transition-colors ${
+                          addedFsrsIds.has(q.lexemeId)
+                            ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)] cursor-default'
+                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+                        }`}
+                      >
+                        <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
-                          {addedFsrsIds.has(q.lexemeId)
-                            ? 'Added to FSRS (Learning)'
-                            : 'Add missed word to FSRS'}
+                          {addedFsrsIds.has(q.lexemeId) ? 'Added to FSRS ✓' : 'Add to FSRS'}
                         </span>
-                      </label>
+                      </button>
                     )}
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
                       <span className="text-[0.6875rem] text-[var(--ink-muted)]">
@@ -2069,7 +2175,7 @@ export function QuizPage({
         <p className="text-sm text-[var(--ink-muted)]">Quiz session ended.</p>
         <button
           type="button"
-          onClick={handleBackToList}
+          onClick={() => handleBackToList(true)}
           className="px-4 py-2.5 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold"
         >
           Back to all quizzes
@@ -2084,13 +2190,14 @@ export function QuizPage({
   const selectedLeftId = matchingSelected[question.id] ?? null;
   const pinyinMode: PinyinInputMode = pinyinModes[question.id] ?? 'type';
   const strokeSummary = strokeSummaries[question.id];
+  const questionPolicy = getExamPolicy(question, examMode);
   const audioLimit = examMode ? question.maxAudioPlays : undefined;
   const audioUsed = audioPlays[question.id] ?? 0;
   const audioExhausted = audioLimit !== undefined && audioUsed >= audioLimit;
   const answeredCount = examMode ? examAnsweredCount : questionIndex + (isChecked ? 1 : 0);
   const progressPct = totalQuestions > 0 ? Math.round((answeredCount / totalQuestions) * 100) : 0;
-  const hintVisible = Boolean(hintOpen[question.id]);
-  const showHintButton = Boolean(question.hint) && !isChecked;
+  const hintVisible = questionPolicy.allowHint && Boolean(hintOpen[question.id]);
+  const showHintButton = questionPolicy.allowHint && Boolean(question.hint) && !isChecked;
   const zaojuHanziCount = countHanzi(currentAnswer);
   const zaojuMinChars = question.zaojuMinChars ?? 6;
   const detailIsPrompt = question.kind === 'pinyin-to-hanzi' || question.kind === 'stroke';
@@ -2112,7 +2219,7 @@ export function QuizPage({
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
-                onClick={handleBackToList}
+                onClick={() => handleBackToList(false)}
                 aria-label="Exit exam"
                 className="w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center shrink-0 transition-colors"
               >
@@ -2211,7 +2318,7 @@ export function QuizPage({
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={handleBackToList}
+              onClick={() => handleBackToList(false)}
               aria-label="Close quiz"
               className="w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] inline-flex items-center justify-center shrink-0 transition-colors"
             >
@@ -2266,40 +2373,48 @@ export function QuizPage({
         </div>
       )}
 
-          {/* Exam Mode question navigator pills */}
-          {examMode && (
+          {/* Confirm abandon quiz inline banner */}
+          {confirmAbandon && (
             <div
-              className="flex flex-wrap items-center gap-1.5"
-              role="group"
-              aria-label="Exam question navigator"
+              role="alertdialog"
+              aria-label="Leave quiz confirmation"
+              className="rounded-xl border border-[var(--amber)] bg-[var(--amber-soft)] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink)]"
             >
-              {activeQuiz.questions.map((q, idx) => {
-                const answered = (answers[q.id] ?? '').trim().length > 0;
-                const current = idx === questionIndex;
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => goToQuestion(idx)}
-                    data-quiz-nav={idx}
-                    data-quiz-answered={answered ? 'true' : 'false'}
-                    aria-label={`Question ${idx + 1}: ${answered ? 'answered' : 'unanswered'}${
-                      current ? ' (current)' : ''
-                    }`}
-                    aria-current={current ? 'step' : undefined}
-                    className={`min-w-11 min-h-11 px-2 rounded-xl border text-xs font-mono font-semibold transition-colors ${
-                      current
-                        ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                        : answered
-                          ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--accent)]'
-                    }`}
-                  >
-                    {idx + 1}
-                  </button>
-                );
-              })}
+              <span className="font-medium">
+                Leave this quiz? Your {formatCount(examAnsweredCount)} saved answer
+                {examAnsweredCount === 1 ? '' : 's'} will be cleared.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmAbandon(false)}
+                  className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] font-semibold"
+                >
+                  Keep going
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBackToList(true)}
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--seal-fill)] text-white font-semibold"
+                >
+                  Leave quiz
+                </button>
+              </div>
             </div>
+          )}
+
+          {/* Compact mobile/tablet question map + clean desktop navigator */}
+          {examMode && (
+            <ExamQuestionMap
+              items={activeQuiz.questions.map((q, idx) => ({
+                id: q.id,
+                index: idx,
+                answered: isQuestionAnswered(q, answers[q.id], scramblePicks[q.id]),
+              }))}
+              currentIndex={questionIndex}
+              examMode={examMode}
+              onSelect={goToQuestion}
+            />
           )}
 
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_280px] gap-5 items-start">
@@ -2330,9 +2445,15 @@ export function QuizPage({
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
                   {question.skill}
                 </span>
-                <h1 className="text-lg sm:text-xl font-bold mt-2.5 leading-snug">{question.prompt}</h1>
+                <h1
+                  ref={questionHeadingRef}
+                  tabIndex={-1}
+                  className="text-lg sm:text-xl font-bold mt-2.5 leading-snug outline-none"
+                >
+                  {question.prompt}
+                </h1>
               </div>
-              {question.audioText && (
+              {question.audioText && questionPolicy.allowAudio && (
                 <div className="shrink-0 flex flex-col items-end gap-1">
                   <button
                     type="button"
@@ -2356,18 +2477,36 @@ export function QuizPage({
                       {speaking ? 'Playing…' : audioExhausted ? 'No plays left' : 'Listen'}
                     </span>
                   </button>
-              {audioLimit !== undefined && (
-                <span
-                  className={`text-[0.6875rem] font-mono ${
-                    audioExhausted ? 'text-[var(--seal-text)] font-semibold' : 'text-[var(--ink-muted)]'
-                  }`}
-                >
-                  Plays left: {Math.max(0, audioLimit - audioUsed)} / {audioLimit}
-                </span>
+                  {audioLimit !== undefined && (
+                    <span
+                      className={`text-[0.6875rem] font-mono ${
+                        audioExhausted ? 'text-[var(--seal-text)] font-semibold' : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      Plays left: {Math.max(0, audioLimit - audioUsed)} / {audioLimit}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
+
+            {audioError && questionPolicy.allowAudio && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--seal)]/40 bg-[var(--seal-soft)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--seal-text)]"
+              >
+                <span>{audioError}</span>
+                {!audioExhausted && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePlayAudio()}
+                    className="min-h-[44px] px-3 rounded-xl bg-[var(--seal-fill)] text-white font-semibold"
+                  >
+                    Retry audio
+                  </button>
+                )}
+              </div>
+            )}
 
         {/* Passage context (reading comprehension) */}
         {question.passageText && (
@@ -2523,7 +2662,7 @@ export function QuizPage({
                       data-quiz-option={idx}
                       disabled={isChecked}
                       aria-pressed={selected}
-                      aria-label={`Picture option ${String.fromCharCode(65 + idx)}`}
+                      aria-label={neutralPictureOptionLabel(idx, visual?.category)}
                       onClick={() => handleSelectOption(opt)}
                       className={`relative flex flex-col items-center justify-center gap-2 px-3 py-4 min-h-[88px] rounded-2xl border-2 transition-colors disabled:cursor-default ${
                         isRightOption
@@ -2883,6 +3022,7 @@ export function QuizPage({
                     setAnswers((prev) => ({ ...prev, [question.id]: e.target.value }))
                   }
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       if (examMode) {
@@ -2914,6 +3054,7 @@ export function QuizPage({
                   word={question.answer}
                   theme={settings.theme}
                   mode="recall"
+                  examMode={examMode}
                   maskTargetChars
                   size={isXlViewport ? 312 : 208}
                   disabled={isChecked}
@@ -2937,6 +3078,7 @@ export function QuizPage({
               word={question.strokeTarget ?? question.answer}
               theme={settings.theme}
               mode="recall"
+              examMode={examMode}
               maskTargetChars
               size={isXlViewport ? 312 : 216}
               disabled={isChecked}
@@ -2983,6 +3125,7 @@ export function QuizPage({
                 setAnswers((prev) => ({ ...prev, [question.id]: e.target.value }))
               }
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   if (examMode) {
@@ -3274,7 +3417,11 @@ export function QuizPage({
               {activeQuiz.questions.map((qItem, idx) => {
                 const isCurrent = idx === questionIndex;
                 const isItemChecked = !examMode && Boolean(checkedIds[qItem.id]);
-                const isItemAnswered = (answers[qItem.id] ?? '').trim().length > 0;
+                const isItemAnswered = isQuestionAnswered(
+                  qItem,
+                  answers[qItem.id],
+                  scramblePicks[qItem.id]
+                );
                 const isItemCorrect = isItemChecked && Boolean(checkedOutcomes[qItem.id]);
                 const stateLabel = isItemChecked
                   ? isItemCorrect

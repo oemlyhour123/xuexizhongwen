@@ -130,12 +130,33 @@ export function lintZaojuSentence(input: string, targetWord?: string): LintIssue
   // 1. Target word inclusion check
   if (targetWord && !text.includes(targetWord)) {
     issues.push({
-      severity: 'tip',
+      severity: 'error',
       ruleId: 'missing-target',
       span: targetWord,
       message: `Include the target word “${targetWord}” in your sentence.`,
       suggestion: `Make sure “${targetWord}” appears naturally in your sentence.`,
     });
+  }
+
+  // 1b. Meaningless repeated-target-only / minimal non-target content check
+  if (targetWord && text.includes(targetWord)) {
+    const strippedTarget = text.split(targetWord).join('');
+    const nonTargetHanzi = strippedTarget.match(/\p{Script=Han}/gu) ?? [];
+    const uniqueNonTarget = new Set(nonTargetHanzi);
+    const totalHanzi = text.match(/\p{Script=Han}/gu)?.length ?? 0;
+    const occurrences = text.split(targetWord).length - 1;
+    if (
+      totalHanzi >= 4 &&
+      (uniqueNonTarget.size < 2 || (occurrences >= 2 && nonTargetHanzi.length < 2))
+    ) {
+      issues.push({
+        severity: 'error',
+        ruleId: 'repeated-target-filler',
+        span: text,
+        message: `Repeating “${targetWord}” does not form a meaningful sentence.`,
+        suggestion: `Write a complete clause around “${targetWord}” with a subject and predicate.`,
+      });
+    }
   }
 
   // 2. Measure word misuse: [这/那/一/几/每/两/三/四/五/六/七/八/九/十] + 个 + Specific Noun
@@ -188,15 +209,15 @@ export function lintZaojuSentence(input: string, targetWord?: string): LintIssue
     });
   }
 
-  // 5. 多 + 去 (L1 "go often" -> 常常去)
+  // 5. 多 + V (context-dependent: advice like "请多吃水果，少吃糖。" is completely valid!)
   const duoQuMatch = text.match(/多(去|来|吃|看|买)/);
   if (duoQuMatch) {
     issues.push({
-      severity: 'error',
+      severity: 'tip',
       ruleId: 'frequency-duo-vs-changchang',
       span: duoQuMatch[0],
-      message: `Use “常常${duoQuMatch[1]}” for habitual frequency ("often"), rather than “多${duoQuMatch[1]}” (which usually gives advice like "eat more").`,
-      suggestion: `Change “${duoQuMatch[0]}” to “常常${duoQuMatch[1]}”.`,
+      message: `Tip: “多${duoQuMatch[1]}” is natural for advice ("eat/do more"). If you meant habitual frequency ("often"), use “常常${duoQuMatch[1]}”.`,
+      suggestion: `Keep “${duoQuMatch[0]}” for advice, or use “常常${duoQuMatch[1]}” for frequency.`,
     });
   }
 

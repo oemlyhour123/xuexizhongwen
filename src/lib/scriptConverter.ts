@@ -190,3 +190,39 @@ export function toTraditional(text: string): string {
 export function formatScript(text: string, mode: ScriptMode): string {
   return mode === 'traditional' ? toTraditional(text) : text;
 }
+
+/**
+ * Converts a sequence of token texts at the full-sentence level so cross-token
+ * phrase overrides (e.g. ["一", "只", "兔子"] or ["一只", "兔子"] -> "一隻兔子")
+ * convert accurately, then slices the 1:1 result back to each token's span.
+ */
+export function convertTokensToScript<T extends { text: string }>(
+  tokens: readonly T[],
+  mode: ScriptMode
+): string[] {
+  if (mode !== 'traditional' || tokens.length === 0) {
+    return tokens.map((t) => t.text);
+  }
+  const joined = tokens.map((t) => t.text).join('');
+  const converted = toTraditional(joined);
+  // All phrase overrides and char mappings preserve UTF-16 code unit length 1:1;
+  // guard with code-point fallback if a length mismatch ever occurs.
+  if (converted.length === joined.length) {
+    const out: string[] = [];
+    let cursor = 0;
+    for (const tok of tokens) {
+      out.push(converted.slice(cursor, cursor + tok.text.length));
+      cursor += tok.text.length;
+    }
+    return out;
+  }
+  const cps = Array.from(converted);
+  const out: string[] = [];
+  let cursor = 0;
+  for (const tok of tokens) {
+    const len = Array.from(tok.text).length;
+    out.push(cps.slice(cursor, cursor + len).join(''));
+    cursor += len;
+  }
+  return out;
+}

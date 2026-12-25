@@ -1,10 +1,10 @@
-import HanziWriter from 'hanzi-writer';
-import { ArrowRight, CheckCircle2, Lightbulb, PenTool, Play, RotateCcw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Lightbulb, Loader2, PenTool, Play, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getHanziLexemeId } from '../data/curriculum.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import { recordStrokePracticeResult, type AppSettings } from '../lib/db.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
+import { createHanziWriterHost, type HanziWriterHost } from '../lib/hanziWriterHost.ts';
 import {
   computeResponsiveCanvasSize,
   getStrokeDrawingWidth,
@@ -37,6 +37,8 @@ export interface GuidedTraceStepProps {
   onAdvance: () => void;
 }
 
+type StepPhase = 'drawing' | 'saving' | 'saved' | 'save-error' | 'load-error';
+
 const PALETTE = {
   light: { stroke: '#1F1E1C', outline: '#C8BEB0', radical: '#B83B28', drawing: '#2E6F5E' },
   dark: { stroke: '#F2EDE4', outline: '#4A443B', radical: '#F09080', drawing: '#66C4A8' },
@@ -61,18 +63,20 @@ export function GuidedTraceStep({
   const [currentStrokeIdx, setCurrentStrokeIdx] = useState(0);
   const [mistakes, setMistakes] = useState(0);
   const [hintsUsed, setHintsUsed] = useState(0);
-  const [done, setDone] = useState(false);
+  const [phase, setPhase] = useState<StepPhase>('drawing');
   const [showRecallGuide, setShowRecallGuide] = useState(false);
-  const [canvasSize, setCanvasSize] = useState(280);
+  const [canvasSize, setCanvasSize] = useState(260);
   const [statusText, setStatusText] = useState('');
   const [savedInterval, setSavedInterval] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [quizNonce, setQuizNonce] = useState(0);
   const [penOnly, setPenOnly] = useState<boolean>(() => readPenOnlyPreference());
-  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const done = phase === 'saving' || phase === 'saved' || phase === 'save-error';
 
   const canvasBoxRef = useRef<HTMLDivElement>(null);
   const writerElRef = useRef<HTMLDivElement>(null);
-  const writerRef = useRef<HanziWriter | null>(null);
+  const hostRef = useRef<HanziWriterHost | null>(null);
   const runIdRef = useRef(0);
   const paletteRef = useRef(palette);
   paletteRef.current = palette;
@@ -84,7 +88,7 @@ export function GuidedTraceStep({
   const strokeCountRef = useRef(0);
   const mistakesRef = useRef(0);
   const hintsRef = useRef(0);
-  const canvasSizeRef = useRef(280);
+  const canvasSizeRef = useRef(260);
   const startQuizRef = useRef<(startStrokeNum?: number, leniencyOverride?: number) => void>(() => {});
   const latestRef = useRef({ item, contextWord, voiceGender, desiredRetention, onRecallSaved });
   latestRef.current = { item, contextWord, voiceGender, desiredRetention, onRecallSaved };
@@ -120,7 +124,7 @@ export function GuidedTraceStep({
   }, []);
 
   useEffect(() => {
-    const w = writerRef.current;
+    const w = hostRef.current?.getWriter();
     if (!w) return;
     void w.updateColor('strokeColor', palette.stroke, { duration: 120 });
     void w.updateColor('outlineColor', palette.outline, { duration: 120 });
@@ -130,22 +134,64 @@ export function GuidedTraceStep({
   }, [isDark, palette]);
 
   useEffect(() => {
+    return () => {
+      hostRef.current?.dispose();
+      hostRef.current = null;
+    };
+  }, []);
+
+  const persistRecallResult = useCallback(async (runId: number) => {
+    const latest = latestRef.current;
+    setPhase('saving');
+    setErrorMessage(null);
+    setStatusText('Saving writing progress…');
+    try {
+      const res = await recordStrokePracticeResult(
+        getHanziLexemeId(latest.item),
+        mistakesRef.current,
+        1,
+        hintsRef.current,
+        latest.desiredRetention
+      );
+      if (runIdRef.current !== runId) return;
+      setSavedInterval(res.nextInterval);
+      setPhase('saved');
+      setStatusText('Recall complete ✓');
+      latestRef.current.onRecallSaved?.({
+        char: latest.item.char,
+        pinyin: latest.item.pinyin,
+        gloss: latest.item.gloss,
+        mistakes: mistakesRef.current,
+        hintsUsed: hintsRef.current,
+        nextInterval: res.nextInterval,
+      });
+    } catch (err) {
+      if (runIdRef.current !== runId) return;
+      const msg =
+        err instanceof Error ? err.message : 'Progress could not be saved to local storage.';
+      setErrorMessage(msg);
+      setPhase('save-error');
+      setStatusText('Could not save progress. Retry or skip without saving.');
+    }
+  }, []);
+
+  useEffect(() => {
     const el = writerElRef.current;
     if (!el) return;
     const runId = ++runIdRef.current;
     const currentPalette = paletteRef.current;
     const box = canvasBoxRef.current;
-    const initialSize = computeResponsiveCanvasSize(box?.clientWidth ?? canvasSizeRef.current, 320, 180);
+    const initialSize = computeResponsiveCanvasSize(box?.clientWidth ?? canvasSizeRef.current, 280, 180);
 
     setMedians(null);
     setStrokeCount(0);
     setCurrentStrokeIdx(0);
     setMistakes(0);
     setHintsUsed(0);
-    setDone(false);
+    setPhase('drawing');
     setShowRecallGuide(false);
     setSavedInterval(null);
-    setLoadError(null);
+    setErrorMessage(null);
     setStatusText(
       kind === 'trace'
         ? 'Trace each stroke in order.'
@@ -158,7 +204,11 @@ export function GuidedTraceStep({
     mistakesRef.current = 0;
     hintsRef.current = 0;
 
-    const writer = HanziWriter.create(el, item.char, {
+    if (!hostRef.current) {
+      hostRef.current = createHanziWriterHost(el);
+    }
+
+    const writer = hostRef.current.ensure(item.char, {
       width: initialSize,
       height: initialSize,
       padding: 16,
@@ -183,25 +233,27 @@ export function GuidedTraceStep({
           },
           (err) => {
             if (runIdRef.current === runId) {
-              setLoadError('Could not load stroke data for this character.');
+              setErrorMessage(
+                err instanceof Error ? err.message : 'Offline stroke data is unavailable for this character.'
+              );
+              setPhase('load-error');
+              setStatusText('Stroke data unavailable.');
             }
             onError(err);
           }
         );
       },
     });
-    writerRef.current = writer;
 
     const startQuiz = (startStrokeNum = 0, leniencyOverride?: number) => {
-      const w = writerRef.current;
-      if (!w || runIdRef.current !== runId) return;
+      if (runIdRef.current !== runId) return;
       const leniency = leniencyOverride ?? getStrokeLeniency(pointerTypeRef.current);
       activeQuizLeniencyRef.current = leniency;
       strokeIdxRef.current = startStrokeNum;
       setCurrentStrokeIdx(startStrokeNum);
       quizActiveRef.current = true;
-      w.cancelQuiz();
-      const started = w.quiz({
+      writer.cancelQuiz();
+      const started = writer.quiz({
         leniency,
         quizStartStrokeNum: startStrokeNum,
         showHintAfterMisses: false,
@@ -221,14 +273,13 @@ export function GuidedTraceStep({
           if (kind === 'recall' && data.mistakesOnStroke >= 3) setShowRecallGuide(true);
           setStatusText(`Stroke ${data.strokeNum + 1} — try again (${data.mistakesOnStroke})`);
         },
-        onComplete: async (_summary) => {
+        onComplete: () => {
           if (runIdRef.current !== runId) return;
           quizActiveRef.current = false;
           const totalMistakes = mistakesRef.current;
           const totalStrokes = strokeCountRef.current;
           strokeIdxRef.current = totalStrokes;
           setCurrentStrokeIdx(totalStrokes);
-          setDone(true);
           const latest = latestRef.current;
           void playMandarinAudio({
             text: latest.contextWord,
@@ -236,31 +287,9 @@ export function GuidedTraceStep({
             silentOnAutoplayBlock: true,
           });
           if (kind === 'recall') {
-            setStatusText('Saving writing progress…');
-            try {
-              const res = await recordStrokePracticeResult(
-                getHanziLexemeId(latest.item),
-                totalMistakes,
-                1,
-                hintsRef.current,
-                latest.desiredRetention
-              );
-              if (runIdRef.current !== runId) return;
-              setSavedInterval(res.nextInterval);
-              setStatusText('Recall complete ✓');
-              latestRef.current.onRecallSaved?.({
-                char: latest.item.char,
-                pinyin: latest.item.pinyin,
-                gloss: latest.item.gloss,
-                mistakes: totalMistakes,
-                hintsUsed: hintsRef.current,
-                nextInterval: res.nextInterval,
-              });
-            } catch {
-              if (runIdRef.current !== runId) return;
-              setStatusText('Recall complete — progress could not be saved.');
-            }
+            void persistRecallResult(runId);
           } else {
+            setPhase('saved');
             setStatusText(
               `Trace complete ✓ (${totalMistakes} ${totalMistakes === 1 ? 'mistake' : 'mistakes'})`
             );
@@ -278,11 +307,9 @@ export function GuidedTraceStep({
       if (runIdRef.current === runId) runIdRef.current += 1;
       if (startQuizRef.current === startQuiz) startQuizRef.current = () => {};
       quizActiveRef.current = false;
-      writer.cancelQuiz();
-      writerRef.current = null;
-      el.innerHTML = '';
+      hostRef.current?.cancel();
     };
-  }, [item.char, kind, quizNonce]);
+  }, [item.char, kind, quizNonce, persistRecallResult]);
 
   useEffect(() => {
     const box = canvasBoxRef.current;
@@ -294,10 +321,10 @@ export function GuidedTraceStep({
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
-        const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, 320, 180);
+        const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, 280, 180);
         if (Math.abs(nextSize - canvasSizeRef.current) < 4) return;
         canvasSizeRef.current = nextSize;
-        writerRef.current?.updateDimensions({ width: nextSize, height: nextSize, padding: 16 });
+        hostRef.current?.getWriter()?.updateDimensions({ width: nextSize, height: nextSize, padding: 16 });
         setCanvasSize(nextSize);
       }, 120);
     });
@@ -351,8 +378,8 @@ export function GuidedTraceStep({
   }, []);
 
   const handleHintStroke = useCallback(() => {
-    const w = writerRef.current;
-    if (!w || done) return;
+    const w = hostRef.current?.getWriter();
+    if (!w || done || phase === 'load-error') return;
     setShowRecallGuide(true);
     const idx = strokeIdxRef.current;
     if (kind === 'recall') {
@@ -361,11 +388,11 @@ export function GuidedTraceStep({
       setStatusText(`Hint shown for stroke ${idx + 1}`);
     }
     void w.highlightStroke(idx);
-  }, [done, kind]);
+  }, [done, kind, phase]);
 
   const handleAnimate = useCallback(() => {
-    const w = writerRef.current;
-    if (!w || done) return;
+    const w = hostRef.current?.getWriter();
+    if (!w || done || phase === 'load-error') return;
     const runId = runIdRef.current;
     quizActiveRef.current = false;
     w.cancelQuiz();
@@ -376,17 +403,21 @@ export function GuidedTraceStep({
     setStatusText('Animating stroke order…');
     const started = w.animateCharacter({
       onComplete: (res) => {
-        if (res?.canceled || runIdRef.current !== runId || done) return;
+        if (res?.canceled || runIdRef.current !== runId || phase !== 'drawing') return;
         setStatusText(kind === 'recall' ? 'Now write from memory.' : 'Your turn — trace each stroke.');
         startQuizRef.current(strokeIdxRef.current, getStrokeLeniency(pointerTypeRef.current));
       },
     });
     if (started && typeof started.catch === 'function') started.catch(() => {});
-  }, [done, kind]);
+  }, [done, kind, phase]);
 
   const handleReset = useCallback(() => {
     setQuizNonce((n) => n + 1);
   }, []);
+
+  const handleRetrySave = useCallback(() => {
+    void persistRecallResult(runIdRef.current);
+  }, [persistRecallResult]);
 
   const handleTogglePenOnly = useCallback(() => {
     const next = !penOnlyRef.current;
@@ -396,10 +427,10 @@ export function GuidedTraceStep({
   }, []);
 
   return (
-    <div className="space-y-4">
-      <div className="text-center space-y-1">
-        <p className="font-mono text-sm text-[var(--ink-muted)]">
-          {kind === 'recall' && !done ? item.gloss : `${item.pinyin} · ${item.gloss}`}
+    <div className="space-y-3">
+      <div className="text-center space-y-0.5">
+        <p className="font-mono text-xs sm:text-sm text-[var(--ink-muted)]">
+          {kind === 'recall' && phase !== 'saved' ? item.gloss : `${item.pinyin} · ${item.gloss}`}
         </p>
         <p
           className="text-[0.6875rem] sm:text-xs font-medium text-[var(--ink-muted)]"
@@ -411,7 +442,7 @@ export function GuidedTraceStep({
 
       <div
         ref={canvasBoxRef}
-        className="max-w-[300px] sm:max-w-[320px] w-full aspect-square mx-auto rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden relative shadow-[inset_0_1px_3px_rgba(31,30,28,0.05)]"
+        className="max-w-[260px] sm:max-w-[280px] w-full aspect-square mx-auto rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden relative shadow-[inset_0_1px_3px_rgba(31,30,28,0.05)]"
       >
         <svg
           viewBox="0 0 260 260"
@@ -430,17 +461,38 @@ export function GuidedTraceStep({
           strokeIndex={currentStrokeIdx}
           size={canvasSize}
           padding={16}
-          visible={!done && (kind === 'trace' || showRecallGuide)}
+          visible={phase === 'drawing' && (kind === 'trace' || showRecallGuide)}
         />
+        {phase === 'load-error' && (
+          <div
+            role="alert"
+            className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[var(--bg)]/95 p-4 text-center"
+          >
+            <AlertTriangle className="w-6 h-6 text-[var(--seal-text)]" aria-hidden="true" />
+            <p className="text-xs text-[var(--seal-text)] font-medium">
+              {errorMessage ?? 'Could not load stroke data for this character.'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleReset}
+                className="min-h-[44px] px-3.5 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={onAdvance}
+                className="min-h-[44px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)]"
+              >
+                Skip (no credit)
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      {loadError && (
-        <p role="alert" className="text-center text-xs font-medium text-[var(--seal-text)]">
-          {loadError}
-        </p>
-      )}
-
-      {!done && (
+      {phase === 'drawing' && (
         <div className="flex flex-wrap justify-center gap-2">
           <button
             type="button"
@@ -482,7 +534,49 @@ export function GuidedTraceStep({
         </div>
       )}
 
-      {done && (
+      {phase === 'saving' && (
+        <div className="panel-reveal rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 flex items-center justify-center gap-2 text-sm text-[var(--ink-muted)]">
+          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          <span>Saving writing progress…</span>
+        </div>
+      )}
+
+      {phase === 'save-error' && (
+        <div
+          role="alert"
+          className="panel-reveal rounded-2xl border border-[var(--seal)] bg-[var(--seal-soft)] p-4 space-y-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-[var(--seal-text)]" aria-hidden="true" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-semibold text-[var(--seal-text)]">
+                Could not save writing progress
+              </p>
+              <p className="text-xs text-[var(--seal-text)]">
+                {errorMessage ?? 'Local storage write failed. Your character was not recorded.'}
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleRetrySave}
+              className="min-h-[44px] rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5"
+            >
+              <RotateCcw className="w-4 h-4" /> Retry save
+            </button>
+            <button
+              type="button"
+              onClick={onAdvance}
+              className="min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] inline-flex items-center justify-center gap-1.5"
+            >
+              Skip (unsaved)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {phase === 'saved' && (
         <div className="panel-reveal rounded-2xl border border-[var(--jade)] bg-[var(--jade-soft)] p-4 space-y-3">
           <div className="flex items-start gap-2.5">
             <CheckCircle2 className="w-5 h-5 shrink-0 text-[var(--jade-text)]" />
@@ -492,9 +586,9 @@ export function GuidedTraceStep({
                 {mistakes === 1 ? 'mistake' : 'mistakes'}
                 {kind === 'recall' ? ` · ${hintsUsed} ${hintsUsed === 1 ? 'hint' : 'hints'}` : ''}
               </p>
-              {kind === 'recall' && (
+              {kind === 'recall' && savedInterval && (
                 <p className="text-xs text-[var(--jade-text)]">
-                  {savedInterval ? `Writing FSRS · next in ${savedInterval}` : 'Saving writing progress…'}
+                  Writing FSRS · next in {savedInterval}
                 </p>
               )}
             </div>

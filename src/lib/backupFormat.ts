@@ -50,6 +50,14 @@ export function mergeImportedSettings(
   };
 }
 
+export {
+  parseAndValidateBackupJson,
+  sanitizeNumericSettings,
+  validateBackupPayload,
+  type BackupSummary,
+  type ValidatedBackup,
+} from './backupValidation.ts';
+
 export function migrateBackupPayload(raw: unknown): MigratedBackup {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid backup file: expected a JSON object.');

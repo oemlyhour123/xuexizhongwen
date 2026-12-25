@@ -38,8 +38,11 @@
   /* Fallback mobile top header height: 10px top + 44px buttons + 10px bottom + 1px border + safe-top.
      Layout's ResizeObserver updates --mobile-header-h dynamically when the mobile header is visible. */
   --mobile-header-h: calc(65px + var(--safe-top));
-  /* Mobile bottom nav height: 49px min-h + 1px border + max(0.75rem, safe-bottom) */
+  /* Mobile bottom nav height: 49px min-h + 1px border + max(0.75rem, safe-bottom).
+     Layout's ResizeObserver updates --mobile-nav-h dynamically when the mobile nav is visible. */
   --mobile-nav-h: calc(50px + max(0.75rem, var(--safe-bottom)));
+  /* Optional floating bottom accessory height (e.g. Reader audio pill) so toasts/banners stack cleanly */
+  --floating-accessory-h: 0px;
   /* Live iOS software-keyboard inset published by useVisualViewport */
   --kb-inset: 0px;
   --sidebar-w: 0px;
@@ -266,7 +269,34 @@ h2 {
 }
 
 .text-meta-label {
+  font-size: 0.75rem;
+  line-height: 1.35;
   letter-spacing: 0.015em;
+}
+
+.text-annotation {
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.skip-to-content {
+  position: fixed;
+  top: calc(0.5rem + var(--safe-top));
+  left: calc(0.5rem + var(--safe-left));
+  z-index: 100;
+  padding: 0.625rem 1rem;
+  min-height: 44px;
+  border-radius: 0.75rem;
+  background-color: var(--ink);
+  color: var(--bg);
+  font-size: 0.875rem;
+  font-weight: 600;
+  transform: translateY(-200%);
+  transition: transform 140ms var(--ease-out);
+}
+
+.skip-to-content:focus {
+  transform: translateY(0);
 }
 
 .tabular-nums,

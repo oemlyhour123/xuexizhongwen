@@ -1,3 +1,4 @@
+import { resolveCharacterLexemeId } from './curriculum.ts';
 import { PREREQS_BOOKS_1_TO_4 } from './prereqsBooks1to4.ts';
 import {
   BOOK1_TO_4_GLOSSARY,
@@ -534,7 +535,7 @@ function buildAudioToHanzi(
     answer: target.char,
     hint: `Meaning: ${target.gloss}`,
     explanation: `${target.char} (${target.pinyin}) means "${target.gloss}" (Book ${target.book} · L${target.lesson}).`,
-    lexemeId: `c-${target.char}`,
+    lexemeId: resolveCharacterLexemeId(target.char),
     hskSection: section,
     hskPart: part,
     ...(maxAudioPlays ? { maxAudioPlays } : {}),
@@ -566,7 +567,7 @@ function buildAudioToMeaning(
     options,
     answer: target.gloss,
     explanation: `${target.char} (${target.pinyin}) means "${target.gloss}" (Book ${target.book} · L${target.lesson}).`,
-    lexemeId: `c-${target.char}`,
+    lexemeId: resolveCharacterLexemeId(target.char),
     hskSection: section,
     hskPart: part,
     ...(maxAudioPlays ? { maxAudioPlays } : {}),
@@ -596,12 +597,11 @@ function buildPinyinMcq(
     prompt: opts.listening
       ? 'Listen and choose the exact Pinyin and tone.'
       : 'Choose the exact Pinyin and tone for this character.',
-    ...(opts.listening ? {} : { promptZh: target.char }),
-    audioText: target.char,
+    ...(opts.listening ? { audioText: target.char } : { promptZh: target.char }),
     options,
     answer: target.pinyin,
     explanation: `${target.char} is pronounced ${target.pinyin} (${target.gloss}) — Book ${target.book} · L${target.lesson}.`,
-    lexemeId: `c-${target.char}`,
+    lexemeId: resolveCharacterLexemeId(target.char),
     hskSection: opts.section,
     hskPart: opts.part,
     ...(opts.maxAudioPlays ? { maxAudioPlays: opts.maxAudioPlays } : {}),
@@ -629,11 +629,10 @@ function buildMeaningMcq(
     skill: 'Vocabulary · 词义辨析',
     prompt: 'Choose the correct English meaning.',
     promptZh: target.char,
-    audioText: target.char,
     options,
     answer: target.gloss,
     explanation: `${target.char} (${target.pinyin}) means "${target.gloss}".`,
-    lexemeId: `c-${target.char}`,
+    lexemeId: resolveCharacterLexemeId(target.char),
     hskSection: section,
     hskPart: part,
   };
@@ -736,12 +735,11 @@ function buildContextBlankMcq(
     skill: 'Context · 选字组词',
     prompt: 'Choose the character that completes this word.',
     detail: `${blanked} (${target.gloss})`,
-    audioText: compound,
     options,
     answer: target.char,
     hint: `Pinyin: ${target.pinyin}`,
     explanation: `${compound} — ${target.char} (${target.pinyin}) means "${target.gloss}".`,
-    lexemeId: `c-${target.char}`,
+    lexemeId: resolveCharacterLexemeId(target.char),
     hskSection: section,
     hskPart: part,
   };
@@ -763,7 +761,7 @@ function buildStrictDictation(
     answer: target.char,
     hint: `Book ${target.book} · L${target.lesson}`,
     explanation: `${target.pinyin} (${target.gloss}) is written ${target.char}.`,
-    lexemeId: `c-${target.char}`,
+    lexemeId: resolveCharacterLexemeId(target.char),
     hskSection: section,
     hskPart: part,
   };
@@ -785,7 +783,7 @@ function buildStrokeQuestion(
     strokeTarget: target.char,
     answer: target.char,
     explanation: `${target.char} (${target.pinyin}: ${target.gloss}) — Book ${target.book} · L${target.lesson}.`,
-    lexemeId: `c-${target.char}`,
+    lexemeId: resolveCharacterLexemeId(target.char),
     hskSection: section,
     hskPart: part,
   };
@@ -831,7 +829,7 @@ function buildMcqFromSpec(
     options: shuffleSeeded(spec.options, seed),
     answer: spec.answer,
     explanation: spec.explanation,
-    ...(spec.lexemeChar ? { lexemeId: `c-${spec.lexemeChar}` } : {}),
+    ...(spec.lexemeChar ? { lexemeId: resolveCharacterLexemeId(spec.lexemeChar) } : {}),
     hskSection: section,
     hskPart: part,
   };
@@ -850,12 +848,11 @@ function buildSynthesisMcq(
     skill: 'Composition · 照例子写汉字',
     prompt: 'Combine these parts to form a Book 1 character (zw1 总练习 p. 80).',
     detail: `${spec.parts} → ____`,
-    audioText: spec.answer,
     options: shuffleSeeded(spec.options, seed),
     answer: spec.answer,
     hint: `${spec.pinyin} — ${spec.gloss}`,
     explanation: `${spec.parts} → ${spec.answer} (${spec.pinyin}: ${spec.gloss}).`,
-    lexemeId: `c-${spec.answer}`,
+    lexemeId: resolveCharacterLexemeId(spec.answer),
     hskSection: section,
     hskPart: part,
   };
@@ -873,11 +870,10 @@ function buildSynthesisFillBlank(
     skill: 'Composition · 照例子写汉字',
     prompt: 'Combine these parts and type the resulting character (zw1 总练习 p. 80).',
     detail: `${spec.parts} → ____ (${spec.pinyin}, ${spec.gloss})`,
-    audioText: spec.answer,
     answer: spec.answer,
     acceptedAnswers: [spec.answer],
     explanation: `${spec.parts} → ${spec.answer} (${spec.pinyin}: ${spec.gloss}).`,
-    lexemeId: `c-${spec.answer}`,
+    lexemeId: resolveCharacterLexemeId(spec.answer),
     hskSection: section,
     hskPart: part,
   };
@@ -908,7 +904,7 @@ function buildLookAlikeMcq(
     options,
     answer: spec.answer,
     explanation: spec.explanation,
-    lexemeId: `c-${spec.answer}`,
+    lexemeId: resolveCharacterLexemeId(spec.answer),
     hskSection: section,
     hskPart: part,
   };

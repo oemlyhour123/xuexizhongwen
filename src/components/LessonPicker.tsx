@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { ALL_LESSONS, BOOK5_UNITS, getUnitForLesson } from '../data/curriculum.ts';
+import { handleRovingTabKeyDown } from './AccessibleTabs.tsx';
 
 interface LessonPickerProps {
   selectedLessonId: string;
@@ -78,17 +79,29 @@ export function LessonPicker({
         >
           {BOOK5_UNITS.map((unit) => {
             const active = unit.number === activeUnit.number;
+            const unitIds = BOOK5_UNITS.map((u) => u.id);
             return (
               <button
                 key={unit.id}
                 type="button"
                 role="tab"
+                data-tab-id={unit.id}
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                onKeyDown={(e) =>
+                  handleRovingTabKeyDown(e, unitIds, activeUnit.id, (nextId) => {
+                    const targetUnit = BOOK5_UNITS.find((u) => u.id === nextId);
+                    if (targetUnit && targetUnit.number !== activeUnit.number) {
+                      onSelectLesson(targetUnit.lessons[0].id);
+                    }
+                  })
+                }
                 onClick={() => {
                   if (!active) {
                     onSelectLesson(unit.lessons[0].id);
                   }
                 }}
+                lang="zh-Hans"
                 className={`min-h-[44px] shrink-0 inline-flex items-center px-3 py-2 text-xs border-b-2 transition-colors whitespace-nowrap ${
                   active
                     ? 'border-[var(--seal-fill)] text-[var(--seal-text)] font-semibold'

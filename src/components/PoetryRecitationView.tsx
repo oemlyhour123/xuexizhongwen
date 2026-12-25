@@ -8,13 +8,15 @@ import {
   type AdaptiveVisibilityState,
   type PinyinMode,
 } from '../lib/pinyinTools.ts';
-import { formatScript, type ScriptMode } from '../lib/scriptConverter.ts';
+import { convertTokensToScript, formatScript, type ScriptMode } from '../lib/scriptConverter.ts';
 import type { LessonData, Sentence, TextToken, ToneNum } from '../types/curriculum.ts';
 import { ToneColoredWord } from './ToneText.tsx';
 
 export interface PoetryRecitationViewProps {
   lesson: LessonData;
   initialRegister: 'main' | 'reading';
+  selectedPoemId?: PoemMeta['id'];
+  onSelectedPoemChange?: (poemId: PoemMeta['id']) => void;
   scriptMode: ScriptMode;
   pinyinMode: PinyinMode;
   toneColors: boolean;
@@ -41,6 +43,7 @@ const HANZI_CHAR_RE = /\p{Script=Han}/u;
 interface CharEntry {
   charKey: string;
   ch: string;
+  displayChar: string;
   token: TextToken;
   charIndexInToken: number;
   pinyinSyllable: string;
@@ -60,15 +63,21 @@ interface ParsedStanza {
   allHiddenKeys: string[];
 }
 
-function buildStanzas(sentences: Sentence[], mode: RecitationMode): ParsedStanza[] {
+function buildStanzas(
+  sentences: Sentence[],
+  mode: RecitationMode,
+  scriptMode: ScriptMode
+): ParsedStanza[] {
   let globalLineIdx = 0;
 
   return sentences.map((sentence) => {
     const rawLines: CharEntry[][] = [];
     let currentLine: CharEntry[] = [];
+    const convertedTokens = convertTokensToScript(sentence.tokens, scriptMode);
 
     sentence.tokens.forEach((token, tokIdx) => {
       const chars = Array.from(token.text);
+      const displayChars = Array.from(convertedTokens[tokIdx] ?? token.text);
       const hanziCount = chars.filter((c) => HANZI_CHAR_RE.test(c)).length;
       const syllables =
         token.source === 'punct' ? [] : splitMarkedSyllables(token.pinyin, hanziCount);
@@ -79,6 +88,7 @@ function buildStanzas(sentences: Sentence[], mode: RecitationMode): ParsedStanza
         const entry: CharEntry = {
           charKey: `${sentence.id}-${tokIdx}-${charIdx}`,
           ch,
+          displayChar: displayChars[charIdx] ?? ch,
           token,
           charIndexInToken: charIdx,
           pinyinSyllable: isPunct ? '' : syllables[hanziIdx] ?? '',
@@ -137,6 +147,8 @@ function buildStanzas(sentences: Sentence[], mode: RecitationMode): ParsedStanza
 export function PoetryRecitationView({
   lesson,
   initialRegister,
+  selectedPoemId,
+  onSelectedPoemChange,
   scriptMode,
   pinyinMode,
   toneColors,
@@ -148,14 +160,25 @@ export function PoetryRecitationView({
   onSwitchToStandardReader,
 }: PoetryRecitationViewProps) {
   const defaultPoemId: PoemMeta['id'] = initialRegister === 'reading' ? 'chilege' : 'youziyin';
-  const [activePoemId, setActivePoemId] = useState<PoemMeta['id']>(defaultPoemId);
+  const [internalPoemId, setInternalPoemId] = useState<PoemMeta['id']>(selectedPoemId ?? defaultPoemId);
+  const activePoemId = selectedPoemId ?? internalPoemId;
+  const setActivePoemId = (id: PoemMeta['id']) => {
+    setInternalPoemId(id);
+    onSelectedPoemChange?.(id);
+  };
   const [mode, setMode] = useState<RecitationMode>('read');
   const [revealedChars, setRevealedChars] = useState<Set<string>>(() => new Set());
   const [showNotes, setShowNotes] = useState(false);
 
   useEffect(() => {
-    setActivePoemId(initialRegister === 'reading' ? 'chilege' : 'youziyin');
-  }, [initialRegister]);
+    if (selectedPoemId) {
+      setInternalPoemId(selectedPoemId);
+    } else {
+      const next = initialRegister === 'reading' ? 'chilege' : 'youziyin';
+      setInternalPoemId(next);
+      onSelectedPoemChange?.(next);
+    }
+  }, [initialRegister, selectedPoemId, onSelectedPoemChange]);
 
   useEffect(() => {
     setRevealedChars(new Set());
@@ -200,7 +223,10 @@ export function PoetryRecitationView({
     [activePoem, sentenceMap]
   );
 
-  const stanzas = useMemo(() => buildStanzas(poemSentences, mode), [poemSentences, mode]);
+  const stanzas = useMemo(
+    () => buildStanzas(poemSentences, mode, scriptMode),
+    [poemSentences, mode, scriptMode]
+  );
 
   const revealChar = (charKey: string) => {
     setRevealedChars((prev) => {
@@ -343,7 +369,7 @@ export function PoetryRecitationView({
                       className="font-songti text-[28px] leading-[1.9] tracking-[0.06em] flex flex-wrap items-end justify-center gap-y-2"
                     >
                       {line.entries.map((entry) => {
-                        const displayChar = formatScript(entry.ch, scriptMode);
+                        const displayChar = entry.displayChar;
 
                         if (entry.isPunct) {
                           return (

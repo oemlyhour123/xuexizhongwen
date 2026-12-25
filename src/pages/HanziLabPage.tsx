@@ -1,4 +1,4 @@
-import HanziWriter from 'hanzi-writer';
+import type HanziWriter from 'hanzi-writer';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -20,11 +20,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { handleRovingTabKeyDown } from '../components/AccessibleTabs.tsx';
 import { GuidedHanziSession } from '../components/GuidedHanziSession.tsx';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { StrokeGuideOverlay } from '../components/StrokeGuideOverlay.tsx';
-import { ToneColoredWord } from '../components/ToneText.tsx';
+import { ToneColoredPinyin, ToneColoredWord } from '../components/ToneText.tsx';
 import { BOOK5_LOOK_ALIKES, BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
 import {
   getHanziInLesson,
@@ -55,7 +56,9 @@ import {
 import { lintZaojuSentence } from '../lib/zaojuLinter.ts';
 import type { StudyRecord } from '../lib/fsrs.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
+import { createHanziWriterHost, type HanziWriterHost } from '../lib/hanziWriterHost.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
+import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
 import {
   computeResponsiveCanvasSize,
   getStrokeDrawingWidth,
@@ -155,6 +158,7 @@ interface HanziLabPageProps {
   settings: AppSettings;
   zaojuEntries?: ZaojuEntry[];
   onRefreshData: () => void;
+  onFocusModeChange?: (focused: boolean) => void;
   onStateChange?: (next: {
     lessonId?: string;
     char?: string;
@@ -173,6 +177,7 @@ export function HanziLabPage({
   settings,
   zaojuEntries,
   onRefreshData,
+  onFocusModeChange,
   onStateChange,
 }: HanziLabPageProps) {
   const [labView, setLabView] = useState<LabView>(
@@ -190,6 +195,7 @@ export function HanziLabPage({
   const writerContainerRef = useRef<HTMLDivElement>(null);
   const canvasBoxRef = useRef<HTMLDivElement>(null);
   const writerRef = useRef<HanziWriter | null>(null);
+  const writerHostRef = useRef<HanziWriterHost | null>(null);
   const pointerTypeRef = useRef<string | undefined>(undefined);
   const activeQuizLeniencyRef = useRef<number>(getStrokeLeniency());
   const activeCanvasSizeRef = useRef<number>(260);
@@ -401,13 +407,7 @@ export function HanziLabPage({
   useEffect(() => {
     if (labView !== 'stroke' || guidedSteps !== null) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
-      ) {
-        return;
-      }
+      if (isShortcutBlocked(e)) return;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         stepLessonChar(-1);
@@ -419,6 +419,12 @@ export function HanziLabPage({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [labView, stepLessonChar, guidedSteps]);
+
+  // Signal immersive Focus Mode to App shell while Guided Practice is active (F-29).
+  useEffect(() => {
+    onFocusModeChange?.(guidedSteps !== null);
+    return () => onFocusModeChange?.(false);
+  }, [guidedSteps, onFocusModeChange]);
 
   // Sync "Pencil Only" palm rejection & writing-hand preferences across canvases & tabs.
   useEffect(() => {
@@ -477,11 +483,15 @@ export function HanziLabPage({
   }, []);
 
   useEffect(() => {
-    if (labView !== 'stroke') return;
+    if (labView !== 'stroke') {
+      writerHostRef.current?.dispose();
+      writerHostRef.current = null;
+      writerRef.current = null;
+      return;
+    }
     const el = writerContainerRef.current;
     if (!el) return;
     let cancelled = false;
-    el.innerHTML = '';
     setQuizActive(false);
     quizActiveRef.current = false;
     setCurrentStrokeIdx(0);
@@ -500,7 +510,10 @@ export function HanziLabPage({
     setOverlayCanvasSize(canvasSize);
     const initialLeniency = getStrokeLeniency(pointerTypeRef.current);
     activeQuizLeniencyRef.current = initialLeniency;
-    const writer = HanziWriter.create(el, activeItem.char, {
+    if (!writerHostRef.current) {
+      writerHostRef.current = createHanziWriterHost(el);
+    }
+    const writer = writerHostRef.current.ensure(activeItem.char, {
       width: canvasSize,
       height: canvasSize,
       padding: 16,
@@ -534,11 +547,17 @@ export function HanziLabPage({
 
     return () => {
       cancelled = true;
-      writer.cancelQuiz();
-      el.innerHTML = '';
-      writerRef.current = null;
+      writerHostRef.current?.cancel();
     };
   }, [activeItem.char, isDark, labView, lessonId]);
+
+  useEffect(() => {
+    return () => {
+      writerHostRef.current?.dispose();
+      writerHostRef.current = null;
+      writerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!writerRef.current) return;
@@ -630,7 +649,14 @@ export function HanziLabPage({
 
   const handleTogglePinPreviewZaoju = async (entry: ZaojuEntry) => {
     if (entry.id === undefined) return;
-    await toggleZaojuPinToFsrs(entry.id, !entry.pinnedToFsrs);
+    const res = await toggleZaojuPinToFsrs(entry.id, !entry.pinnedToFsrs);
+    if (!res.ok) {
+      setZaojuFeedback({
+        ok: false,
+        msg: res.reason ?? `Could not link “${entry.targetWord}” to an FSRS card.`,
+      });
+      return;
+    }
     onRefreshData();
   };
 
@@ -1151,7 +1177,12 @@ export function HanziLabPage({
               />
             </div>
             <div className="font-mono text-xs text-[var(--accent-text)] mt-1">
-              {previewPinyin}
+              <ToneColoredPinyin
+            pinyin={previewPinyin}
+            tones={previewTones}
+            text={previewTarget}
+            enabled={settings.toneColors}
+          />
               {previewGloss ? ` · ${previewGloss}` : ''}
             </div>
           </div>
@@ -1385,6 +1416,17 @@ export function HanziLabPage({
           <div
             role="tablist"
             aria-label="Hanzi Lab modes"
+            onKeyDown={(e) =>
+              handleRovingTabKeyDown(e, ['stroke', 'wordweb', 'contrast'], labView, (id) => {
+                const next = id as LabView;
+                setLabView(next);
+                if (next === 'contrast') {
+                  onStateChange?.({ mode: 'contrast', contrastSubTab });
+                } else {
+                  onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+                }
+              })
+            }
             className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] grid grid-cols-3 gap-1 w-full sm:w-auto"
           >
             {(

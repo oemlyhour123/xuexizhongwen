@@ -608,6 +608,7 @@ function speakWithWebSpeech(
         if (window.speechSynthesis.paused) window.speechSynthesis.resume();
         window.speechSynthesis.speak(utt);
       } catch {
+        hooks.onError?.('synthesis-unavailable', 'Could not start speech synthesis on this device.');
         finish();
       }
     };
@@ -851,6 +852,8 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
   let chunks: BlobPart[] = [];
   let preferredMime: string | undefined;
   let onVisibilityChange: (() => void) | null = null;
+  let generation = 0;
+  let trackEndCleanups: Array<() => void> = [];
 
   const detachVisibilityListener = () => {
     if (onVisibilityChange && typeof document !== 'undefined') {
@@ -859,13 +862,28 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
     onVisibilityChange = null;
   };
 
-  const releaseStream = () => {
-    stream?.getTracks().forEach((tr) => tr.stop());
-    stream = null;
+  const detachTrackListeners = () => {
+    for (const cleanup of trackEndCleanups) cleanup();
+    trackEndCleanups = [];
+  };
+
+  const releaseStream = (targetStream: MediaStream | null = stream) => {
+    targetStream?.getTracks().forEach((tr) => {
+      try {
+        tr.stop();
+      } catch {
+        // ignore already-stopped tracks
+      }
+    });
+    if (targetStream === stream) stream = null;
   };
 
   const cancel = () => {
+    // Advance generation so any pending getUserMedia() promise sees it is stale
+    // and immediately stops its newly acquired tracks instead of leaking the mic.
+    generation += 1;
     detachVisibilityListener();
+    detachTrackListeners();
     preferredMime = undefined;
     chunks = [];
     if (recorder) {
@@ -889,20 +907,37 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
       }
       // Clean up any previous recorder/stream before requesting a new one.
       cancel();
+      const myGeneration = generation;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (myGeneration !== generation) {
+          releaseStream(acquiredStream);
+          return;
+        }
+        stream = acquiredStream;
         chunks = [];
-        const activeStream = stream;
+        const activeStream = acquiredStream;
         preferredMime = pickSupportedRecorderMimeType();
         const mr = preferredMime
           ? new MediaRecorder(activeStream, { mimeType: preferredMime })
           : new MediaRecorder(activeStream);
         recorder = mr;
         mr.ondataavailable = (ev) => {
+          if (myGeneration !== generation) return;
           if (ev.data.size > 0) chunks.push(ev.data);
         };
+        for (const track of activeStream.getTracks()) {
+          const handleEnded = () => {
+            if (myGeneration !== generation) return;
+            cancel();
+            onInterrupt?.('Recording stopped because the microphone disconnected.');
+          };
+          track.addEventListener?.('ended', handleEnded);
+          trackEndCleanups.push(() => track.removeEventListener?.('ended', handleEnded));
+        }
         if (typeof document !== 'undefined') {
           onVisibilityChange = () => {
+            if (myGeneration !== generation) return;
             if (document.visibilityState === 'hidden') {
               cancel();
               onInterrupt?.('Recording stopped because the app moved to the background.');
@@ -912,7 +947,7 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
         }
         mr.start();
       } catch (err) {
-        cancel();
+        if (myGeneration === generation) cancel();
         throw err;
       }
     },
@@ -928,11 +963,11 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
         const activeStream = stream;
         mr.onstop = () => {
           detachVisibilityListener();
+          detachTrackListeners();
           const mimeType = mr.mimeType || preferredMime || 'audio/mp4';
           preferredMime = undefined;
           const blob = new Blob(chunks, { type: mimeType });
-          activeStream?.getTracks().forEach((tr) => tr.stop());
-          if (stream === activeStream) stream = null;
+          releaseStream(activeStream);
           if (recorder === mr) recorder = null;
           chunks = [];
           resolve({ url: URL.createObjectURL(blob), blob, mimeType });
