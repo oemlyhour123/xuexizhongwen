@@ -145,7 +145,7 @@ export function BookSeriesShelf({
             <div className="space-y-1">
               <div className="h-[3px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
                 <div
-                  className="h-full w-full origin-left rounded-full transition-transform duration-300"
+                  className="h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                   style={{
                     transform: `scaleX(${ratio})`,
                     backgroundColor: `var(${meta.accentVar})`,

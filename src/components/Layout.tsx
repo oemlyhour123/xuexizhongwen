@@ -582,7 +582,7 @@ export function Layout({
         <aside
           id="studio-sidebar"
           aria-label="Studio navigation"
-          className="hidden shell-desktop:flex shell-desktop:w-[var(--sidebar-w)] shell-desktop:flex-col shell-desktop:sticky shell-desktop:top-0 shell-desktop:h-[100dvh] shell-desktop:pl-[var(--safe-left)] shell-desktop:pt-[var(--safe-top)] shell-desktop:pb-[var(--safe-bottom)] border-r border-[var(--border)] bg-[var(--surface)] shrink-0 overflow-hidden transition-[width] duration-200 motion-reduce:transition-none"
+          className="hidden shell-desktop:flex shell-desktop:w-[var(--sidebar-w)] shell-desktop:flex-col shell-desktop:sticky shell-desktop:top-0 shell-desktop:h-[100dvh] shell-desktop:pl-[var(--safe-left)] shell-desktop:pt-[var(--safe-top)] shell-desktop:pb-[var(--safe-bottom)] border-r border-[var(--border)] bg-[var(--surface)] shrink-0 overflow-hidden transition-[width] duration-200 ease-[var(--ease-in-out)] motion-reduce:transition-none"
         >
           {sidebarCollapsed ? (
             <div className="px-2 py-3 border-b border-[var(--border)] flex flex-col items-center gap-2 shrink-0">
@@ -769,7 +769,7 @@ export function Layout({
       {!immersiveMode && (
         <header
           ref={mobileHeaderRef}
-          className="shell-desktop:hidden sticky top-0 z-30 pt-safe pb-2.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] bg-[var(--surface)]/95 backdrop-blur border-b border-[var(--border)] flex items-center justify-between"
+          className="shell-desktop:hidden sticky top-0 z-30 pt-safe pb-2.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] bg-[var(--glass-bg-strong)] backdrop-blur-xl backdrop-saturate-[180%] border-b border-[var(--border)] flex items-center justify-between"
         >
         <div className="flex items-center gap-2.5">
           <div className="w-7 h-7 rounded-[4px] bg-[var(--seal-fill)] text-white ring-1 ring-[var(--seal-fill)] ring-offset-1 ring-offset-[var(--surface)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.4)] flex items-center justify-center font-songti text-base font-bold leading-none -rotate-2">
@@ -827,7 +827,7 @@ export function Layout({
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-auto w-full max-w-md rounded-2xl border border-[var(--seal)] bg-[var(--surface)] shadow-[var(--shadow-popover)] px-3.5 py-3 flex flex-col gap-2"
+            className="pointer-events-auto w-full max-w-md rounded-2xl border border-[var(--seal)] bg-[var(--surface)] shadow-[var(--shadow-popover)] toast-enter studio-glass-edge px-3.5 py-3 flex flex-col gap-2"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-0.5">
@@ -873,7 +873,7 @@ export function Layout({
       {!(hideMobileNav || immersiveMode) && (
         <nav
           aria-label="Primary mobile navigation"
-          className="shell-desktop:hidden kb-open:hidden fixed bottom-0 inset-x-0 z-30 pb-safe pl-[var(--safe-left)] pr-[var(--safe-right)] bg-[var(--surface)]/85 backdrop-blur-xl border-t border-[var(--border)] grid grid-cols-5"
+          className="shell-desktop:hidden kb-open:hidden fixed bottom-0 inset-x-0 z-30 pb-safe pl-[var(--safe-left)] pr-[var(--safe-right)] bg-[var(--surface)]/85 backdrop-blur-xl backdrop-saturate-[180%] shadow-[inset_0_1px_0_var(--glass-edge)] border-t border-[var(--border)] grid grid-cols-5"
         >
           {PRIMARY_MOBILE_TABS.map((item) => {
             const Icon = item.icon;
@@ -895,11 +895,15 @@ export function Layout({
                   active ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--ink-muted)]'
                 }`}
               >
-                <span className="relative inline-flex items-center justify-center">
+                <span
+                  className={`relative inline-flex items-center justify-center w-11 h-7 rounded-full transition-colors duration-150 ${
+                    active ? 'bg-[var(--seal-soft)]' : ''
+                  }`}
+                >
                   <Icon className="w-5 h-5" />
                   {showDueBadge && (
                     <span
-                      className="absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] leading-none font-mono tabular-nums flex items-center justify-center"
+                      className="absolute -top-1 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--seal-fill)] text-white text-[0.6875rem] leading-none font-mono tabular-nums flex items-center justify-center"
                       aria-hidden="true"
                     >
                       {dueCount > 99 ? '99+' : dueCount}
@@ -919,7 +923,13 @@ export function Layout({
               isMoreActive ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--ink-muted)]'
             }`}
           >
-            <MoreHorizontal className="w-5 h-5" />
+            <span
+              className={`relative inline-flex items-center justify-center w-11 h-7 rounded-full transition-colors duration-150 ${
+                isMoreActive ? 'bg-[var(--seal-soft)]' : ''
+              }`}
+            >
+              <MoreHorizontal className="w-5 h-5" />
+            </span>
             <span>More</span>
           </button>
         </nav>

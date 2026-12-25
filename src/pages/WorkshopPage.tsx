@@ -898,7 +898,9 @@ export function WorkshopPage({
 
           {grammarView === 'focus' && activeGrammar ? (
             <div className="space-y-4">
-              {renderGrammarCard(activeGrammar)}
+              <div key={activeGrammar.id} className="card-swap-enter">
+                {renderGrammarCard(activeGrammar)}
+              </div>
 
               <div className="flex items-center gap-3 pt-1">
                 <button
@@ -1259,7 +1261,7 @@ export function WorkshopPage({
               {aiError && <p className="text-xs text-[var(--seal-text)]">{aiError}</p>}
 
               {aiResult && (
-                <div className="rounded-xl bg-[var(--bg)] border border-[var(--jade)]/35 p-3.5 space-y-1.5 text-xs">
+                <div className="rounded-xl bg-[var(--bg)] border border-[var(--jade)]/35 p-3.5 space-y-1.5 text-xs panel-reveal">
                   <div className="font-semibold text-[var(--jade-text)]">AI Coach Correction:</div>
                   <div className="font-hanzi text-base font-semibold text-[var(--ink)]">
                     ⇒ {aiResult.corrected}
@@ -1269,7 +1271,7 @@ export function WorkshopPage({
               )}
 
               {showModels && activePrompt && (
-                <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-1.5 text-xs">
+                <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-1.5 text-xs panel-reveal">
                   <div className="font-semibold text-[var(--ink-muted)]">Model Reference Sentences:</div>
                   {activePrompt.models.map((m, idx) => (
                     <button
@@ -1301,7 +1303,7 @@ export function WorkshopPage({
               <div
                 role="status"
                 aria-live="polite"
-                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--ink)] text-[var(--bg)] px-3.5 py-2 text-xs shadow-[var(--shadow-popover)]"
+                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--ink)] text-[var(--bg)] px-3.5 py-2 text-xs shadow-[var(--shadow-popover)] toast-enter"
               >
                 <span className="truncate">
                   Deleted 造句 for “{undoToast.targetWord}”.
@@ -1381,7 +1383,7 @@ export function WorkshopPage({
                         )}
 
                         {isExpanded && (
-                          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 space-y-1.5">
+                          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 space-y-1.5 panel-reveal">
                             {entry.lintIssues.length === 0 ? (
                               <div className="flex items-center gap-1.5 text-[var(--jade-text)] font-medium">
                                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />

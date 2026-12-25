@@ -305,7 +305,7 @@ export function PoetryRecitationView({
       </div>
 
       {/* Minimalist literary sheet */}
-      <article className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-6 sm:px-10 py-8 sm:py-10 reader-page-enter" key={activePoem.id}>
+      <article className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-6 sm:px-10 py-8 sm:py-10 reader-page-enter editorial-sheet" key={activePoem.id}>
         <header className="text-center mb-6">
           <h2 className="font-songti text-2xl sm:text-3xl font-semibold text-[var(--ink)]">
             {formatScript(activePoem.title, scriptMode)}
@@ -359,31 +359,25 @@ export function PoetryRecitationView({
 
                         const isHidden =
                           line.hiddenKeys.has(entry.charKey) && !revealedChars.has(entry.charKey);
-
-                        if (isHidden) {
-                          return (
-                            <button
-                              key={entry.charKey}
-                              type="button"
-                              onClick={() => revealChar(entry.charKey)}
-                              aria-label="Reveal hidden character"
-                              className="inline-flex items-center justify-center rounded-md px-0.5 mx-0.5 poetry-frosted-pill min-w-[32px] min-h-[44px]"
-                            >
-                              <span className="poetry-frosted-mask">{displayChar}</span>
-                            </button>
-                          );
-                        }
-
                         const showRuby = shouldShowPinyin(pinyinMode, entry.token, visibilityState);
+
                         return (
                           <button
                             key={entry.charKey}
                             type="button"
-                            onClick={() => onTapToken(entry.token)}
-                            className="inline-flex flex-col items-center justify-end min-h-[44px] px-0.5 rounded-md hover:bg-[var(--surface-muted)] transition-colors"
+                            onClick={() =>
+                              isHidden ? revealChar(entry.charKey) : onTapToken(entry.token)
+                            }
+                            aria-label={isHidden ? 'Reveal hidden character' : undefined}
+                            className={`inline-flex flex-col items-center min-w-[32px] min-h-[44px] px-0.5 rounded-md transition-colors ${
+                              isHidden
+                                ? 'justify-center mx-0.5 poetry-frosted-pill'
+                                : 'justify-end hover:bg-[var(--surface-muted)]'
+                            }`}
                           >
-                            {showRuby && entry.pinyinSyllable && (
+                            {!isHidden && showRuby && entry.pinyinSyllable && (
                               <span
+                                key="ruby"
                                 className={`text-[0.6875rem] font-mono leading-none mb-0.5 tracking-normal ${
                                   toneColors
                                     ? `tone-${entry.tone}`
@@ -393,12 +387,14 @@ export function PoetryRecitationView({
                                 {entry.pinyinSyllable}
                               </span>
                             )}
-                            <ToneColoredWord
-                              text={displayChar}
-                              tones={[entry.tone]}
-                              enabled={toneColors && toneColorScope === 'hanzi'}
-                              className="leading-[1.35]"
-                            />
+                            <span key="char" className={isHidden ? 'poetry-frosted-mask' : 'poetry-revealed-char'}>
+                              <ToneColoredWord
+                                text={displayChar}
+                                tones={[entry.tone]}
+                                enabled={!isHidden && toneColors && toneColorScope === 'hanzi'}
+                                className="leading-[1.35]"
+                              />
+                            </span>
                           </button>
                         );
                       })}
@@ -456,7 +452,7 @@ export function PoetryRecitationView({
       </div>
 
       {showNotes && (
-        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
+        <div className="panel-reveal rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
           {poemSentences.map((sentence) => {
             const classicalLine = sentence.tokens.map((tok) => tok.text).join('');
             const paraphrase = POETRY_PARAPHRASES[sentence.id] ?? '';

@@ -12,6 +12,7 @@ import {
   LEXEME_MAP,
   UNIQUE_PREREQ_CATALOG,
 } from '../data/curriculum.ts';
+import { getLessonIllustrations } from '../data/lessonIllustrations.ts';
 import { getLessonBridgeStats } from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import type { AppSettings, PrereqStatusRecord } from '../lib/db.ts';
@@ -168,6 +169,7 @@ export function Dashboard({
     () => getLessonBridgeStats(focusLesson.id, prereqMap),
     [focusLesson.id, prereqMap]
   );
+  const focusPlate = getLessonIllustrations(focusLesson.id, 'main')[0] ?? null;
 
   const [selectedUnitNumber, setSelectedUnitNumber] = useState(activeUnitNumber);
   const [dashboardView, setDashboardView] = useState<"lessons" | "progress">("lessons");
@@ -357,24 +359,38 @@ export function Dashboard({
 
       {/* Primary focus card */}
       <div className="flex flex-col gap-6">
-        <section className="order-2 md:order-1 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 sm:p-6 space-y-5">
+        <section className="order-2 md:order-1 editorial-sheet rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-[var(--ink-muted)]">
-              Continue Studying · Unit {activeUnitNumber}, Lesson {focusLesson.number}
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--ink-muted)]">
+                Continue Studying · Unit {activeUnitNumber}, Lesson {focusLesson.number}
+              </div>
+              <h2 className="font-hanzi text-xl sm:text-2xl font-semibold text-[var(--ink)] mt-0.5">
+                第{focusLesson.number}课 {focusLesson.title}
+              </h2>
+              <div className="text-sm text-[var(--ink-muted)]">{focusLesson.titleEn}</div>
+              {focusBridge.predecessors.length > 0 && (
+                <div className="text-xs text-[var(--ink-muted)] mt-1">
+                  Builds on{' '}
+                  {focusBridge.predecessors
+                    .slice(0, 2)
+                    .map((p) => `B${p.book}·L${p.lesson} 《${p.lessonMeta?.title ?? ''}》`)
+                    .join(' · ')}{' '}
+                  · {focusBridge.b14SharePct}% Books 1-4 foundation
+                </div>
+              )}
             </div>
-            <h2 className="font-hanzi text-xl sm:text-2xl font-semibold text-[var(--ink)] mt-0.5">
-              第{focusLesson.number}课 {focusLesson.title}
-            </h2>
-            <div className="text-sm text-[var(--ink-muted)]">{focusLesson.titleEn}</div>
-            {focusBridge.predecessors.length > 0 && (
-              <div className="text-xs text-[var(--ink-muted)] mt-1">
-                Builds on{' '}
-                {focusBridge.predecessors
-                  .slice(0, 2)
-                  .map((p) => `B${p.book}·L${p.lesson} 《${p.lessonMeta?.title ?? ''}》`)
-                  .join(' · ')}{' '}
-                · {focusBridge.b14SharePct}% Books 1-4 foundation
+            {focusPlate && (
+              <div className="hidden sm:block w-20 h-20 rounded-xl overflow-hidden border border-[var(--border)] bg-[var(--bg)] p-1 shrink-0 shadow-[var(--shadow-subtle)]">
+                <img
+                  src={focusPlate.src}
+                  alt={focusPlate.alt}
+                  width={focusPlate.width}
+                  height={focusPlate.height}
+                  loading="lazy"
+                  className="w-full h-full object-cover rounded-lg dark:brightness-90 dark:contrast-105"
+                />
               </div>
             )}
           </div>
@@ -386,6 +402,12 @@ export function Dashboard({
             </div>
             <div className="text-xs text-[var(--ink-muted)] tabular-nums">
               {formatCount(focusMastered)}/{formatCount(focusIds.length)} new words mastered
+            </div>
+            <div className="h-1.5 w-28 sm:ml-auto rounded-full bg-[var(--surface-muted)] overflow-hidden mt-1.5">
+              <div
+                className="h-full w-full origin-left rounded-full bg-[var(--jade-fill)] transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, knownPct / 100))})` }}
+              />
             </div>
           </div>
         </div>
@@ -414,7 +436,7 @@ export function Dashboard({
                 <span className="text-[0.6875rem] text-[var(--ink-muted)] tabular-nums truncate">
                   {step.sub}
                 </span>
-                <ChevronRight className="w-4 h-4 shrink-0 text-[var(--ink-muted)] group-hover:text-[var(--ink)] transition-colors" />
+                <ChevronRight className="w-4 h-4 shrink-0 text-[var(--ink-muted)] group-hover:text-[var(--ink)] group-hover:translate-x-0.5 transition-[color,translate,transform] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none" />
               </div>
             </button>
           ))}
@@ -438,7 +460,7 @@ export function Dashboard({
 
           <div>
             <div className="flex items-baseline gap-2">
-              <span className="text-4xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
+              <span className="text-display-stat text-4xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
                 {formatCount(queueInfo.queue.length)}
               </span>
               <span className="text-sm text-[var(--ink-muted)]">cards due</span>
@@ -446,6 +468,14 @@ export function Dashboard({
             <div className="text-xs text-[var(--ink-muted)] mt-1">
               {formatCount(queueInfo.newTodayCount)} new today · {formatCount(writingDueCount)}{' '}
               writing due
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="px-2 py-0.5 rounded-full bg-[var(--jade-soft)] text-[var(--jade-text)] text-[0.6875rem] font-semibold tabular-nums">
+                Recognition: {formatCount(queueInfo.queue.length)}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-[0.6875rem] font-semibold tabular-nums">
+                Writing: {formatCount(writingDueCount)}
+              </span>
             </div>
             {queueInfo.backlogOverflow > 0 && (
               <p className="text-[0.6875rem] text-[var(--amber-text)] mt-2">
@@ -500,7 +530,7 @@ export function Dashboard({
           <button
             type="button"
             onClick={startDaily}
-            className="w-full inline-flex items-center justify-center gap-2 min-h-11 px-4 rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold hover:opacity-95 transition-opacity"
+            className="w-full inline-flex items-center justify-center gap-2 min-h-11 px-4 rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold hover:opacity-95 transition-[opacity,box-shadow,transform] duration-150 ease-[var(--ease-out)] shadow-[0_2px_8px_rgba(184,59,40,0.22)] hover:shadow-[0_4px_14px_rgba(184,59,40,0.3)]"
           >
             <span>
               {records.length === 0 ? 'Enroll Lesson 1 & Start Review' : 'Start Review'}
@@ -546,7 +576,7 @@ export function Dashboard({
                   </div>
                   <div className="relative h-[3px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
                     <div
-                      className="h-full w-full origin-left rounded-full transition-transform duration-300"
+                      className="h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                       style={{
                         transform: `scaleX(${Math.min(1, val.pct / 100)})`,
                         backgroundColor: s.color,
@@ -692,7 +722,7 @@ export function Dashboard({
             return (
               <div
                 key={lesson.id}
-                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[var(--bg)]/60 transition-colors"
               >
                 <button
                   type="button"
@@ -733,7 +763,7 @@ export function Dashboard({
                       {lessonMastered > 0 && (
                         <span className="relative w-16 h-[3px] rounded-full bg-[var(--surface-muted)] overflow-hidden shrink-0">
                           <span
-                            className="block h-full w-full origin-left rounded-full bg-[var(--jade)] transition-transform duration-300"
+                            className="block h-full w-full origin-left rounded-full bg-[var(--jade)] transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                             style={{ transform: `scaleX(${ratio})` }}
                           />
                         </span>

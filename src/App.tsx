@@ -93,12 +93,18 @@ export function App() {
   const [cloudError, setCloudError] = useState<string | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingScrollTimerRef = useRef<number | null>(null);
+  const hasAppliedThemeRef = useRef(false);
+  const themeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (pendingScrollTimerRef.current !== null) {
         window.clearTimeout(pendingScrollTimerRef.current);
         pendingScrollTimerRef.current = null;
+      }
+      if (themeTimerRef.current !== null) {
+        window.clearTimeout(themeTimerRef.current);
+        themeTimerRef.current = null;
       }
     };
   }, []);
@@ -246,16 +252,29 @@ export function App() {
     const apply = () => {
       const isDark =
         settings.theme === 'dark' || (settings.theme === 'system' && Boolean(mql?.matches));
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+      // Subsequent theme flips cross-fade surfaces for ~240ms; initial mount applies instantly.
+      if (hasAppliedThemeRef.current && ready && !prefersReduced) {
+        if (themeTimerRef.current !== null) window.clearTimeout(themeTimerRef.current);
+        root.classList.add('theme-transitioning');
+        themeTimerRef.current = window.setTimeout(() => {
+          themeTimerRef.current = null;
+          root.classList.remove('theme-transitioning');
+        }, 240);
+      }
       root.classList.toggle('dark', isDark);
       const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
       const themeMeta = document.getElementById('app-theme-color');
       if (themeMeta && bg) themeMeta.setAttribute('content', bg);
     };
     apply();
+    if (ready) hasAppliedThemeRef.current = true;
     if (settings.theme !== 'system' || !mql) return;
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [settings.theme]);
+  }, [settings.theme, ready]);
 
   const queueInfo = useMemo(
     () =>

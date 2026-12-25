@@ -14,6 +14,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SealStamp } from '../components/SealStamp.tsx';
 import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
@@ -397,6 +398,9 @@ export function ReviewPage({
         <div className="w-12 h-12 rounded-2xl bg-[var(--jade-soft)] text-[var(--jade-text)] flex items-center justify-center mx-auto">
           <CheckCircle2 className="w-6 h-6" />
         </div>
+        <div className="flex justify-center">
+          <SealStamp label="今日完成" size="md" animate />
+        </div>
         <h2 className="text-xl font-bold">All Caught Up for Today</h2>
         <p className="text-sm text-[var(--ink-muted)]">
           You completed {formatCount(queueInfo.reviewedTodayCount)}{' '}
@@ -519,7 +523,7 @@ export function ReviewPage({
         className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden"
       >
         <div
-          className="h-full w-full rounded-full bg-[var(--seal-fill)] origin-left transition-transform duration-300"
+          className="h-full w-full rounded-full bg-[var(--seal-fill)] origin-left transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
           style={{ transform: `scaleX(${sessionProgressRatio})` }}
         />
       </div>
@@ -627,7 +631,8 @@ export function ReviewPage({
         }
       >
       <div
-        className={`rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-6 shadow-xs space-y-4 sm:space-y-5 ${
+        key={`${currentRecord.lexemeId}-${activeTrack}`}
+        className={`rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-6 shadow-xs space-y-4 sm:space-y-5 editorial-sheet card-swap-enter ${
           showSideStrokePad ? 'xl:col-span-7 min-w-0' : ''
         }`}
       >
@@ -892,7 +897,7 @@ export function ReviewPage({
               </button>
             </div>
             {scratchpadOpen && (
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 panel-reveal">
                 <p className="text-[0.6875rem] text-[var(--ink-muted)] text-center">
                   Guided multi-character stroke pad — completing updates your independent Writing
                   FSRS track.
@@ -933,7 +938,7 @@ export function ReviewPage({
             </button>
           </div>
         ) : (
-          <div className="pt-4 border-t border-[var(--border)] space-y-5">
+          <div className="pt-4 border-t border-[var(--border)] space-y-5 panel-reveal">
             <div className="text-center space-y-2">
               <div className="flex items-center justify-center gap-3">
                 <span className="font-hanzi text-4xl font-bold">
@@ -1062,7 +1067,7 @@ export function ReviewPage({
                   </span>
                 </button>
                 {scratchpadOpen && (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2">
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 panel-reveal">
                     <p className="text-[0.6875rem] text-[var(--ink-muted)] text-center">
                       Guided multi-character stroke pad — completing updates your independent
                       Writing FSRS track.
@@ -1177,7 +1182,7 @@ export function ReviewPage({
             focusMode
               ? 'bottom-[calc(0.5rem+var(--safe-bottom))]'
               : 'bottom-[calc(var(--mobile-nav-h)+0.5rem)]'
-          } kb-open:bottom-[calc(var(--kb-inset)+0.5rem)]`}
+          } kb-open:bottom-[calc(var(--kb-inset)+0.5rem)] studio-glass-edge bar-slide-up`}
         >
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {RATING_BUTTONS.map((btn) => {

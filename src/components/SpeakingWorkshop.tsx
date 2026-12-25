@@ -218,7 +218,7 @@ function CompactWaveformPlayer({ blob, label, onDelete }: CompactWaveformPlayerP
             <span
               key={i}
               style={{ height: `${Math.round(amp * 100)}%` }}
-              className={`flex-1 rounded-full transition-colors ${
+              className={`flex-1 rounded-full transition-colors duration-150 ease-[var(--ease-out)] ${
                 isPlayed ? 'bg-[var(--accent-fill)]' : 'bg-[var(--border)]'
               }`}
             />
@@ -529,7 +529,11 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
                   onClick={() => void handleToggleRecord(key)}
                   aria-label={isRecording ? `Stop recording prompt ${idx + 1}` : `Record response for prompt ${idx + 1}`}
                   aria-pressed={isRecording}
-                  className="w-14 h-14 rounded-full bg-[var(--seal-fill)] text-white inline-flex items-center justify-center shadow-[var(--shadow-subtle)] hover:opacity-95 transition-opacity shrink-0"
+                  className={`w-14 h-14 rounded-full bg-[var(--seal-fill)] text-white inline-flex items-center justify-center shadow-[var(--shadow-subtle)] hover:opacity-95 transition-opacity shrink-0 ${
+                    isRecording
+                      ? 'ring-4 ring-[var(--seal-soft)] ring-offset-2 ring-offset-[var(--surface)]'
+                      : ''
+                  }`}
                 >
                   {isRecording ? (
                     <Square className="w-5 h-5 fill-current" />

@@ -643,7 +643,7 @@ export function DiagnosticPage({
                 </p>
                 <div className="h-[4px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
                   <div
-                    className="h-full w-full origin-left rounded-full transition-transform duration-300"
+                    className="h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                     style={{
                       transform: `scaleX(${Math.min(1, Math.max(0, pct / 100))})`,
                       backgroundColor: `var(${vol.accentVar})`,
@@ -787,7 +787,7 @@ export function DiagnosticPage({
         <div
           role="status"
           data-undo-banner
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber)] bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--amber)] bg-[var(--amber-soft)] px-3.5 py-2.5 text-xs toast-enter"
         >
           <span className="font-semibold text-[var(--amber-text)]">
             Bulk update applied: {undoState.label} · {formatCount(undoState.affectedChars.length)} chars
@@ -876,7 +876,7 @@ export function DiagnosticPage({
                           aria-valuenow={b.pct}
                         >
                           <div
-                            className={`h-full w-full origin-left transition-transform duration-300 rounded-full ${
+                            className={`h-full w-full origin-left transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none rounded-full ${
                               b.recommendedKnown ? 'bg-[var(--jade-fill)]' : 'bg-[var(--amber-fill)]'
                             }`}
                             style={{ transform: `scaleX(${Math.max(0, Math.min(1, b.pct / 100))})` }}
@@ -969,7 +969,8 @@ export function DiagnosticPage({
           </div>
         ) : activePlacementItem ? (
           <div
-            className="max-w-xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 space-y-5 shadow-xs"
+            key={activePlacementItem.char}
+            className="max-w-xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 space-y-5 shadow-xs card-swap-enter editorial-sheet"
             data-placement-char={activePlacementItem.char}
           >
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
@@ -990,7 +991,7 @@ export function DiagnosticPage({
             </div>
             <div className="h-1.5 rounded-full bg-[var(--surface-muted)] overflow-hidden">
               <div
-                className="h-full w-full origin-left rounded-full bg-[var(--seal-fill)] transition-transform duration-300"
+                className="h-full w-full origin-left rounded-full bg-[var(--seal-fill)] transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                 style={{
                   transform: `scaleX(${Math.max(
                     0,
@@ -1080,7 +1081,7 @@ export function DiagnosticPage({
         (activeFlashCard ? (() => {
           const flashMeta = getBook1To4Lesson(activeFlashCard.book, activeFlashCard.lesson);
           return (
-          <div className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 text-center space-y-4 shadow-xs">
+          <div key={activeFlashCard.char} className="max-w-lg mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-8 text-center space-y-4 shadow-xs card-swap-enter editorial-sheet">
             <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
               <span>
                 Book {activeFlashCard.book} · L{activeFlashCard.lesson}

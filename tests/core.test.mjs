@@ -4151,3 +4151,202 @@ test('Wave B: low-scroll focus UX across LessonPicker, Layout, Dashboard, Reader
     assert.ok(!sub11px.test(read(rel)), `${rel} must not use sub-11px text classes`);
   }
 });
+
+test('Apple Fluid UI, Editorial Design & Animation Craft invariants: fluid physics, glass materials, poetry unblur & 米字格', async () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+  const { rubberbandOffset, projectMomentum, computePointerVelocity } = await import(
+    '../src/lib/fluidPhysics.ts'
+  );
+
+  // Rubber-band resistance: neutral at rest, strictly damped, monotonic, and safe on bad dimensions.
+  assert.equal(rubberbandOffset(0, 240), 0, 'zero overshoot must produce zero offset');
+  const rb100 = rubberbandOffset(-100, 240, 0.35);
+  const rb200 = rubberbandOffset(-200, 240, 0.35);
+  assert.ok(rb100 < 0, 'negative overshoot must stay negative');
+  assert.ok(Math.abs(rb100) < 100, 'rubber-band offset must be strictly damped below raw overshoot');
+  assert.ok(
+    Math.abs(rb200) > Math.abs(rb100),
+    'rubber-band offset must grow monotonically with overshoot'
+  );
+  for (const badDimension of [0, -240, NaN, Infinity]) {
+    assert.equal(
+      rubberbandOffset(-100, badDimension, 0.35),
+      0,
+      `dimension ${badDimension} must be safe`
+    );
+  }
+  assert.equal(rubberbandOffset(NaN, 240, 0.35), 0, 'NaN overshoot must be safe');
+  assert.equal(rubberbandOffset(-100, 240, 0), 0, 'non-positive constant must be safe');
+
+  // Momentum projection: zero at rest, large for fast flicks, sign-preserving.
+  assert.equal(projectMomentum(0), 0);
+  assert.ok(projectMomentum(1000, 0.998) > 400, 'fast flick must project a long glide');
+  assert.ok(projectMomentum(-500, 0.992) < 0, 'projection must preserve velocity direction');
+
+  // Pointer velocity: px/s from samples inside the window, ignoring stale samples outside it.
+  const fresh = computePointerVelocity(
+    [
+      { y: 0, t: 0 },
+      { y: 10, t: 50 },
+      { y: 30, t: 100 },
+    ],
+    100
+  );
+  assert.ok(Math.abs(fresh - 300) < 1e-6, `expected 300 px/s from fresh samples, got ${fresh}`);
+  const stale = computePointerVelocity(
+    [
+      { y: 0, t: 0 },
+      { y: 100, t: 900 },
+      { y: 125, t: 1000 },
+    ],
+    100
+  );
+  assert.ok(
+    Math.abs(stale - 250) < 1e-6,
+    `stale samples outside windowMs must be ignored (expected 250 px/s, got ${stale})`
+  );
+  const mixed = computePointerVelocity(
+    [
+      { y: 0, t: 0 },
+      { y: 100, t: 1000 },
+      { y: 110, t: 1050 },
+    ],
+    100
+  );
+  assert.ok(Math.abs(mixed - 200) < 1e-6, `expected 200 px/s from in-window samples, got ${mixed}`);
+  assert.equal(computePointerVelocity([{ y: 5, t: 100 }], 100), 0);
+
+  // index.css: motion tokens, glass/editorial materials, enter/exit animations & accessibility fallbacks.
+  const css = read('src/index.css');
+  for (const needle of [
+    '--ease-in-out',
+    '--glass-bg',
+    '--glass-edge',
+    '.studio-glass',
+    '.editorial-sheet',
+    '.popover-enter',
+    '.sheet-popover-enter',
+    '.toast-enter',
+    '.panel-reveal',
+    '.card-swap-enter',
+    '.bar-slide-up',
+    '.poetry-revealed-char',
+  ]) {
+    assert.ok(css.includes(needle), `index.css must define ${needle}`);
+  }
+  assert.ok(
+    !/will-change:\s*transform,\s*width,\s*height/.test(css),
+    'index.css must not use layout-triggering will-change: transform, width, height'
+  );
+  const reducedMotionBlock = css.match(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*$/);
+  assert.ok(
+    reducedMotionBlock && reducedMotionBlock[0].includes('reduced-fade'),
+    'prefers-reduced-motion block must use reduced-fade'
+  );
+  const reducedTransparencyBlock = css.match(
+    /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?\n\}/
+  );
+  assert.ok(
+    reducedTransparencyBlock && reducedTransparencyBlock[0].includes('.studio-glass'),
+    'prefers-reduced-transparency must cover .studio-glass'
+  );
+
+  // Sheet.tsx: fluid drag physics, CSS translate offset, enter/exit lifecycle, dimmed backdrop blur.
+  const sheet = read('src/components/Sheet.tsx');
+  for (const needle of [
+    '../lib/fluidPhysics.ts',
+    'rubberbandOffset',
+    'projectMomentum',
+    'computePointerVelocity',
+    'translate: `0 ${dragY}px`',
+    'mounted',
+    'entered',
+    'backdrop-blur-[2px]',
+  ]) {
+    assert.ok(sheet.includes(needle), `Sheet.tsx must include ${needle}`);
+  }
+
+  // PoetryRecitationView.tsx: unified per-character button that unblurs via transforms, editorial sheet.
+  const poetry = read('src/components/PoetryRecitationView.tsx');
+  for (const needle of [
+    'poetry-revealed-char',
+    'poetry-frosted-mask',
+    'editorial-sheet',
+    'key="ruby"',
+    'key="char"',
+  ]) {
+    assert.ok(poetry.includes(needle), `PoetryRecitationView.tsx must include ${needle}`);
+  }
+
+  // StrokeQuizCanvas.tsx: traditional 米字格 SVG guides behind the live strokes.
+  const stroke = read('src/components/StrokeQuizCanvas.tsx');
+  assert.ok(stroke.includes('viewBox="0 0 260 260"'), 'StrokeQuizCanvas must render 米字格 SVG guides');
+  assert.equal(
+    (stroke.match(/strokeDasharray="4 4"/g) || []).length,
+    4,
+    'StrokeQuizCanvas 米字格 guides must use 4 dashed center/diagonal lines'
+  );
+
+  // ReaderPage.tsx: popover/sheet enter curves and editorial sheet material.
+  const reader = read('src/pages/ReaderPage.tsx');
+  for (const needle of ['origin-top-right popover-enter', 'sheet-popover-enter', 'editorial-sheet']) {
+    assert.ok(reader.includes(needle), `ReaderPage.tsx must include ${needle}`);
+  }
+
+  // Dashboard.tsx: lesson illustration hero, editorial sheet, display stat & non-conflicting chevron transition.
+  const dashboard = read('src/pages/Dashboard.tsx');
+  for (const needle of [
+    'getLessonIllustrations',
+    'editorial-sheet',
+    'text-display-stat',
+    'transition-[color,translate,transform]',
+  ]) {
+    assert.ok(dashboard.includes(needle), `Dashboard.tsx must include ${needle}`);
+  }
+  assert.ok(
+    !dashboard.includes('transition-colors group-hover:translate-x-0.5 transition-transform'),
+    'Dashboard.tsx chevron must not stack two conflicting transition-* utilities'
+  );
+
+  // ReviewPage.tsx & QuizPage.tsx: seal celebrations, card swap, glass edge bars.
+  const review = read('src/pages/ReviewPage.tsx');
+  const quiz = read('src/pages/QuizPage.tsx');
+  for (const [name, src] of [
+    ['ReviewPage.tsx', review],
+    ['QuizPage.tsx', quiz],
+  ]) {
+    for (const needle of ['SealStamp', 'card-swap-enter', 'studio-glass-edge']) {
+      assert.ok(src.includes(needle), `${name} must include ${needle}`);
+    }
+  }
+  assert.ok(
+    review.includes('bar-slide-up') && review.includes('panel-reveal'),
+    'ReviewPage must animate the rating bar and inline reveals'
+  );
+  assert.ok(quiz.includes('editorial-sheet'), 'QuizPage must use the editorial sheet material');
+
+  // WorkshopPage.tsx & DiagnosticPage.tsx: toast enter + per-item card swaps.
+  const workshop = read('src/pages/WorkshopPage.tsx');
+  const diagnostic = read('src/pages/DiagnosticPage.tsx');
+  for (const [name, src] of [
+    ['WorkshopPage.tsx', workshop],
+    ['DiagnosticPage.tsx', diagnostic],
+  ]) {
+    for (const needle of ['toast-enter', 'card-swap-enter']) {
+      assert.ok(src.includes(needle), `${name} must include ${needle}`);
+    }
+  }
+
+  // Layout.tsx & PwaUpdateBanner.tsx: toast enter animation; App.tsx gates theme transition on ready.
+  const layout = read('src/components/Layout.tsx');
+  const pwaBanner = read('src/components/PwaUpdateBanner.tsx');
+  assert.ok(layout.includes('toast-enter'), 'Layout.tsx must animate toasts with toast-enter');
+  assert.ok(pwaBanner.includes('toast-enter'), 'PwaUpdateBanner.tsx must animate with toast-enter');
+  const app = read('src/App.tsx');
+  assert.ok(
+    app.includes('if (hasAppliedThemeRef.current && ready && !prefersReduced)') &&
+      app.includes("classList.add('theme-transitioning')") &&
+      app.includes('}, [settings.theme, ready]);'),
+    'App.tsx must gate theme-transitioning on ready'
+  );
+});

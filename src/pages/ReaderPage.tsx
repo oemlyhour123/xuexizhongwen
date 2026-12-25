@@ -1297,7 +1297,7 @@ export function ReaderPage({
       <div
         className={`sticky top-[var(--mobile-header-h)] shell-desktop:top-[calc(var(--safe-top)+0.5rem)] ${
           aaOpen ? 'z-40' : 'z-20'
-        } rounded-2xl bg-[var(--surface)]/85 backdrop-blur-xl border border-[var(--border)] shadow-[var(--shadow-subtle)] px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2`}
+        } rounded-2xl bg-[var(--surface)]/85 backdrop-blur-xl backdrop-saturate-[180%] border border-[var(--border)] px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 shadow-[inset_0_1px_0_var(--glass-edge),var(--shadow-subtle)]`}
       >
         {/* 4-Register Segmented Control */}
         <div
@@ -1447,7 +1447,7 @@ export function ReaderPage({
               <div
                 role="dialog"
                 aria-label="Typography and reading options"
-                className="absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-4"
+                className="absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-4 origin-top-right popover-enter studio-glass-edge"
               >
                   {/* Compact <sm sheet groups for layout & script */}
                   <div className="sm:hidden space-y-3 pb-3 border-b border-[var(--border)]">
@@ -1710,7 +1710,7 @@ export function ReaderPage({
         ) : readerView === 'book' ? (
           <article
             key={`${lessonId}-${register}`}
-            className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-5 sm:px-9 py-6 sm:py-8 reader-page-enter"
+            className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-5 sm:px-9 py-6 sm:py-8 reader-page-enter editorial-sheet"
           >
             {/* Running Book Header */}
             <div className="border-b border-[var(--border)] pb-3 mb-6 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
@@ -2919,7 +2919,7 @@ export function ReaderPage({
                   aria-valuenow={lessonBridge.b14SharePct}
                 >
                   <div
-                    className="h-full w-full origin-left rounded-full bg-[var(--jade-fill)] transition-transform duration-300"
+                    className="h-full w-full origin-left rounded-full bg-[var(--jade-fill)] transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                     style={{
                       transform: `scaleX(${Math.max(0, Math.min(1, lessonBridge.b14SharePct / 100))})`,
                     }}
@@ -3069,7 +3069,11 @@ export function ReaderPage({
                 Array.from(selectedToken.token.text)
                   .map((ch) => getPolyphoneEvolution(ch))
                   .find((e): e is NonNullable<typeof e> => Boolean(e)) ?? null;
-              return renderWordInspectorContent(selectedToken, tokenProvenance, tokenPolyEvolution);
+              return (
+                <div key={selectedToken.token.text} className="space-y-3 panel-reveal">
+                  {renderWordInspectorContent(selectedToken, tokenProvenance, tokenPolyEvolution)}
+                </div>
+              );
             })()
           ) : (
             <div className="space-y-2">
@@ -3092,14 +3096,16 @@ export function ReaderPage({
             <div
               role="region"
               aria-label="Audio playback controls"
-              className="w-full rounded-full bg-[var(--surface)]/90 backdrop-blur-xl border border-[var(--border)] shadow-[var(--shadow-popover)] px-2 @[340px]:px-2.5 py-1.5 flex items-center justify-between gap-1 @[340px]:gap-1.5"
+              className="w-full rounded-full bg-[var(--surface)]/90 backdrop-blur-xl backdrop-saturate-[180%] border border-[var(--border)] px-2 @[340px]:px-2.5 py-1.5 flex items-center justify-between gap-1 @[340px]:gap-1.5 shadow-[inset_0_1px_0_var(--glass-edge),var(--shadow-popover)]"
             >
               {/* Play / Pause */}
               <button
                 type="button"
                 onClick={() => (isAudioActive ? stopPlayback() : void handlePlayAll())}
                 aria-label={isAudioActive ? 'Pause playback' : 'Play all sentences'}
-                className="w-11 h-11 rounded-full bg-[var(--seal-fill)] text-white flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity"
+                className={`w-11 h-11 rounded-full bg-[var(--seal-fill)] text-white flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity ${
+                  isAudioActive ? 'ring-4 ring-[var(--seal-soft)]' : ''
+                }`}
               >
                 {isAudioActive ? (
                   <Pause className="w-4 h-4" />
@@ -3203,7 +3209,7 @@ export function ReaderPage({
           <div
             role="dialog"
             aria-label="Word details"
-            className="xl:hidden fixed bottom-[calc(var(--mobile-nav-h)+5.25rem)] shell-desktop:bottom-[calc(6rem+var(--safe-bottom))] right-[calc(1rem+var(--safe-right))] left-[calc(1rem+var(--safe-left))] shell-desktop:left-auto shell-desktop:w-[360px] max-h-[min(30rem,calc(100dvh-var(--mobile-header-h)-var(--mobile-nav-h)-6rem))] shell-desktop:max-h-[min(32rem,calc(100dvh-var(--safe-top)-7rem-var(--safe-bottom)))] overflow-y-auto overscroll-contain z-40 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-3"
+            className="xl:hidden fixed bottom-[calc(var(--mobile-nav-h)+5.25rem)] shell-desktop:bottom-[calc(6rem+var(--safe-bottom))] right-[calc(1rem+var(--safe-right))] left-[calc(1rem+var(--safe-left))] shell-desktop:left-auto shell-desktop:w-[360px] max-h-[min(30rem,calc(100dvh-var(--mobile-header-h)-var(--mobile-nav-h)-6rem))] shell-desktop:max-h-[min(32rem,calc(100dvh-var(--safe-top)-7rem-var(--safe-bottom)))] overflow-y-auto overscroll-contain z-40 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-3 sheet-popover-enter studio-glass-edge"
           >
             {renderWordInspectorContent(selectedToken, tokenProvenance, tokenPolyEvolution)}
           </div>

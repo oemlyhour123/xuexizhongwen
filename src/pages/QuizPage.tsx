@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookSeriesShelf, type BookShelfProgress } from '../components/BookSeriesShelf.tsx';
+import { SealStamp } from '../components/SealStamp.tsx';
 import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
 import {
@@ -1580,7 +1581,7 @@ export function QuizPage({
         )}
 
         {/* Score hero */}
-        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-5">
+        <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 sm:p-6 space-y-5 editorial-sheet">
           <div className="flex flex-col sm:flex-row sm:items-center gap-5">
             <div
               className="w-28 h-28 rounded-full shrink-0 flex items-center justify-center mx-auto sm:mx-0"
@@ -1612,6 +1613,11 @@ export function QuizPage({
                     {sessionMode === 'exam' ? 'Exam Mode · 模考模式' : 'Study Mode · 练习模式'}
                   </span>
                 )}
+                <SealStamp
+                  label={result.scorePct === 100 ? '满分' : result.scorePct >= 80 ? '优秀' : '完成'}
+                  size="md"
+                  animate
+                />
               </div>
               <h1 className="text-xl sm:text-2xl font-bold mt-2">{activeQuiz.title}</h1>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">{activeQuiz.subtitle}</p>
@@ -1768,7 +1774,7 @@ export function QuizPage({
                     </div>
                     <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
                       <div
-                        className="h-full w-full rounded-full origin-left transition-transform duration-300"
+                        className="h-full w-full rounded-full origin-left transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                         style={{
                           transform: `scaleX(${Math.max(0, Math.min(1, sec.scaled100 / 100))})`,
                           backgroundColor: sec.scaled100 >= 60 ? 'var(--jade-fill)' : 'var(--seal-fill)',
@@ -1821,7 +1827,7 @@ export function QuizPage({
                   </div>
                   <div className="h-2 rounded-full bg-[var(--surface-muted)] overflow-hidden">
                     <div
-                      className="h-full w-full rounded-full origin-left transition-transform duration-300"
+                      className="h-full w-full rounded-full origin-left transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
                       style={{
                         transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})`,
                         backgroundColor: color,
@@ -2100,7 +2106,7 @@ export function QuizPage({
             focusedStudy
               ? 'top-[calc(var(--safe-top)+0.5rem)]'
               : 'top-[var(--mobile-header-h)] shell-desktop:top-[calc(var(--safe-top)+0.5rem)]'
-          }`}
+          } studio-glass-edge`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -2186,7 +2192,7 @@ export function QuizPage({
           </div>
           <div className="h-[2px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
             <div
-              className={`h-full w-full rounded-full origin-left transition-transform duration-300 ${
+              className={`h-full w-full rounded-full origin-left transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none ${
                 timeLeftSec !== null && timeLeftSec <= 120
                   ? 'bg-[var(--seal-fill)]'
                   : 'bg-[var(--accent-fill)]'
@@ -2249,7 +2255,7 @@ export function QuizPage({
       {!examMode && (
         <div className="h-[2px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden">
           <div
-            className="h-full w-full rounded-full origin-left transition-transform duration-300 bg-[var(--accent-fill)]"
+            className="h-full w-full rounded-full origin-left transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none bg-[var(--accent-fill)]"
             style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
             role="progressbar"
             aria-label="Quiz progress"
@@ -2298,7 +2304,7 @@ export function QuizPage({
 
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_280px] gap-5 items-start">
           <div className="min-w-0 space-y-5">
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-5">
+          <section key={question.id} className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 sm:p-6 space-y-5 card-swap-enter editorial-sheet">
             {/* HSK section banner + part badge */}
             {(sectionMeta || question.hskPart) && (
               <div className="flex flex-wrap items-center gap-2">

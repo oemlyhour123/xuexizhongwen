@@ -1564,7 +1564,7 @@ export function HanziLabPage({
                   </div>
 
                   {contrastChoice && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-2.5 panel-reveal">
                       <span className="text-[var(--ink)]">{currentContrastQ.pair.distinctionHint}</span>
                       <button
                         type="button"
@@ -1795,7 +1795,7 @@ export function HanziLabPage({
                   </div>
 
                   {polyChoicePinyin && (
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-3 panel-reveal">
                       <div className="space-y-1">
                         <div className="font-medium font-hanzi text-[var(--ink)]">
                           {renderHighlightedContext(
@@ -2431,7 +2431,7 @@ export function HanziLabPage({
 
               <div
                 ref={canvasBoxRef}
-                className="relative w-full max-w-[260px] xl:max-w-[340px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center"
+                className="relative w-full max-w-[260px] xl:max-w-[340px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center shadow-[inset_0_1px_3px_rgba(31,30,28,0.05)]"
               >
                 {/* 米字格 SVG background guides */}
                 <svg

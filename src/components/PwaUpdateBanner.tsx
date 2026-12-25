@@ -22,7 +22,7 @@ export function PwaUpdateBanner({ hasBottomPill = false }: PwaUpdateBannerProps)
     <div
       role="status"
       aria-live="polite"
-      className={`fixed ${bottomPosition} right-[calc(1rem+var(--safe-right))] left-[calc(var(--main-left-offset)+1rem)] sm:left-auto max-w-[min(24rem,calc(100vw-var(--main-left-offset)-var(--safe-right)-2rem))] z-50 rounded-2xl bg-[var(--ink)] text-[var(--bg)] shadow-[var(--shadow-popover)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-xs kb-open:hidden immersive:hidden`}
+      className={`fixed ${bottomPosition} right-[calc(1rem+var(--safe-right))] left-[calc(var(--main-left-offset)+1rem)] sm:left-auto max-w-[min(24rem,calc(100vw-var(--main-left-offset)-var(--safe-right)-2rem))] z-50 rounded-2xl bg-[var(--ink)] text-[var(--bg)] shadow-[var(--shadow-popover)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-xs kb-open:hidden immersive:hidden toast-enter`}
     >
       <div className="flex-1">
         <div className="font-semibold">Update ready for offline cache</div>

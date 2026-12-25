@@ -599,12 +599,22 @@ function StrokeQuizCanvasInner({
       <div className="flex justify-center">
         <div
           ref={canvasBoxRef}
-          className="relative w-full aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden"
+          className="relative w-full aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden shadow-[inset_0_1px_3px_rgba(31,30,28,0.05)]"
           style={{ maxWidth: size }}
         >
+          <svg
+            viewBox="0 0 260 260"
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full pointer-events-none opacity-60"
+          >
+            <line x1="130" y1="0" x2="130" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
+            <line x1="0" y1="130" x2="260" y2="130" stroke="var(--border)" strokeDasharray="4 4" />
+            <line x1="0" y1="0" x2="260" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
+            <line x1="260" y1="0" x2="0" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
+          </svg>
           <div
             ref={containerRef}
-            className="hanzi-canvas w-full h-full [&>svg]:w-full [&>svg]:h-full"
+            className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
           />
           {loadError && (
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg)]/95 p-4 text-center text-xs text-[var(--seal-text)]">
