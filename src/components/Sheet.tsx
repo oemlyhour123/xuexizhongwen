@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { createPortal } from 'react-dom';
 import { computePointerVelocity, projectMomentum, rubberbandOffset } from '../lib/fluidPhysics.ts';
 
-export type SheetVariant = 'bottom-sheet' | 'responsive-modal';
+export type SheetVariant = 'bottom-sheet' | 'responsive-modal' | 'side-panel';
 
 export interface SheetProps {
   open: boolean;
@@ -14,6 +14,8 @@ export interface SheetProps {
   containerClassName?: string;
   panelClassName?: string;
   surfaceClassName?: string;
+  /** When false, Escape and backdrop clicks will not dismiss the dialog. */
+  dismissible?: boolean;
   header: ReactNode;
   children: ReactNode;
 }
@@ -22,6 +24,9 @@ export interface SheetProps {
 // one sheet (More) to another (Settings) never leaves the app root stuck inert.
 let activeSheetLocks = 0;
 let savedBodyOverflow = '';
+
+// Modal stack so only the topmost open Sheet handles Escape and Tab trapping.
+const openSheetStack: symbol[] = [];
 
 function acquireSheetLock(): void {
   activeSheetLocks += 1;
@@ -87,17 +92,21 @@ export function Sheet({
   titleId,
   backdropLabel,
   variant,
-  zIndexClass = 'z-40',
+  zIndexClass = 'z-50',
   containerClassName = '',
   panelClassName = '',
   surfaceClassName = 'bg-[var(--surface)]',
+  dismissible = true,
   header,
   children,
 }: SheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const sheetIdRef = useRef<symbol>(Symbol('sheet'));
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
 
   // Lifecycle: `mounted` keeps the portal in the DOM through the exit transition,
   // `entered` drives the resting (open) vs off-screen/transparent (closed) styles.
@@ -118,7 +127,6 @@ export function Sheet({
     if (typeof document === 'undefined') return;
 
     if (open) {
-      // Re-opening before the exit timer fires must cancel the pending unmount.
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
@@ -130,8 +138,6 @@ export function Sheet({
         return;
       }
 
-      // Double rAF: the first frame commits the mounted closed state so the second
-      // frame flips to `entered` with a real style change to transition from.
       let cancelled = false;
       let innerId: number | null = null;
       const outerId = requestAnimationFrame(() => {
@@ -149,7 +155,6 @@ export function Sheet({
       };
     }
 
-    // Closing: play the exit transition, then unmount.
     setEntered(false);
     setDragging(false);
     dragRef.current = null;
@@ -168,11 +173,13 @@ export function Sheet({
     };
   }, [open]);
 
-  // Lock/focus/Escape lifecycle is scoped to `open` only: as soon as `open` flips
-  // false the cleanup releases #root inert + scroll lock so the app is never locked
-  // out while the exit transition is still playing.
+  // Lock/focus/Escape lifecycle is scoped to `open` only so releasing inert + scroll
+  // happens immediately when `open` becomes false.
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
+
+    const myId = sheetIdRef.current;
+    openSheetStack.push(myId);
 
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -191,7 +198,11 @@ export function Sheet({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Only the topmost open dialog handles Escape and Tab trapping.
+      if (openSheetStack[openSheetStack.length - 1] !== myId) return;
+
       if (event.key === 'Escape') {
+        if (!dismissibleRef.current) return;
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
@@ -234,9 +245,11 @@ export function Sheet({
         cancelAnimationFrame(rafId);
       }
       document.removeEventListener('keydown', handleKeyDown);
+      const stackIdx = openSheetStack.lastIndexOf(myId);
+      if (stackIdx >= 0) openSheetStack.splice(stackIdx, 1);
       releaseSheetLock();
       const previous = previousFocusRef.current;
-      if (activeSheetLocks === 0 && previous && previous.isConnected) {
+      if (previous && previous.isConnected) {
         previous.focus({ preventScroll: true });
       }
     };
@@ -250,10 +263,11 @@ export function Sheet({
       : Date.now();
 
   const dismissableByDrag =
-    variant !== 'responsive-modal' ||
-    typeof window === 'undefined' ||
-    typeof window.matchMedia !== 'function' ||
-    !window.matchMedia(TAILWIND_HIDE_FROM_SM).matches;
+    dismissible &&
+    (variant === 'bottom-sheet' ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function' ||
+      !window.matchMedia(TAILWIND_HIDE_FROM_SM).matches);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!dismissableByDrag) return;
@@ -282,7 +296,6 @@ export function Sheet({
     }
     const rawDelta = event.clientY - drag.startY;
     if (rawDelta < 0) {
-      // Upward pull past the resting point meets Apple-style rubber-band resistance.
       setDragY(rubberbandOffset(rawDelta, UPWARD_RUBBER_DIMENSION, UPWARD_RUBBER_CONSTANT));
     } else {
       setDragY(rawDelta);
@@ -308,13 +321,11 @@ export function Sheet({
     const vPxPerSec = computePointerVelocity(drag.samples, 100);
     const currentY = Math.max(0, event.clientY - drag.startY);
     const projectedY = currentY + projectMomentum(vPxPerSec, SHEET_DECELERATION);
-    // Dismiss on a deliberate drag OR a quick downward flick whose momentum projects far enough.
     if (vPxPerSec >= -150 && (currentY > 110 || (currentY > 28 && projectedY > 180))) {
       setDragY(0);
       onCloseRef.current();
       return;
     }
-    // Snap back to the resting position (animated via the panel transition class).
     setDragY(0);
   };
 
@@ -322,44 +333,61 @@ export function Sheet({
   const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => finishDrag(event, true);
 
   const isModal = variant === 'responsive-modal';
+  const isSidePanel = variant === 'side-panel';
 
   const backdropStyle = dragY > 0 ? { opacity: Math.max(0.08, 1 - dragY / 320) } : undefined;
 
   const panelStateClass = dragging
     ? ''
-    : isModal
+    : isSidePanel
       ? entered
-        ? 'translate-y-0 opacity-100 sm:scale-100 sm:opacity-100'
-        : 'translate-y-full opacity-100 sm:translate-y-0 sm:scale-[0.96] sm:opacity-0'
-      : entered
-        ? 'translate-y-0 opacity-100'
-        : 'translate-y-full opacity-100';
+        ? 'translate-y-0 sm:translate-x-0 opacity-100'
+        : 'translate-y-full sm:translate-y-0 sm:translate-x-full opacity-100 sm:opacity-0'
+      : isModal
+        ? entered
+          ? 'translate-y-0 opacity-100 sm:scale-100 sm:opacity-100'
+          : 'translate-y-full opacity-100 sm:translate-y-0 sm:scale-[0.98] sm:opacity-0'
+        : entered
+          ? 'translate-y-0 opacity-100'
+          : 'translate-y-full opacity-100';
 
-  // Tailwind v4 emits translate-*/scale-* via the `translate`/`scale` properties, so they
-  // must be listed alongside transform/opacity for the enter/exit curve to interpolate.
   const panelCurveClass = dragging
     ? ''
     : `transition-[transform,translate,scale,opacity] ${
         entered
           ? 'duration-300 ease-[var(--ease-drawer)] sm:duration-200 sm:ease-[var(--ease-out)]'
-          : 'duration-200 ease-[var(--ease-drawer)] sm:duration-150 sm:ease-[var(--ease-out)]'
-      } motion-reduce:transition-opacity motion-reduce:duration-150`;
+          : 'duration-200 ease-[var(--ease-drawer)] sm:duration-160 sm:ease-[var(--ease-out)]'
+      } motion-reduce:transition-opacity motion-reduce:duration-140`;
+
+  const wrapperAlignClass = isSidePanel
+    ? 'items-end sm:items-stretch sm:justify-end'
+    : isModal
+      ? 'items-end sm:items-center sm:p-4'
+      : 'items-end';
+
+  const panelShapeClass = isSidePanel
+    ? 'w-full sm:max-w-[720px] rounded-t-[24px] sm:rounded-none sm:rounded-l-[24px] max-h-[calc(100dvh-var(--safe-top)-var(--kb-inset,0px)-1rem)] sm:max-h-none sm:h-[100dvh] sm:pt-[var(--safe-top)] sm:pr-[var(--safe-right)]'
+    : isModal
+      ? 'w-full sm:max-w-[520px] rounded-t-[24px] sm:rounded-[24px] max-h-[calc(100dvh-var(--safe-top)-var(--kb-inset,0px)-1rem)] sm:max-h-[88dvh]'
+      : 'w-full rounded-t-[24px] max-h-[calc(100dvh-var(--safe-top)-var(--kb-inset,0px)-1.5rem)]';
 
   return createPortal(
     <div
-      className={`fixed inset-0 ${zIndexClass} flex justify-center ${
-        isModal ? 'items-end sm:items-center sm:p-4' : 'items-end'
-      } ${open ? '' : 'pointer-events-none'} ${containerClassName}`}
+      className={`fixed inset-0 ${zIndexClass} flex justify-center ${wrapperAlignClass} ${
+        open ? '' : 'pointer-events-none'
+      } ${containerClassName}`}
     >
       <button
         type="button"
         tabIndex={-1}
         aria-label={backdropLabel}
-        onClick={() => onCloseRef.current()}
+        onClick={() => {
+          if (dismissibleRef.current) onCloseRef.current();
+        }}
         style={backdropStyle}
-        className={`absolute inset-0 bg-black/40 backdrop-blur-[2px] transition-opacity duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
+        className={`absolute inset-0 bg-[var(--scrim)] backdrop-blur-[2px] transition-opacity duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
           dragY > 0 ? '' : entered ? 'opacity-100' : 'opacity-0'
-        }`}
+        } ${dismissible ? 'cursor-pointer' : 'cursor-default'}`}
       />
       <div
         ref={panelRef}
@@ -369,11 +397,7 @@ export function Sheet({
         aria-labelledby={titleId}
         tabIndex={-1}
         style={dragging ? { translate: `0 ${dragY}px` } : undefined}
-        className={`relative flex flex-col overflow-hidden outline-none ${surfaceClassName} border border-[var(--border)] shadow-[inset_0_1px_0_var(--glass-edge),var(--shadow-popover)] ${
-          isModal
-            ? 'w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[90dvh]'
-            : 'w-full rounded-t-3xl max-h-[85dvh]'
-        } ${panelStateClass} ${panelCurveClass} ${panelClassName}`}
+        className={`relative flex flex-col overflow-hidden outline-none ${surfaceClassName} border border-[var(--border)] shadow-[var(--shadow-popover)] ${panelShapeClass} ${panelStateClass} ${panelCurveClass} ${panelClassName}`}
       >
         {/* Drag-handle strip: touch-action is disabled ONLY here, never on the scrollable body. */}
         <div
@@ -387,16 +411,20 @@ export function Sheet({
             role="separator"
             aria-orientation="horizontal"
             aria-label="Drag handle, swipe down to close"
-            className={`flex justify-center pt-2.5 pb-1 ${isModal ? 'sm:hidden' : ''}`}
+            className={`flex justify-center pt-2.5 pb-1.5 min-h-[24px] items-center ${
+              isModal || isSidePanel ? 'sm:hidden' : ''
+            } ${dismissible ? '' : 'invisible'}`}
           >
             <span
-              className="w-9 h-1 rounded-full bg-[var(--ink-muted)]/35"
+              className="w-9 h-[5px] rounded-full bg-[var(--ink-muted)]/35"
               aria-hidden="true"
             />
           </div>
           {header}
         </div>
-        <div className="overflow-y-auto overscroll-contain flex-1 min-h-0">{children}</div>
+        <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 flex flex-col">
+          {children}
+        </div>
       </div>
     </div>,
     document.body

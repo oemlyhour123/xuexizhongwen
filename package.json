@@ -11,7 +11,7 @@
     "dev": "npm run prepare:hanzi && vite",
     "build": "npm run prepare:hanzi && tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/core.test.mjs tests/neon-core.test.mjs tests/neon-persistence.test.mjs tests/helium-core.test.mjs tests/helium-learning.test.mjs"
+    "test": "node --test tests/core.test.mjs tests/neon-core.test.mjs tests/neon-persistence.test.mjs tests/helium-core.test.mjs tests/helium-learning.test.mjs tests/redesign-ui.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",

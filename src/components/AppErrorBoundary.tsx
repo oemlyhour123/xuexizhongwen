@@ -1,5 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, Home, RotateCcw } from 'lucide-react';
+import { Button } from './ui/Button.tsx';
+import { DisclosureRow } from './ui/DisclosureRow.tsx';
 
 interface AppErrorBoundaryProps {
   children: ReactNode;
@@ -40,53 +42,50 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
     return (
       <div
         role="alert"
-        className="max-w-xl mx-auto my-6 rounded-2xl bg-[var(--surface)] border border-[var(--seal)]/40 p-6 space-y-4 shadow-[var(--shadow-card)]"
+        className="max-w-xl mx-auto my-8 rounded-[18px] bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-7 space-y-5 editorial-sheet"
       >
         <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] flex items-center justify-center shrink-0">
-            <AlertTriangle className="w-5 h-5" />
-          </div>
-          <div className="min-w-0 space-y-1">
-            <h2 className="text-base font-semibold text-[var(--ink)]">
-              This studio module hit an unexpected error
+          <AlertTriangle
+            className="w-5 h-5 text-[var(--danger-text)] shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <div className="min-w-0 space-y-1.5">
+            <h2 className="text-lg font-semibold text-[var(--ink)] leading-snug">
+              Unable to display this view
             </h2>
-            <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-              Your local IndexedDB study progress is safe. You can retry loading this screen or
-              return to the Home dashboard.
+            <p className="text-sm text-[var(--ink-secondary-text)] leading-[var(--leading-body)]">
+              Your local study progress is safe. Retry loading this screen or return to Today.
             </p>
           </div>
         </div>
 
-        <details className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2 text-xs text-[var(--ink-muted)]">
-          <summary className="cursor-pointer font-medium text-[var(--ink)] min-h-[36px] flex items-center">
-            Technical details
-          </summary>
-          <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-xs text-[var(--seal-text)]">
+        <DisclosureRow title="Technical details" className="border-t border-[var(--divider)]">
+          <pre className="whitespace-pre-wrap break-words font-mono text-xs text-[var(--danger-text)] leading-relaxed">
             {this.state.error.message || 'Unknown error'}
           </pre>
-        </details>
+        </DisclosureRow>
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
+        <div className="flex flex-wrap gap-2.5">
+          <Button
+            variant="primary"
+            size="sm"
+            leadingIcon={<RotateCcw className="w-4 h-4" />}
             onClick={this.handleRetry}
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Retry View
-          </button>
+            Retry view
+          </Button>
           {this.props.onReturnHome && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<Home className="w-4 h-4" />}
               onClick={() => {
                 this.setState({ error: null });
                 this.props.onReturnHome?.();
               }}
-              className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-muted)]"
             >
-              <Home className="w-3.5 h-3.5" />
-              Return to Home
-            </button>
+              Return home
+            </Button>
           )}
         </div>
       </div>

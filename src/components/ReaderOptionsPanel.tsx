@@ -1,5 +1,7 @@
 import { X } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Sheet } from './Sheet.tsx';
+import { IconButton } from './ui/index.ts';
 
 export interface ReaderOptionsPanelProps {
   open: boolean;
@@ -9,10 +11,40 @@ export interface ReaderOptionsPanelProps {
   children: ReactNode;
 }
 
+const SHELL_DESKTOP_QUERY = '(min-width: 768px) and (min-height: 560px)';
+
+function useIsShellDesktop(): boolean {
+  const [matches, setMatches] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(SHELL_DESKTOP_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia(SHELL_DESKTOP_QUERY);
+    const update = () => setMatches(mq.matches);
+    update();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', update);
+      return () => mq.removeEventListener('change', update);
+    }
+    mq.addListener(update);
+    return () => mq.removeListener(update);
+  }, []);
+
+  return matches;
+}
+
 /**
- * Viewport-constrained, focus-managed dialog for Reader typography/display
- * options so small viewports never clip controls off-screen and keyboard focus
- * returns cleanly to the trigger button on close.
+ * Consolidated Reader options surface:
+ * - On desktop (`shell-desktop`), renders a viewport-safe anchored popover beneath the Aa trigger
+ *   with Escape dismissal, outside click backdrop, and focus restoration.
+ * - On mobile / compact heights, reuses `Sheet` (`bottom-sheet`) so there are never competing
+ *   focus traps or scroll locks.
  */
 export function ReaderOptionsPanel({
   open,
@@ -21,22 +53,28 @@ export function ReaderOptionsPanel({
   restoreFocusRef,
   children,
 }: ReaderOptionsPanelProps) {
+  const isDesktop = useIsShellDesktop();
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
+  // Desktop popover focus management, Escape handling & focus restoration.
+  // (Mobile Sheet manages its own focus trap, inert lock, Escape & restoration.)
   useEffect(() => {
-    if (!open) return;
+    if (!open || !isDesktop) return;
+
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const frame = window.requestAnimationFrame(() => {
       const firstFocusable = panelRef.current?.querySelector<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
       );
       if (firstFocusable) {
-        firstFocusable.focus();
+        firstFocusable.focus({ preventScroll: true });
       } else {
-        panelRef.current?.focus();
+        panelRef.current?.focus({ preventScroll: true });
       }
     });
 
@@ -44,7 +82,7 @@ export function ReaderOptionsPanel({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -53,23 +91,51 @@ export function ReaderOptionsPanel({
       window.cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKeyDown);
       const returnTarget = restoreFocusRef?.current ?? previousFocusRef.current;
-      if (returnTarget && typeof returnTarget.focus === 'function') {
-        window.requestAnimationFrame(() => returnTarget.focus());
+      if (returnTarget && returnTarget.isConnected && typeof returnTarget.focus === 'function') {
+        window.requestAnimationFrame(() => returnTarget.focus({ preventScroll: true }));
       }
     };
-  }, [open, onClose, restoreFocusRef]);
+  }, [open, isDesktop, restoreFocusRef]);
+
+  if (!isDesktop) {
+    return (
+      <Sheet
+        open={open}
+        onClose={onClose}
+        titleId="reader-options-sheet-title"
+        backdropLabel={`Close ${title}`}
+        variant="bottom-sheet"
+        surfaceClassName="bg-[var(--surface)]"
+        header={
+          <div className="flex items-center justify-between gap-3 px-5 pb-3 pt-1 border-b border-[var(--divider)]">
+            <h2
+              id="reader-options-sheet-title"
+              className="text-sm font-semibold text-[var(--ink)]"
+            >
+              {title}
+            </h2>
+            <IconButton label={`Close ${title}`} onClick={onClose}>
+              <X className="w-4 h-4" aria-hidden="true" />
+            </IconButton>
+          </div>
+        }
+      >
+        <div className="px-5 py-4 pb-[calc(1.25rem+var(--safe-bottom))] space-y-5">
+          {children}
+        </div>
+      </Sheet>
+    );
+  }
 
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="presentation"
-    >
-      <div
-        className="absolute inset-0 bg-[var(--ink)]/35 backdrop-blur-[2px]"
+    <>
+      <button
+        type="button"
+        aria-label={`Close ${title}`}
         onClick={onClose}
-        aria-hidden="true"
+        className="fixed inset-0 z-[calc(var(--z-popover)-1)] cursor-default bg-transparent"
       />
       <div
         ref={panelRef}
@@ -77,21 +143,20 @@ export function ReaderOptionsPanel({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="relative z-10 w-full max-w-sm max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-raised)] p-5 space-y-4 outline-none"
+        className="absolute right-0 top-[calc(100%+0.5rem)] z-[var(--z-popover)] w-[320px] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-6rem)] overflow-y-auto overscroll-contain rounded-[18px] bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-popover)] p-4 space-y-5 origin-top-right popover-enter outline-none"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--divider)] pb-2.5">
           <h2 className="text-sm font-semibold text-[var(--ink)]">{title}</h2>
-          <button
-            type="button"
+          <IconButton
+            label={`Close ${title}`}
             onClick={onClose}
-            aria-label={`Close ${title}`}
-            className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
+            className="-mr-2 -my-1.5"
           >
-            <X className="w-4 h-4" />
-          </button>
+            <X className="w-4 h-4" aria-hidden="true" />
+          </IconButton>
         </div>
         {children}
       </div>
-    </div>
+    </>
   );
 }

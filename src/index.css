@@ -29,7 +29,16 @@
 @custom-variant kb-open (&:where([data-kb-open="true"], [data-kb-open="true"] *));
 @custom-variant immersive (&:where([data-immersive="true"], [data-immersive="true"] *));
 
+/* ==========================================================================
+   书房 · The Modern Chinese Study — 3-layer Design Token Architecture
+   Layer 1: Primitives (paper, ink, typography, spacing, radii, motion, z)
+   Layer 2: Semantic tokens (surfaces, text, interaction, status, books, tones)
+   Layer 3: Component tokens (writing desk, materials, shell geometry)
+   ========================================================================== */
+
 :root {
+  color-scheme: light;
+
   /* Safe-area & shell geometry tokens */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
@@ -38,9 +47,9 @@
   /* Fallback mobile top header height: 10px top + 44px buttons + 10px bottom + 1px border + safe-top.
      Layout's ResizeObserver updates --mobile-header-h dynamically when the mobile header is visible. */
   --mobile-header-h: calc(65px + var(--safe-top));
-  /* Mobile bottom nav height: 49px min-h + 1px border + max(0.75rem, safe-bottom).
+  /* Mobile bottom nav height: 52px min-h + 1px border + max(0.75rem, safe-bottom).
      Layout's ResizeObserver updates --mobile-nav-h dynamically when the mobile nav is visible. */
-  --mobile-nav-h: calc(50px + max(0.75rem, var(--safe-bottom)));
+  --mobile-nav-h: calc(53px + max(0.75rem, var(--safe-bottom)));
   /* Optional floating bottom accessory height (e.g. Reader audio pill) so toasts/banners stack cleanly */
   --floating-accessory-h: 0px;
   /* Live iOS software-keyboard inset published by useVisualViewport */
@@ -48,103 +57,243 @@
   --sidebar-w: 0px;
   --main-left-offset: var(--safe-left);
 
-  /* Layer 1: Primitives — Modern Editorial Ink & Paper */
+  /* Shared floating-dock geometry */
+  --dock-gap: 12px;
+  --study-dock-h: 0px;
+  --notice-h: 0px;
+  --workspace-top-h: 0px;
+  --bottom-clearance: var(--mobile-nav-h);
+
+  /* Z-index layer order */
+  --z-content: 0;
+  --z-inline-highlight: 2;
+  --z-sticky: 10;
+  --z-shell: 20;
+  --z-dock: 30;
+  --z-popover: 40;
+  --z-notice: 45;
+  --z-sheet: 50;
+  --z-confirm: 60;
+  --z-skip-link: 100;
+
+  /* Layer 1: Paper primitives */
   --paper-canvas: #FAF7F2;
-  --paper-sheet: #FFFDF9;
-  --paper-grouped: #F2ECE1;
-  --ink-primary: #1F1E1C;
-  --ink-secondary: #5E5A53;
-  --hairline-light: rgba(45, 38, 28, 0.12);
+  --paper-sheet: #FFFEFA;
+  --paper-grouped: #EEEDE6;
+
+  /* Layer 1: Ink primitives */
+  --ink-primary: #172433;
+  --ink-secondary: #3D4B58;
+  --ink-tertiary: #56616B;
 
   /* Layer 2: Semantic surfaces & text */
   --bg: var(--paper-canvas);
   --surface: var(--paper-sheet);
   --surface-muted: var(--paper-grouped);
-  --border: var(--hairline-light);
+  --surface-raised: #FFFEFA;
+  --surface-navigation: #F4F2EB;
+  --surface-selected: #E4EBF6;
+
   --ink: var(--ink-primary);
-  --ink-muted: var(--ink-secondary);
+  --ink-secondary-text: var(--ink-secondary);
+  --ink-muted: var(--ink-tertiary);
+  --ink-on-fill: #FFFFFF;
 
-  /* Layer 2: Semantic accents (split -fill for white-text buttons vs -text for surfaces/pills) */
-  --accent: #B83B28;
-  --accent-fill: #B83B28;
-  --accent-text: #9E2F1E;
-  --accent-soft: rgba(184, 59, 40, 0.09);
-  --seal: #B83B28;
-  --seal-fill: #B83B28;
-  --seal-text: #9E2F1E;
-  --seal-soft: rgba(184, 59, 40, 0.09);
-  --jade: #2E6F5E;
-  --jade-fill: #2E6F5E;
-  --jade-text: #225849;
-  --jade-soft: rgba(46, 111, 94, 0.10);
-  --amber: #9E6319;
-  --amber-fill: #9E6319;
-  --amber-text: #845011;
-  --amber-soft: rgba(158, 99, 25, 0.10);
+  --border: rgb(23 36 51 / 0.13);
+  --border-strong: #747F88;
+  --divider: rgb(23 36 51 / 0.10);
 
-  /* Mastery Gold — per-character writing mastery meter */
-  --mastery-gold: #C2821A;
-  --mastery-gold-border: rgba(194, 130, 26, 0.65);
-  --mastery-gold-soft: rgba(194, 130, 26, 0.12);
-  --mastery-gold-text: #8A580B;
+  /* Layer 2: Primary interaction — Indigo */
+  --accent: #264F86;
+  --accent-fill: #264F86;
+  --accent-text: #214578;
+  --accent-soft: #E4EBF6;
+  --accent-hover: #203F6D;
+  --accent-pressed: #19365D;
+  --focus-ring: #005DC0;
 
-  /* Layer 3: Elevation, material & canvas tokens */
-  --shadow-subtle: 0 1px 2px rgba(31, 30, 28, 0.05), 0 1px 1px rgba(31, 30, 28, 0.03);
-  --glass-bg: rgba(255, 253, 249, 0.8);
-  --glass-bg-strong: rgba(255, 253, 249, 0.9);
-  --glass-edge: rgba(255, 255, 255, 0.72);
-  --shadow-card: 0 1px 2px rgba(31, 30, 28, 0.04), 0 4px 12px -2px rgba(31, 30, 28, 0.05);
-  --shadow-card-hover: 0 2px 6px rgba(31, 30, 28, 0.06), 0 10px 24px -6px rgba(31, 30, 28, 0.09);
-  --shadow-popover: 0 12px 32px -4px rgba(31, 30, 28, 0.14), 0 2px 6px rgba(31, 30, 28, 0.06);
-  --canvas-stroke: #1F1E1C;
-  --canvas-outline: #D6CEC0;
-  --canvas-drawing: #2E6F5E;
-  --canvas-radical: #B83B28;
+  /* Layer 2: Achievement & identity — Cinnabar */
+  --seal: #AE372C;
+  --seal-fill: #AE372C;
+  --seal-text: #9C3126;
+  --seal-soft: #F7E5DE;
 
-  /* Motion & easing tokens */
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  /* Layer 2: Positive / correct — Jade */
+  --jade: #186951;
+  --jade-fill: #186951;
+  --jade-text: #12604D;
+  --jade-soft: #E1EFE8;
+
+  /* Layer 2: Caution / pending — Amber */
+  --amber: #805008;
+  --amber-fill: #805008;
+  --amber-text: #794B09;
+  --amber-soft: #F8ECD2;
+
+  /* Layer 2: Destructive / error — Rose-red */
+  --danger: #982339;
+  --danger-fill: #982339;
+  --danger-text: #982339;
+  --danger-soft: #F8E4E7;
+
+  /* Layer 2: Mastery Gold */
+  --mastery-gold: #976615;
+  --mastery-gold-border: #A47A31;
+  --mastery-gold-soft: #F8ECD2;
+  --mastery-gold-text: #794B09;
+
+  /* Layer 2: Mandarin tones (WCAG AA >= 4.5:1 across content & tinted surfaces) */
+  --tone-1: #9D2C25;
+  --tone-2: #805008;
+  --tone-3: #08614C;
+  --tone-4: #204F94;
+  --tone-5: #555D6A;
+
+  /* Layer 2: Zhongwen Books 1-5 */
+  --book-1: #186951;
+  --book-1-fill: #186951;
+  --book-1-text: #12604D;
+  --book-1-soft: #E1EFE8;
+
+  --book-2: #805008;
+  --book-2-fill: #805008;
+  --book-2-text: #794B09;
+  --book-2-soft: #F8ECD2;
+
+  --book-3: #264F86;
+  --book-3-fill: #264F86;
+  --book-3-text: #214578;
+  --book-3-soft: #E4EBF6;
+
+  --book-4: #733E73;
+  --book-4-fill: #733E73;
+  --book-4-text: #733E73;
+  --book-4-soft: #F0E7F2;
+
+  --book-5: #AE372C;
+  --book-5-fill: #AE372C;
+  --book-5-text: #9C3126;
+  --book-5-soft: #F7E5DE;
+
+  /* Layer 3: Writing desk */
+  --canvas-paper: #FFFEFA;
+  --canvas-stroke: #172433;
+  --canvas-outline: #B6B7B1;
+  --canvas-ghost: #DCDDD6;
+  --canvas-grid: #B89B87;
+  --canvas-drawing: #12604D;
+  --canvas-radical: #AE372C;
+  --canvas-phonetic: #264F86;
+  --canvas-dimmed: #D0D2CD;
+
+  /* Layer 3: Materials & shadows */
+  --glass-bg: rgb(255 254 250 / 0.86);
+  --glass-bg-strong: rgb(255 254 250 / 0.96);
+  --glass-edge: rgb(255 255 255 / 0.82);
+  --scrim: rgb(12 24 38 / 0.32);
+
+  --shadow-subtle: 0 1px 2px rgb(23 36 51 / 0.05);
+  --shadow-card: 0 2px 8px rgb(23 36 51 / 0.05);
+  --shadow-card-hover: 0 5px 16px rgb(23 36 51 / 0.08);
+  --shadow-popover:
+    0 14px 44px rgb(23 36 51 / 0.14),
+    0 2px 7px rgb(23 36 51 / 0.06);
+  --shadow-raised: var(--shadow-popover);
+
+  /* Typography */
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "Segoe UI Variable",
+    "Segoe UI", Inter, "PingFang SC", "Microsoft YaHei",
+    sans-serif;
+
+  --font-editorial:
+    "Noto Serif SC", "Songti SC", STSong, SimSun, serif;
+
+  --font-hanzi-ui:
+    "PingFang SC", "Noto Sans SC", "Microsoft YaHei",
+    sans-serif;
+
+  --font-pinyin:
+    "Segoe UI", -apple-system, BlinkMacSystemFont,
+    "Noto Sans", Arial, sans-serif;
+
+  --font-writing:
+    "Kaiti SC", STKaiti, KaiTi, "LXGW WenKai",
+    "Noto Serif SC", serif;
+
+  --font-numeric:
+    "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+  --type-caption: 0.75rem;
+  --type-meta: 0.8125rem;
+  --type-label: 0.875rem;
+  --type-body: 1rem;
+  --type-lead: 1.125rem;
+  --type-section: 1.375rem;
+  --type-page: clamp(1.625rem, 2.3vw, 2.125rem);
+  --type-chapter: clamp(2rem, 3.6vw, 3.25rem);
+  --type-character: clamp(3rem, 7vw, 5rem);
+  --type-flash: clamp(3.5rem, 9vw, 6rem);
+  --type-pinyin: clamp(0.875rem, 1.15vw, 1rem);
+
+  --leading-ui: 1.45;
+  --leading-body: 1.6;
+  --leading-heading: 1.23;
+  --leading-chinese: 1.95;
+  --leading-annotated: 2.25;
+
+  /* Spacing, radii & layout geometry */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --space-16: 4rem;
+  --space-20: 5rem;
+
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-sheet: 24px;
+  --radius-circle: 50%;
+
+  --control-min: 44px;
+  --control-default: 48px;
+  --control-primary: 52px;
+  --icon-sm: 16px;
+  --icon-md: 20px;
+  --icon-lg: 24px;
+
+  --page-gutter: clamp(1rem, 3vw, 2.5rem);
+  --grid-gap: clamp(1rem, 2vw, 2rem);
+  --content-max: 1200px;
+  --focus-max: 1120px;
+  --reader-max: 680px;
+  --reading-measure: 30em;
+
+  /* Motion & easing */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --dur-press: 120ms;
+
+  --dur-press: 110ms;
   --dur-fast: 160ms;
   --dur-ui: 220ms;
   --dur-sheet: 300ms;
   --dur-progress: 280ms;
-
-  /* Desaturated ink-inspired Mandarin tones (WCAG AA >= 4.5:1) */
-  --tone-1: #B83B28;
-  --tone-2: #8E5B14;
-  --tone-3: #286B58;
-  --tone-4: #2A567E;
-  --tone-5: #6A655D;
-
-  /* Zhongwen Books 1-5 volume spine & badge accents (WCAG AA >= 4.5:1) */
-  --book-1: #2E6F5E;
-  --book-1-fill: #2E6F5E;
-  --book-1-text: #225849;
-  --book-1-soft: rgba(46, 111, 94, 0.10);
-  --book-2: #9E6319;
-  --book-2-fill: #9E6319;
-  --book-2-text: #804E10;
-  --book-2-soft: rgba(158, 99, 25, 0.10);
-  --book-3: #2A567E;
-  --book-3-fill: #2A567E;
-  --book-3-text: #214566;
-  --book-3-soft: rgba(42, 86, 126, 0.10);
-  --book-4: #7A4465;
-  --book-4-fill: #7A4465;
-  --book-4-text: #633451;
-  --book-4-soft: rgba(122, 68, 101, 0.10);
-  --book-5: #B83B28;
-  --book-5-fill: #B83B28;
-  --book-5-text: #9E2F1E;
-  --book-5-soft: rgba(184, 59, 40, 0.09);
+  --dur-seal: 240ms;
 }
 
 @media (min-width: 768px) and (min-height: 560px) {
   :root {
     --sidebar-w: calc(16rem + var(--safe-left));
     --main-left-offset: var(--sidebar-w);
+    --bottom-clearance: var(--safe-bottom);
   }
   :root[data-sidebar-collapsed="true"] {
     --sidebar-w: calc(4.25rem + var(--safe-left));
@@ -152,69 +301,129 @@
   }
 }
 
+:root[data-immersive="true"] {
+  --sidebar-w: 0px;
+  --main-left-offset: var(--safe-left);
+  --bottom-clearance: var(--safe-bottom);
+}
+
+:root[data-kb-open="true"] {
+  --bottom-clearance: var(--kb-inset);
+}
+
 .dark {
-  --bg: #141311;
-  --surface: #1D1B18;
-  --surface-muted: #282520;
-  --border: rgba(245, 238, 224, 0.12);
-  --ink: #F2EDE4;
-  --ink-muted: #ABA396;
-  --accent: #E27D6B;
-  --accent-fill: #B83B28;
-  --accent-text: #F09080;
-  --accent-soft: rgba(226, 125, 107, 0.16);
-  --seal: #E27D6B;
-  --seal-fill: #B83B28;
-  --seal-text: #F09080;
-  --seal-soft: rgba(226, 125, 107, 0.16);
-  --jade: #66C4A8;
-  --jade-fill: #2E6F5E;
-  --jade-text: #72D2B6;
-  --jade-soft: rgba(102, 196, 168, 0.16);
-  --amber: #E8B968;
-  --amber-fill: #9E6319;
-  --amber-text: #F0C478;
-  --amber-soft: rgba(232, 185, 104, 0.16);
-  --mastery-gold: #E8B955;
-  --mastery-gold-border: rgba(232, 185, 85, 0.62);
-  --mastery-gold-soft: rgba(232, 185, 85, 0.15);
-  --mastery-gold-text: #F2CA72;
-  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --glass-bg: rgba(29, 27, 24, 0.8);
-  --glass-bg-strong: rgba(29, 27, 24, 0.9);
-  --glass-edge: rgba(255, 255, 255, 0.09);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 4px 12px -2px rgba(0, 0, 0, 0.22);
-  --shadow-card-hover: 0 4px 16px -2px rgba(0, 0, 0, 0.42);
-  --shadow-popover: 0 14px 36px -4px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
-  --canvas-stroke: #F2EDE4;
-  --canvas-outline: #3D3830;
-  --canvas-drawing: #66C4A8;
-  --canvas-radical: #F09080;
-  --tone-1: #F08B7B;
-  --tone-2: #E8BC6F;
-  --tone-3: #6FD1AE;
-  --tone-4: #81B6E8;
-  --tone-5: #ABA396;
-  --book-1: #66C4A8;
-  --book-1-fill: #2E6F5E;
-  --book-1-text: #7CD6BA;
-  --book-1-soft: rgba(102, 196, 168, 0.16);
-  --book-2: #E8B968;
-  --book-2-fill: #9E6319;
-  --book-2-text: #F0C67B;
-  --book-2-soft: rgba(232, 185, 104, 0.16);
-  --book-3: #7BB1E3;
-  --book-3-fill: #2A567E;
-  --book-3-text: #94C3EE;
-  --book-3-soft: rgba(123, 177, 227, 0.16);
-  --book-4: #D493BA;
-  --book-4-fill: #7A4465;
-  --book-4-text: #E2A9CB;
-  --book-4-soft: rgba(212, 147, 186, 0.16);
-  --book-5: #E27D6B;
-  --book-5-fill: #B83B28;
-  --book-5-text: #F09080;
-  --book-5-soft: rgba(226, 125, 107, 0.16);
+  color-scheme: dark;
+
+  --paper-canvas: #111820;
+  --paper-sheet: #18222C;
+  --paper-grouped: #222F3A;
+
+  --ink-primary: #F6F1E8;
+  --ink-secondary: #D0D9E0;
+  --ink-tertiary: #ACBBC6;
+
+  --bg: #111820;
+  --surface: #18222C;
+  --surface-muted: #222F3A;
+  --surface-raised: #222F3A;
+  --surface-navigation: #141E27;
+  --surface-selected: #233750;
+
+  --ink: #F6F1E8;
+  --ink-secondary-text: #D0D9E0;
+  --ink-muted: #ACBBC6;
+  --ink-on-fill: #FFFFFF;
+
+  --border: rgb(225 235 245 / 0.15);
+  --border-strong: #8395A6;
+  --divider: rgb(225 235 245 / 0.11);
+
+  --accent: #AACDFF;
+  --accent-fill: #396AAD;
+  --accent-text: #AACDFF;
+  --accent-soft: #233750;
+  --accent-hover: #345F9B;
+  --accent-pressed: #2B528A;
+  --focus-ring: #82C5FF;
+
+  --seal: #FFAA95;
+  --seal-fill: #BE4635;
+  --seal-text: #FFAA95;
+  --seal-soft: #422B29;
+
+  --jade: #7DDDBD;
+  --jade-fill: #197A5D;
+  --jade-text: #7DDDBD;
+  --jade-soft: #173D35;
+
+  --amber: #F6CC80;
+  --amber-fill: #916014;
+  --amber-text: #F6CC80;
+  --amber-soft: #403422;
+
+  --danger: #FFACBE;
+  --danger-fill: #AD3154;
+  --danger-text: #FFACBE;
+  --danger-soft: #45292F;
+
+  --mastery-gold: #EFC36E;
+  --mastery-gold-border: #C5A05B;
+  --mastery-gold-soft: #403422;
+  --mastery-gold-text: #F6CC80;
+
+  --tone-1: #FFAA95;
+  --tone-2: #F6CC80;
+  --tone-3: #7DDDBD;
+  --tone-4: #98C7FF;
+  --tone-5: #BCC3D0;
+
+  --book-1: #7DDDBD;
+  --book-1-fill: #197A5D;
+  --book-1-text: #7DDDBD;
+  --book-1-soft: #173D35;
+
+  --book-2: #F6CC80;
+  --book-2-fill: #916014;
+  --book-2-text: #F6CC80;
+  --book-2-soft: #403422;
+
+  --book-3: #AACDFF;
+  --book-3-fill: #396AAD;
+  --book-3-text: #AACDFF;
+  --book-3-soft: #233750;
+
+  --book-4: #E2B6EC;
+  --book-4-fill: #8B508A;
+  --book-4-text: #E2B6EC;
+  --book-4-soft: #382D42;
+
+  --book-5: #FFAA95;
+  --book-5-fill: #BE4635;
+  --book-5-text: #FFAA95;
+  --book-5-soft: #422B29;
+
+  --canvas-paper: #18222C;
+  --canvas-stroke: #F6F1E8;
+  --canvas-outline: #586675;
+  --canvas-ghost: #34414C;
+  --canvas-grid: #947568;
+  --canvas-drawing: #7DDDBD;
+  --canvas-radical: #FFAA95;
+  --canvas-phonetic: #98C7FF;
+  --canvas-dimmed: #34414C;
+
+  --glass-bg: rgb(24 34 44 / 0.88);
+  --glass-bg-strong: rgb(24 34 44 / 0.97);
+  --glass-edge: rgb(255 255 255 / 0.09);
+  --scrim: rgb(0 5 12 / 0.56);
+
+  --shadow-subtle: 0 1px 3px rgb(0 0 0 / 0.20);
+  --shadow-card: 0 3px 12px rgb(0 0 0 / 0.18);
+  --shadow-card-hover: 0 5px 18px rgb(0 0 0 / 0.26);
+  --shadow-popover:
+    0 16px 48px rgb(0 0 0 / 0.38),
+    0 2px 8px rgb(0 0 0 / 0.24);
+  --shadow-raised: var(--shadow-popover);
 }
 
 html {
@@ -240,8 +449,9 @@ body {
   overscroll-behavior: none;
   background-color: var(--bg);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "SF Pro Text", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-ui);
   font-optical-sizing: auto;
+  line-height: var(--leading-ui);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -260,36 +470,53 @@ h3 {
 
 h1,
 h2 {
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+}
+
+/* Never apply negative tracking to Chinese text or headings */
+:lang(zh),
+:lang(zh-Hans),
+:lang(zh-Hant),
+.font-songti,
+.font-editorial-zh,
+.font-hanzi,
+.font-kaiti {
+  letter-spacing: normal;
+}
+
+.font-pinyin {
+  font-family: var(--font-pinyin);
 }
 
 .text-display-stat {
-  letter-spacing: -0.03em;
+  letter-spacing: -0.025em;
   font-variant-numeric: tabular-nums;
 }
 
 .text-meta-label {
-  font-size: 0.75rem;
-  line-height: 1.35;
-  letter-spacing: 0.015em;
+  font-size: var(--type-caption);
+  line-height: 1.4;
+  letter-spacing: 0.01em;
 }
 
 .text-annotation {
-  font-size: 0.75rem;
-  line-height: 1.4;
+  font-size: var(--type-caption);
+  line-height: 1.45;
 }
 
 .skip-to-content {
   position: fixed;
   top: calc(0.5rem + var(--safe-top));
   left: calc(0.5rem + var(--safe-left));
-  z-index: 100;
+  z-index: var(--z-skip-link);
   padding: 0.625rem 1rem;
   min-height: 44px;
-  border-radius: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-md);
   background-color: var(--ink);
   color: var(--bg);
-  font-size: 0.875rem;
+  font-size: var(--type-label);
   font-weight: 600;
   transform: translateY(-200%);
   transition: transform 140ms var(--ease-out);
@@ -314,7 +541,7 @@ html.theme-transitioning nav {
   transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
-/* Translucent Apple materials & warm Editorial Paper sheet surfaces */
+/* Translucent materials for floating docks/controllers & opaque editorial study sheets */
 .studio-glass {
   background-color: var(--glass-bg);
   backdrop-filter: blur(20px) saturate(180%);
@@ -336,7 +563,7 @@ html.theme-transitioning nav {
 }
 
 .editorial-sheet {
-  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-card);
+  box-shadow: var(--shadow-card);
 }
 
 .app-shell {
@@ -344,12 +571,22 @@ html.theme-transitioning nav {
   min-height: 100dvh;
 }
 
-.font-kaiti { font-family: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "DFKai-SB", "Noto Serif SC", serif; } /* Exclusively for 米字格 stroke-practice squares */
-.font-hanzi { font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif; }
-.font-songti,
-.font-editorial-zh { font-family: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif; }
+.font-kaiti {
+  font-family: var(--font-writing);
+}
 
-.lucide { stroke-width: 1.5; }
+.font-hanzi {
+  font-family: var(--font-hanzi-ui);
+}
+
+.font-songti,
+.font-editorial-zh {
+  font-family: var(--font-editorial);
+}
+
+.lucide {
+  stroke-width: 1.6;
+}
 
 /* Prevent iOS Safari zoom on input focus */
 input,
@@ -374,13 +611,13 @@ textarea {
   a[href] {
     -webkit-user-select: none;
     user-select: none;
-    transition: transform 120ms var(--ease-out);
+    transition: transform var(--dur-press) var(--ease-out);
   }
 
   button:active:not(:disabled),
   [role="button"]:active:not(:disabled),
   a[href]:active {
-    transform: scale(0.97);
+    transform: scale(0.98);
   }
 
   nav a[href],
@@ -392,7 +629,7 @@ textarea {
 
 @media (hover: hover) and (pointer: fine) {
   .hover-lift:hover {
-    border-color: var(--seal);
+    border-color: var(--accent);
   }
   .book-volume-card:hover {
     transform: translateY(-2px);
@@ -401,9 +638,9 @@ textarea {
 
 .book-volume-card {
   transition:
-    transform 160ms var(--ease-out),
-    border-color 160ms var(--ease-out),
-    background-color 160ms var(--ease-out);
+    transform var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
 }
 
 .scrollbar-none {
@@ -440,8 +677,8 @@ textarea {
 
 /* Visible keyboard focus ring (mouse/touch clicks stay clean) */
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
   border-radius: 0.5rem;
 }
 
@@ -453,7 +690,7 @@ textarea {
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: var(--z-inline-highlight);
 }
 
 .reader-token-hit::after {
@@ -470,8 +707,8 @@ textarea {
   top: 0;
   pointer-events: none;
   border-radius: 0.625rem;
-  border: 1px solid rgba(184, 59, 40, 0.28);
-  background: rgba(184, 59, 40, 0.11);
+  border: 1px solid rgb(38 79 134 / 0.28);
+  background: rgb(38 79 134 / 0.10);
   box-shadow: none;
   transition:
     transform 170ms var(--ease-out),
@@ -481,8 +718,8 @@ textarea {
 }
 
 .dark .reader-running-box {
-  background: rgba(226, 125, 107, 0.18);
-  border-color: rgba(240, 144, 128, 0.34);
+  background: rgb(170 205 255 / 0.16);
+  border-color: rgb(170 205 255 / 0.34);
 }
 
 /* Frame 3 progressive blur for classical poetry memorization */
@@ -517,7 +754,7 @@ textarea {
 }
 
 .reader-page-enter {
-  animation: page-fade-slide 220ms var(--ease-out) both;
+  animation: page-fade-slide var(--dur-ui) var(--ease-out) both;
 }
 
 /* Simple entrance for quiz feedback panels */
@@ -540,7 +777,7 @@ textarea {
 @keyframes seal-stamp {
   from {
     opacity: 0;
-    transform: scale(1.16) rotate(-6deg);
+    transform: scale(1.14) rotate(-6deg);
   }
   to {
     opacity: 1;
@@ -549,14 +786,14 @@ textarea {
 }
 
 .seal-stamp-animate {
-  animation: seal-stamp 240ms var(--ease-out) both;
+  animation: seal-stamp var(--dur-seal) var(--ease-out) both;
 }
 
 /* Consolidated surface entrance animations (transform + opacity only) */
 @keyframes popover-in {
   from {
     opacity: 0;
-    transform: scale(0.95) translateY(-4px);
+    transform: scale(0.98) translateY(-4px);
   }
   to {
     opacity: 1;
@@ -565,13 +802,13 @@ textarea {
 }
 
 .popover-enter {
-  animation: popover-in 160ms var(--ease-out) both;
+  animation: popover-in var(--dur-fast) var(--ease-out) both;
 }
 
 @keyframes sheet-popover-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.97);
+    transform: translateY(8px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -586,7 +823,7 @@ textarea {
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: translateY(8px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -610,7 +847,7 @@ textarea {
 }
 
 .panel-reveal {
-  animation: panel-reveal-in 180ms var(--ease-out) both;
+  animation: panel-reveal-in var(--dur-ui) var(--ease-out) both;
 }
 
 @keyframes card-swap-in {
@@ -625,7 +862,7 @@ textarea {
 }
 
 .card-swap-enter {
-  animation: card-swap-in 150ms var(--ease-out) both;
+  animation: card-swap-in var(--dur-fast) var(--ease-out) both;
 }
 
 /* Gentle directional flow for the guided stroke trajectory overlay */
@@ -683,12 +920,16 @@ textarea {
 
 @media (prefers-contrast: more) {
   :root {
-    --border: rgba(31, 30, 28, 0.30);
-    --ink-muted: #46423B;
+    --border: rgb(23 36 51 / 0.34);
+    --divider: rgb(23 36 51 / 0.28);
+    --ink-muted: #3D4B58;
+    --focus-ring: #00438F;
   }
   .dark {
-    --border: rgba(245, 238, 224, 0.32);
-    --ink-muted: #CFC8BA;
+    --border: rgb(225 235 245 / 0.36);
+    --divider: rgb(225 235 245 / 0.28);
+    --ink-muted: #D0D9E0;
+    --focus-ring: #9AD0FF;
   }
 }
 
@@ -726,7 +967,7 @@ textarea {
   .toast-enter,
   .panel-reveal,
   .bar-slide-up {
-    animation: reduced-fade 160ms ease both;
+    animation: reduced-fade 140ms ease both;
   }
   .card-swap-enter {
     animation: none;

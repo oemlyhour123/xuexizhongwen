@@ -14,6 +14,16 @@ import {
   type ShadowingClipRecord,
 } from '../lib/db.ts';
 import type { LessonData } from '../types/curriculum.ts';
+import {
+  Button,
+  ChapterHeading,
+  EmptyState,
+  IconButton,
+  InlineNotice,
+  SectionHeader,
+  StatusLine,
+  StudySurface,
+} from './ui/index.ts';
 
 export interface SpeakingWorkshopProps {
   lesson: LessonData;
@@ -28,7 +38,9 @@ interface SessionClip {
   createdAt: string;
 }
 
-const WAVEFORM_BAR_COUNT = 24;
+type RecorderPhase = 'idle' | 'requesting' | 'recording' | 'processing';
+
+const WAVEFORM_BAR_COUNT = 28;
 
 const SELF_EVAL_ITEMS = [
   'Target grammar used',
@@ -37,27 +49,34 @@ const SELF_EVAL_ITEMS = [
 ] as const;
 
 function formatClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
   const total = Math.floor(seconds);
   const mins = Math.floor(total / 60);
   const secs = total % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function deterministicWaveform(seed: number, count: number): number[] {
+/**
+ * Deterministic decorative fallback used only when Web Audio waveform decoding
+ * is unavailable or fails. Not presented as measured microphone activity.
+ */
+function decorativeFallbackWaveform(seed: number, count: number): number[] {
   const bars: number[] = [];
   let state = Math.max(1, seed | 0);
   for (let i = 0; i < count; i += 1) {
     state = (state * 1103515245 + 12345) & 0x7fffffff;
     const rand = (state % 1000) / 1000;
     const envelope = Math.sin(((i + 0.5) / count) * Math.PI);
-    const amp = 0.18 + Math.min(0.82, (0.28 + 0.54 * rand) * (0.55 + 0.45 * envelope));
-    bars.push(Math.max(0.18, Math.min(1, amp)));
+    const amp = 0.2 + Math.min(0.8, (0.28 + 0.54 * rand) * (0.55 + 0.45 * envelope));
+    bars.push(Math.max(0.2, Math.min(1, amp)));
   }
   return bars;
 }
 
-async function computeWaveformBars(blob: Blob, count = WAVEFORM_BAR_COUNT): Promise<number[]> {
+async function computeWaveformBars(
+  blob: Blob,
+  count = WAVEFORM_BAR_COUNT
+): Promise<{ bars: number[]; measured: boolean }> {
   const AudioCtx =
     typeof window !== 'undefined'
       ? window.AudioContext ||
@@ -65,7 +84,7 @@ async function computeWaveformBars(blob: Blob, count = WAVEFORM_BAR_COUNT): Prom
       : undefined;
 
   if (!AudioCtx) {
-    return deterministicWaveform(blob.size || 42, count);
+    return { bars: decorativeFallbackWaveform(blob.size || 42, count), measured: false };
   }
 
   let ctx: AudioContext | null = null;
@@ -75,7 +94,7 @@ async function computeWaveformBars(blob: Blob, count = WAVEFORM_BAR_COUNT): Prom
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
     const channelData = audioBuffer.getChannelData(0);
     if (!channelData || channelData.length === 0) {
-      return deterministicWaveform(blob.size || 42, count);
+      return { bars: decorativeFallbackWaveform(blob.size || 42, count), measured: false };
     }
 
     const blockSize = Math.max(1, Math.floor(channelData.length / count));
@@ -95,12 +114,15 @@ async function computeWaveformBars(blob: Blob, count = WAVEFORM_BAR_COUNT): Prom
     }
 
     if (maxPeak <= 0.0001) {
-      return deterministicWaveform(blob.size || 42, count);
+      return { bars: decorativeFallbackWaveform(blob.size || 42, count), measured: false };
     }
 
-    return rawPeaks.map((peak) => Math.max(0.18, Math.min(1, peak / maxPeak)));
+    return {
+      bars: rawPeaks.map((peak) => Math.max(0.16, Math.min(1, peak / maxPeak))),
+      measured: true,
+    };
   } catch {
-    return deterministicWaveform(blob.size || 42, count);
+    return { bars: decorativeFallbackWaveform(blob.size || 42, count), measured: false };
   } finally {
     if (ctx) {
       ctx.close().catch(() => {
@@ -110,16 +132,25 @@ async function computeWaveformBars(blob: Blob, count = WAVEFORM_BAR_COUNT): Prom
   }
 }
 
-interface CompactWaveformPlayerProps {
+interface WaveformPlaybackRowProps {
   blob: Blob;
   label: string;
+  storageNote: string;
+  isTemporary?: boolean;
   onDelete: () => void;
 }
 
-function CompactWaveformPlayer({ blob, label, onDelete }: CompactWaveformPlayerProps) {
-  const [bars, setBars] = useState<number[]>(() =>
-    deterministicWaveform(blob.size || 42, WAVEFORM_BAR_COUNT)
-  );
+function WaveformPlaybackRow({
+  blob,
+  label,
+  storageNote,
+  isTemporary = false,
+  onDelete,
+}: WaveformPlaybackRowProps) {
+  const [waveState, setWaveState] = useState<{ bars: number[]; measured: boolean }>(() => ({
+    bars: decorativeFallbackWaveform(blob.size || 42, WAVEFORM_BAR_COUNT),
+    measured: false,
+  }));
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -127,9 +158,12 @@ function CompactWaveformPlayer({ blob, label, onDelete }: CompactWaveformPlayerP
 
   useEffect(() => {
     let cancelled = false;
-    setBars(deterministicWaveform(blob.size || 42, WAVEFORM_BAR_COUNT));
+    setWaveState({
+      bars: decorativeFallbackWaveform(blob.size || 42, WAVEFORM_BAR_COUNT),
+      measured: false,
+    });
     void computeWaveformBars(blob, WAVEFORM_BAR_COUNT).then((next) => {
-      if (!cancelled) setBars(next);
+      if (!cancelled) setWaveState(next);
     });
     return () => {
       cancelled = true;
@@ -197,49 +231,94 @@ function CompactWaveformPlayer({ blob, label, onDelete }: CompactWaveformPlayerP
     duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : playing ? 0.01 : 0;
 
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 flex items-center gap-3">
-      <button
-        type="button"
-        onClick={handleTogglePlay}
-        aria-label={playing ? `Pause ${label}` : `Play ${label}`}
-        className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] flex items-center justify-center shrink-0 text-[var(--ink)] transition-colors"
-      >
-        {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-      </button>
-
-      <div
-        className="h-7 flex items-center gap-[3px] flex-1 min-w-0"
-        role="img"
-        aria-label={`${label} audio waveform`}
-      >
-        {bars.map((amp, i) => {
-          const isPlayed = i / bars.length < playedFraction;
-          return (
-            <span
-              key={i}
-              style={{ height: `${Math.round(amp * 100)}%` }}
-              className={`flex-1 rounded-full transition-colors duration-150 ease-[var(--ease-out)] ${
-                isPlayed ? 'bg-[var(--accent-fill)]' : 'bg-[var(--border)]'
-              }`}
-            />
-          );
-        })}
+    <div className="space-y-2.5 pt-1">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-xs font-semibold text-[var(--ink-secondary-text)]">
+          Saved response
+        </span>
+        <span
+          className={`text-xs ${
+            isTemporary ? 'text-[var(--amber-text)] font-medium' : 'text-[var(--ink-muted)]'
+          }`}
+        >
+          {storageNote}
+        </span>
       </div>
 
-      <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)] shrink-0">
-        {formatClock(currentTime)} / {formatClock(duration)}
-      </span>
+      <div className="flex items-center gap-3">
+        <IconButton
+          label={playing ? `Pause ${label}` : `Play ${label}`}
+          variant="secondary"
+          onClick={handleTogglePlay}
+          className="rounded-full"
+        >
+          {playing ? (
+            <Pause className="w-4 h-4" />
+          ) : (
+            <Play className="w-4 h-4 ml-0.5" />
+          )}
+        </IconButton>
 
-      <button
-        type="button"
-        onClick={onDelete}
-        aria-label={`Delete ${label}`}
-        className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full hover:bg-[var(--surface-muted)] flex items-center justify-center shrink-0 text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
-      >
-        <Trash2 className="w-4 h-4" />
-      </button>
+        <div
+          className="h-8 flex items-center gap-[3px] flex-1 min-w-0"
+          role="img"
+          aria-label={
+            waveState.measured
+              ? `${label} audio waveform`
+              : `${label} decorative playback indicator`
+          }
+        >
+          {waveState.bars.map((amp, i) => {
+            const isPlayed = i / waveState.bars.length < playedFraction;
+            return (
+              <span
+                key={i}
+                style={{ height: `${Math.round(amp * 100)}%` }}
+                className={`flex-1 rounded-full transition-colors duration-150 ease-[var(--ease-out)] ${
+                  isPlayed
+                    ? 'bg-[var(--accent-fill)]'
+                    : waveState.measured
+                      ? 'bg-[var(--border-strong)]/40'
+                      : 'bg-[var(--border)]'
+                }`}
+              />
+            );
+          })}
+        </div>
+
+        <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)] shrink-0">
+          {playing || currentTime > 0
+            ? `${formatClock(currentTime)} / ${formatClock(duration)}`
+            : duration > 0
+              ? formatClock(duration)
+              : '--:--'}
+        </span>
+
+        <IconButton
+          label={`Delete ${label}`}
+          variant="quiet"
+          onClick={onDelete}
+          className="hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)]/70"
+        >
+          <Trash2 className="w-4 h-4" />
+        </IconButton>
+      </div>
     </div>
   );
+}
+
+function classifyRecorderError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('denied') || lower.includes('permission') || lower.includes('notallowed')) {
+    return 'Microphone permission was blocked. Allow microphone access in your browser settings, then tap Record to try again.';
+  }
+  if (lower.includes('notfound') || lower.includes('no microphone') || lower.includes('device')) {
+    return 'No microphone was detected. Connect a microphone and try again.';
+  }
+  if (lower.includes('busy') || lower.includes('in use') || lower.includes('notreadable')) {
+    return 'Your microphone is currently in use by another app. Close it and tap Record again.';
+  }
+  return message || 'Microphone access was denied or unavailable. Please try again.';
 }
 
 export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWorkshopProps) {
@@ -247,15 +326,21 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
   const [rubricChecks, setRubricChecks] = useState<Record<string, [boolean, boolean, boolean]>>({});
   const [persistedClips, setPersistedClips] = useState<Record<string, ShadowingClipRecord>>({});
   const [sessionClips, setSessionClips] = useState<Record<string, SessionClip>>({});
-  const [recordingKey, setRecordingKey] = useState<string | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [phase, setPhase] = useState<RecorderPhase>('idle');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordError, setRecordError] = useState<string | null>(null);
+  const [interruptedKey, setInterruptedKey] = useState<string | null>(null);
+  const [interruptedReason, setInterruptedReason] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const recorderRef = useRef<ShadowingRecorder | null>(null);
   const timerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
+  const activeKeyRef = useRef<string | null>(null);
   const sessionClipsRef = useRef<Record<string, SessionClip>>({});
   sessionClipsRef.current = sessionClips;
+  activeKeyRef.current = activeKey;
 
   const promptKey = useCallback((idx: number) => `speak-${lesson.id}-${idx}`, [lesson.id]);
 
@@ -306,9 +391,13 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
   useEffect(() => {
     stopTimer();
     recorderRef.current?.cancel();
-    setRecordingKey(null);
+    setActiveKey(null);
+    setPhase('idle');
     setElapsedSec(0);
     setRecordError(null);
+    setInterruptedKey(null);
+    setInterruptedReason(null);
+    setStatusMessage(null);
   }, [lesson.id, stopTimer]);
 
   // Clean up timer, recorder, and session object URLs on unmount.
@@ -323,20 +412,43 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
   }, [stopTimer]);
 
   const handleToggleRecord = async (key: string) => {
-    setRecordError(null);
+    if (phase === 'requesting' || phase === 'processing') return;
 
-    if (recordingKey === key) {
+    setRecordError(null);
+    setStatusMessage(null);
+    if (interruptedKey === key) {
+      setInterruptedKey(null);
+      setInterruptedReason(null);
+    }
+
+    if (phase === 'recording' && activeKey === key) {
       stopTimer();
+      setPhase('processing');
       const measuredSec = Math.max(
         1,
         Math.round((Date.now() - startedAtRef.current) / 1000)
       );
-      const result = await recorderRef.current?.stop();
-      setRecordingKey(null);
-      setElapsedSec(0);
+
+      let result: Awaited<ReturnType<ShadowingRecorder['stop']>> = null;
+      try {
+        result = (await recorderRef.current?.stop()) ?? null;
+      } catch (err) {
+        setActiveKey(null);
+        setPhase('idle');
+        setElapsedSec(0);
+        setRecordError(
+          err instanceof Error
+            ? `Could not finish recording (${err.message}). Please try again.`
+            : 'Could not finish recording. Please try again.'
+        );
+        return;
+      }
 
       if (!result || result.blob.size === 0) {
         if (result?.url) URL.revokeObjectURL(result.url);
+        setActiveKey(null);
+        setPhase('idle');
+        setElapsedSec(0);
         return;
       }
 
@@ -365,12 +477,13 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
           });
 
           await loadClips();
+          setStatusMessage('Recording saved locally in this browser.');
         } catch (err) {
           // Keep temporary URL alive so a failed DB save remains playable & recoverable.
           setRecordError(
             err instanceof Error
-              ? `Could not save recording locally (${err.message}). Keeping it for this session.`
-              : 'Could not save recording locally. Keeping it for this session.'
+              ? `Could not save recording locally (${err.message}). Keeping it playable for this session.`
+              : 'Could not save recording locally. Keeping it playable for this session.'
           );
           setSessionClips((prev) => {
             if (prev[key]) URL.revokeObjectURL(prev[key].url);
@@ -398,26 +511,33 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
             },
           };
         });
+        setStatusMessage('Recording ready for this session only.');
       }
 
+      setActiveKey(null);
+      setPhase('idle');
+      setElapsedSec(0);
       await logStudyActivity(key, 'output', Math.max(5, measuredSec), 3);
       onRefreshData();
       return;
     }
 
-    if (recordingKey !== null) {
+    if (phase === 'recording' && activeKey !== null) {
       stopTimer();
       recorderRef.current?.cancel();
-      setRecordingKey(null);
+      setActiveKey(null);
+      setPhase('idle');
       setElapsedSec(0);
     }
 
     if (!recorderRef.current) {
       recorderRef.current = createShadowingRecorder((reason) => {
         stopTimer();
-        setRecordingKey(null);
+        setInterruptedKey(activeKeyRef.current);
+        setInterruptedReason(reason || 'Recording was interrupted before completion.');
+        setActiveKey(null);
+        setPhase('idle');
         setElapsedSec(0);
-        setRecordError(reason);
       });
     }
     const recorder = recorderRef.current;
@@ -426,20 +546,25 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
       return;
     }
 
+    setActiveKey(key);
+    setPhase('requesting');
     try {
       await recorder.start();
       startedAtRef.current = Date.now();
-      setRecordingKey(key);
+      setPhase('recording');
       setElapsedSec(0);
       timerRef.current = window.setInterval(() => {
         setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
       }, 1000);
     } catch (err) {
       stopTimer();
-      setRecordingKey(null);
+      setActiveKey(null);
+      setPhase('idle');
       setElapsedSec(0);
       setRecordError(
-        err instanceof Error ? err.message : 'Microphone access was denied or unavailable.'
+        classifyRecorderError(
+          err instanceof Error ? err.message : 'Microphone access was denied or unavailable.'
+        )
       );
     }
   };
@@ -457,161 +582,235 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
       delete next[key];
       return next;
     });
+    setStatusMessage('Recording removed.');
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
-        <h2 className="text-base font-semibold text-[var(--ink)]">
-          想一想，说一说 · Speaking Prompts
-        </h2>
-        <p className="text-xs text-[var(--ink-muted)]">
-          {settings.saveShadowingClips
+    <div className="space-y-6">
+      <SectionHeader
+        title="想一想，说一说 · Speaking"
+        description={
+          settings.saveShadowingClips
             ? 'Recordings are saved locally in this browser.'
-            : 'Session-only mode: recordings clear when you leave this page.'}
-        </p>
-      </div>
+            : 'Session-only mode: recordings clear when you leave this page.'
+        }
+      />
 
       {recordError && (
-        <div
-          role="alert"
-          className="rounded-xl border border-[var(--seal)]/35 bg-[var(--seal-soft)] px-4 py-2.5 text-xs font-medium text-[var(--seal-text)]"
-        >
+        <InlineNotice tone="danger" role="alert" title="Recording issue">
           {recordError}
-        </div>
+        </InlineNotice>
+      )}
+
+      {statusMessage && !recordError && (
+        <StatusLine tone="success" message={statusMessage} role="status" />
       )}
 
       {lesson.discussionQuestions.length === 0 ? (
-        <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-6 text-sm text-[var(--ink-muted)]">
-          No speaking prompts are listed for this lesson.
-        </div>
+        <StudySurface padding="md">
+          <EmptyState
+            chineseMark="说"
+            title="No speaking prompts in this lesson"
+            description="Choose another lesson above to practice spoken responses and self-checks."
+          />
+        </StudySurface>
       ) : (
-        lesson.discussionQuestions.map((prompt, idx) => {
-          const key = promptKey(idx);
-          const isEnglishVisible = Boolean(revealedEnglish[key]);
-          const isRecording = recordingKey === key;
-          const activeClip = settings.saveShadowingClips
-            ? persistedClips[key] ?? sessionClips[key]
-            : sessionClips[key] ?? persistedClips[key];
-          const checks = rubricChecks[key] ?? [false, false, false];
+        <div className="space-y-6">
+          {lesson.discussionQuestions.map((prompt, idx) => {
+            const key = promptKey(idx);
+            const isEnglishVisible = Boolean(revealedEnglish[key]);
+            const isThisActive = activeKey === key;
+            const isRequesting = isThisActive && phase === 'requesting';
+            const isRecording = isThisActive && phase === 'recording';
+            const isProcessing = isThisActive && phase === 'processing';
+            const isInterrupted = interruptedKey === key;
+            const isBlockedByOther =
+              (phase === 'requesting' || phase === 'processing') && !isThisActive;
 
-          return (
-            <section
-              key={key}
-              className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[var(--ink-muted)]">
-                  Prompt {idx + 1}
-                </span>
+            const persistedClip = persistedClips[key];
+            const sessionClip = sessionClips[key];
+            const activeClip = settings.saveShadowingClips
+              ? persistedClip ?? sessionClip
+              : sessionClip ?? persistedClip;
+            const isTemporaryClip = Boolean(activeClip && activeClip === sessionClip);
+            const checks = rubricChecks[key] ?? [false, false, false];
+            const checkedCount = checks.filter(Boolean).length;
 
-                <div className="flex flex-wrap items-center gap-1.5">
+            const storageNote = isTemporaryClip
+              ? 'Session only · clears when you leave'
+              : `Saved locally · ${new Date(activeClip.createdAt).toLocaleDateString()}`;
+
+            return (
+              <StudySurface key={key} padding="lg" className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <ChapterHeading
+                    number={idx + 1}
+                    titleZh={prompt.zh}
+                    titleEn={isEnglishVisible ? prompt.en : undefined}
+                    size="sm"
+                    headingAs="h3"
+                    ruleColor="var(--seal)"
+                    className="flex-1 min-w-0"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<Volume2 className="w-4 h-4" />}
+                      onClick={() =>
+                        playMandarinAudio({ text: prompt.zh, voice: settings.voiceGender })
+                      }
+                    >
+                      Play prompt
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      aria-expanded={isEnglishVisible}
+                      leadingIcon={
+                        isEnglishVisible ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )
+                      }
+                      onClick={() =>
+                        setRevealedEnglish((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                    >
+                      {isEnglishVisible ? 'Hide English' : 'Show English'}
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Interrupted state banner */}
+                {isInterrupted && interruptedReason && (
+                  <InlineNotice
+                    tone="warning"
+                    role="alert"
+                    title="Recording interrupted"
+                  >
+                    {interruptedReason} Tap Record to capture a new take.
+                  </InlineNotice>
+                )}
+
+                {/* Tactile recorder strip (open hairline-bounded deck — no nested card box) */}
+                <div className="border-y border-[var(--divider)] py-6 flex flex-col items-center text-center gap-3">
+                  <div className="text-sm font-medium text-[var(--ink-secondary-text)]">
+                    {isRequesting && 'Requesting microphone permission…'}
+                    {isRecording && (
+                      <span className="inline-flex items-center gap-2 text-[var(--seal-text)] font-semibold">
+                        <span
+                          className="w-2.5 h-2.5 rounded-[2px] bg-[var(--seal-fill)] shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Recording · </span>
+                        <span className="font-mono tabular-nums" aria-live="off">
+                          {formatClock(elapsedSec)}
+                        </span>
+                      </span>
+                    )}
+                    {isProcessing && 'Saving response…'}
+                    {!isThisActive &&
+                      (activeClip ? 'Ready to record again' : 'Ready to record')}
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() =>
-                      playMandarinAudio({ text: prompt.zh, voice: settings.voiceGender })
+                    disabled={isRequesting || isProcessing || isBlockedByOther}
+                    aria-busy={isRequesting || isProcessing || undefined}
+                    onClick={() => void handleToggleRecord(key)}
+                    aria-label={
+                      isRecording
+                        ? `Stop recording prompt ${idx + 1}`
+                        : isRequesting
+                          ? `Waiting for microphone permission for prompt ${idx + 1}`
+                          : isProcessing
+                            ? `Saving recording for prompt ${idx + 1}`
+                            : `Record response for prompt ${idx + 1}`
                     }
-                    className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink)] transition-colors"
+                    aria-pressed={isRecording}
+                    className={`min-h-[52px] px-6 rounded-full inline-flex items-center justify-center gap-2.5 font-semibold text-sm cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 transition-[background-color,border-color,color,transform] duration-[var(--dur-fast)] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-[var(--focus-ring)] ${
+                      isRecording
+                        ? 'bg-[var(--ink)] text-[var(--bg)] hover:opacity-90'
+                        : 'bg-[var(--seal-fill)] text-[var(--ink-on-fill)] hover:brightness-95'
+                    }`}
                   >
-                    <Volume2 className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                    <span>Play Prompt</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRevealedEnglish((prev) => ({ ...prev, [key]: !prev[key] }))
-                    }
-                    aria-expanded={isEnglishVisible}
-                    className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
-                  >
-                    {isEnglishVisible ? (
+                    {isRecording ? (
                       <>
-                        <EyeOff className="w-3.5 h-3.5" />
-                        <span>Hide English</span>
+                        <Square className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
+                        <span>Stop recording</span>
                       </>
                     ) : (
                       <>
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Show English</span>
+                        <Mic className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {isRequesting
+                            ? 'Waiting for mic…'
+                            : isProcessing
+                              ? 'Saving…'
+                              : activeClip
+                                ? 'Record again'
+                                : 'Start recording'}
+                        </span>
                       </>
                     )}
                   </button>
-                </div>
-              </div>
 
-              <div className="space-y-1.5">
-                <p className="font-hanzi text-xl font-medium leading-relaxed text-[var(--ink)]">
-                  {prompt.zh}
-                </p>
-                {isEnglishVisible && (
-                  <p className="text-sm text-[var(--ink-muted)] leading-relaxed">{prompt.en}</p>
-                )}
-              </div>
-
-              <div className="flex items-center gap-3.5">
-                <button
-                  type="button"
-                  onClick={() => void handleToggleRecord(key)}
-                  aria-label={isRecording ? `Stop recording prompt ${idx + 1}` : `Record response for prompt ${idx + 1}`}
-                  aria-pressed={isRecording}
-                  className={`w-14 h-14 rounded-full bg-[var(--seal-fill)] text-white inline-flex items-center justify-center shadow-[var(--shadow-subtle)] hover:opacity-95 transition-opacity shrink-0 ${
-                    isRecording
-                      ? 'ring-4 ring-[var(--seal-soft)] ring-offset-2 ring-offset-[var(--surface)]'
-                      : ''
-                  }`}
-                >
-                  {isRecording ? (
-                    <Square className="w-5 h-5 fill-current" />
-                  ) : (
-                    <Mic className="w-6 h-6" />
+                  {isRequesting && (
+                    <p className="text-xs text-[var(--ink-muted)] max-w-sm">
+                      Approve the browser microphone prompt to begin recording your spoken answer.
+                    </p>
                   )}
-                </button>
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--ink)]">
-                    {isRecording ? 'Recording response' : activeClip ? 'Record again' : 'Tap to record'}
+                </div>
+
+                {/* Saved response playback */}
+                {activeClip && (
+                  <WaveformPlaybackRow
+                    blob={activeClip.blob}
+                    label={`prompt ${idx + 1} recording`}
+                    storageNote={storageNote}
+                    isTemporary={isTemporaryClip}
+                    onDelete={() => void handleDeleteClip(key)}
+                  />
+                )}
+
+                {/* Self-check list (flat divided rows — no nested card box) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--ink-secondary-text)]">
+                      Self-check
+                    </span>
+                    <span className="text-xs font-mono tabular-nums text-[var(--ink-muted)]">
+                      {checkedCount} / {SELF_EVAL_ITEMS.length}
+                    </span>
                   </div>
-                  <div className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-                    {isRecording
-                      ? formatClock(elapsedSec)
-                      : activeClip
-                        ? `Saved ${new Date(activeClip.createdAt).toLocaleDateString()}`
-                        : '0:00'}
+                  <div className="divide-y divide-[var(--divider)] border-t border-[var(--divider)]">
+                    {SELF_EVAL_ITEMS.map((criterion, cIdx) => (
+                      <label
+                        key={criterion}
+                        className="min-h-[44px] py-2 flex items-center gap-3 cursor-pointer text-sm text-[var(--ink)] hover:bg-[var(--surface-muted)]/40 rounded-[6px] px-1 transition-colors"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checks[cIdx]}
+                          onChange={(e) => {
+                            const next: [boolean, boolean, boolean] = [...checks];
+                            next[cIdx] = e.target.checked;
+                            setRubricChecks((prev) => ({ ...prev, [key]: next }));
+                          }}
+                          className="w-4 h-4 rounded accent-[var(--accent)] shrink-0"
+                        />
+                        <span>{criterion}</span>
+                      </label>
+                    ))}
                   </div>
                 </div>
-              </div>
-
-              {activeClip && (
-                <CompactWaveformPlayer
-                  blob={activeClip.blob}
-                  label={`prompt ${idx + 1} recording`}
-                  onDelete={() => void handleDeleteClip(key)}
-                />
-              )}
-
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] divide-y divide-[var(--border)] overflow-hidden">
-                {SELF_EVAL_ITEMS.map((criterion, cIdx) => (
-                  <label
-                    key={criterion}
-                    className="min-h-[44px] px-3.5 flex items-center gap-3 cursor-pointer text-xs font-medium text-[var(--ink)]"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checks[cIdx]}
-                      onChange={(e) => {
-                        const next: [boolean, boolean, boolean] = [...checks];
-                        next[cIdx] = e.target.checked;
-                        setRubricChecks((prev) => ({ ...prev, [key]: next }));
-                      }}
-                      className="w-4 h-4 rounded accent-[var(--accent)]"
-                    />
-                    <span>{criterion}</span>
-                  </label>
-                ))}
-              </div>
-            </section>
-          );
-        })
+              </StudySurface>
+            );
+          })}
+        </div>
       )}
     </div>
   );

@@ -50,9 +50,55 @@ export interface StrokeQuizCanvasProps {
   onComplete?: (summary: StrokeQuizSummary) => void;
 }
 
+export interface ResolvedCanvasPalette {
+  paper: string;
+  stroke: string;
+  outline: string;
+  ghost: string;
+  grid: string;
+  drawing: string;
+  radical: string;
+  radicalHighlight: string;
+  phoneticHighlight: string;
+  dimmed: string;
+  traceOutline: string;
+  ghostOutline: string;
+}
+
 function readCssColor(varName: string, fallback: string): string {
-  if (typeof window === 'undefined') return fallback;
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return fallback;
   return getComputedStyle(document.documentElement).getPropertyValue(varName).trim() || fallback;
+}
+
+/**
+ * Shared frontend resolver that reads the live `--canvas-*` CSS custom properties
+ * so HanziWriter canvases match the active paper/midnight theme without hard-coded palettes.
+ */
+export function resolveCanvasPalette(isDark: boolean): ResolvedCanvasPalette {
+  const paper = readCssColor('--canvas-paper', isDark ? '#18222C' : '#FFFEFA');
+  const stroke = readCssColor('--canvas-stroke', isDark ? '#F6F1E8' : '#172433');
+  const outline = readCssColor('--canvas-outline', isDark ? '#586675' : '#B6B7B1');
+  const ghost = readCssColor('--canvas-ghost', isDark ? '#34414C' : '#DCDDD6');
+  const grid = readCssColor('--canvas-grid', isDark ? '#947568' : '#B89B87');
+  const drawing = readCssColor('--canvas-drawing', isDark ? '#7DDDBD' : '#12604D');
+  const radical = readCssColor('--canvas-radical', isDark ? '#FFAA95' : '#AE372C');
+  const phonetic = readCssColor('--canvas-phonetic', isDark ? '#98C7FF' : '#264F86');
+  const dimmed = readCssColor('--canvas-dimmed', isDark ? '#34414C' : '#D0D2CD');
+
+  return {
+    paper,
+    stroke,
+    outline,
+    ghost,
+    grid,
+    drawing,
+    radical,
+    radicalHighlight: radical,
+    phoneticHighlight: phonetic,
+    dimmed,
+    traceOutline: outline,
+    ghostOutline: ghost,
+  };
 }
 
 /** Remounts per word so a new card can never inherit stale stroke state. */
@@ -114,15 +160,17 @@ function StrokeQuizCanvasInner({
   const animateNextRef = useRef(false);
   const prevReplaySignalRef = useRef(replaySignal);
 
-  const syncMetricsFromAttempts = useCallback((nextAttempts: CharacterAttempt[]) => {
-    attemptsRef.current = nextAttempts;
-    const summary = summarizeWordAttempt(word, nextAttempts);
-    setTotalMistakes(summary.totalMistakes);
-    setHintsUsed(summary.hintsUsed);
-    setCompletedChars(summary.completedChars);
-  }, [word]);
+  const syncMetricsFromAttempts = useCallback(
+    (nextAttempts: CharacterAttempt[]) => {
+      attemptsRef.current = nextAttempts;
+      const summary = summarizeWordAttempt(word, nextAttempts);
+      setTotalMistakes(summary.totalMistakes);
+      setHintsUsed(summary.hintsUsed);
+      setCompletedChars(summary.completedChars);
+    },
+    [word]
+  );
 
-  // Keep outline default in sync when mode/examMode changes.
   useEffect(() => {
     const next = examMode ? false : mode === 'guided';
     outlineRef.current = next;
@@ -154,7 +202,11 @@ function StrokeQuizCanvasInner({
   }, []);
 
   useEffect(() => {
-    if (theme !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    if (
+      theme !== 'system' ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
       return;
     }
     const mql = window.matchMedia('(prefers-color-scheme: dark)');
@@ -184,18 +236,7 @@ function StrokeQuizCanvasInner({
     setTotalStrokes(0);
 
     const isDark = theme === 'dark' || (theme === 'system' && systemDark);
-    const strokeColor = readCssColor(
-      '--canvas-stroke',
-      isDark ? 'rgb(245, 245, 247)' : 'rgb(29, 29, 31)'
-    );
-    const outlineColor = readCssColor(
-      '--canvas-outline',
-      isDark ? 'rgb(58, 58, 60)' : 'rgb(209, 209, 214)'
-    );
-    const drawingColor = readCssColor(
-      '--canvas-drawing',
-      isDark ? 'rgb(77, 166, 255)' : 'rgb(0, 113, 227)'
-    );
+    const palette = resolveCanvasPalette(isDark);
     const canvasSize = computeResponsiveCanvasSize(el.clientWidth || size, size, 160);
     activeCanvasSizeRef.current = canvasSize;
     const initialLeniency = getStrokeLeniency(pointerTypeRef.current);
@@ -213,9 +254,10 @@ function StrokeQuizCanvasInner({
         padding: 12,
         showOutline: examMode ? false : outlineRef.current,
         showCharacter: false,
-        strokeColor,
-        outlineColor,
-        drawingColor,
+        strokeColor: palette.stroke,
+        outlineColor: palette.outline,
+        drawingColor: palette.drawing,
+        radicalColor: palette.radical,
         drawingWidth: getStrokeDrawingWidth(canvasSize, pointerTypeRef.current),
         leniency: initialLeniency,
         charDataLoader: (ch, onLoad, onError) => {
@@ -257,7 +299,6 @@ function StrokeQuizCanvasInner({
       const started = writer.quiz({
         leniency,
         quizStartStrokeNum: startStrokeNum,
-        // Disable auto-hints in Exam Mode so missed strokes never reveal the character.
         showHintAfterMisses: examMode ? false : mode === 'guided' ? 1 : 3,
         highlightOnComplete: false,
         onMistake: (data) => {
@@ -277,7 +318,7 @@ function StrokeQuizCanvasInner({
           if (runId !== runIdRef.current) return;
           strokeNumRef.current = data.strokeNum + 1;
           setStrokeNum(data.strokeNum + 1);
-          setStatus(`Stroke ${data.strokeNum + 1} ✓ — ${data.strokesRemaining} to go`);
+          setStatus(`Stroke ${data.strokeNum + 1} complete · ${data.strokesRemaining} left`);
         },
         onComplete: () => {
           if (runId !== runIdRef.current || completedRef.current) return;
@@ -298,7 +339,7 @@ function StrokeQuizCanvasInner({
           const summary = summarizeWordAttempt(word, nextAttempts);
           setStatus(
             summary.clean
-              ? 'Clean recall ✓'
+              ? 'Clean recall complete'
               : summary.assisted
                 ? `Completed with hints (${summary.hintsUsed} hint${summary.hintsUsed === 1 ? '' : 's'})`
                 : `Completed (${summary.totalMistakes} mistake${summary.totalMistakes === 1 ? '' : 's'})`
@@ -363,7 +404,19 @@ function StrokeQuizCanvasInner({
       recalibrateQuizRef.current = null;
       hostRef.current?.cancel();
     };
-  }, [chars, charIndex, theme, systemDark, mode, examMode, size, disabled, quizNonce, word, syncMetricsFromAttempts]);
+  }, [
+    chars,
+    charIndex,
+    theme,
+    systemDark,
+    mode,
+    examMode,
+    size,
+    disabled,
+    quizNonce,
+    word,
+    syncMetricsFromAttempts,
+  ]);
 
   useEffect(() => {
     const box = canvasBoxRef.current;
@@ -422,7 +475,7 @@ function StrokeQuizCanvasInner({
     let timer: number | null = null;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (!entry) return;
+      if (!entry || entry.contentRect.width < 16) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
@@ -506,7 +559,9 @@ function StrokeQuizCanvasInner({
     outlineRef.current = next;
     setOutlineOn(next);
     if (next && mode === 'recall') {
-      syncMetricsFromAttempts(markCharacterAssisted(recordCharacterHint(attemptsRef.current, charIndex, 1), charIndex));
+      syncMetricsFromAttempts(
+        markCharacterAssisted(recordCharacterHint(attemptsRef.current, charIndex, 1), charIndex)
+      );
     }
     const writer = hostRef.current?.getWriter();
     if (writer) {
@@ -541,7 +596,6 @@ function StrokeQuizCanvasInner({
     if (disabled) return;
     runIdRef.current += 1;
     hostRef.current?.cancel();
-    // Preserve mistake/assist history across resets in Exam Mode.
     const nextAttempts = resetWordAttempts(attemptsRef.current, examMode);
     syncMetricsFromAttempts(nextAttempts);
     completedRef.current = false;
@@ -549,15 +603,13 @@ function StrokeQuizCanvasInner({
     setCompleted(false);
     setStrokeNum(0);
     setCharIndex(0);
-    setStatus(
-      examMode ? 'Canvas cleared (attempt history kept)' : 'Trace each stroke in order'
-    );
+    setStatus(examMode ? 'Canvas cleared (attempt history kept)' : 'Trace each stroke in order');
     setQuizNonce((n) => n + 1);
   };
 
   if (chars.length === 0) {
     return (
-      <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] p-4 text-center text-xs text-[var(--ink-muted)]">
+      <div className="rounded-[12px] border border-dashed border-[var(--border)] bg-[var(--canvas-paper)] p-5 text-center text-xs text-[var(--ink-muted)]">
         No Hanzi to trace in this item.
       </div>
     );
@@ -565,107 +617,117 @@ function StrokeQuizCanvasInner({
 
   return (
     <div className="space-y-3">
-      <div
-        className="flex flex-wrap items-center justify-center gap-1.5"
-        aria-label="Characters in this word"
-      >
-        {chars.map((ch, index) => {
-          const done = completed || Boolean(completedChars[index]);
-          const current = !completed && index === charIndex;
-          const label = done || !maskTargetChars ? ch : '?';
-          const canJump = mode === 'guided' || completed;
-          const tileCls = `inline-flex items-center justify-center min-w-[44px] h-11 px-2 rounded-xl border font-hanzi text-xl font-bold transition-colors ${
-            done
-              ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
-              : current
-                ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
-          } ${canJump ? 'cursor-pointer hover:border-[var(--accent)]' : ''}`;
-          if (canJump) {
+      {chars.length > 1 && (
+        <div
+          className="flex flex-wrap items-center justify-center gap-1.5"
+          aria-label="Characters in this word"
+        >
+          {chars.map((ch, index) => {
+            const done = completed || Boolean(completedChars[index]);
+            const current = !completed && index === charIndex;
+            const label = done || !maskTargetChars ? ch : '？';
+            const canJump = mode === 'guided' || completed;
+            const tileCls = `inline-flex items-center justify-center min-w-[44px] h-11 px-2 rounded-[10px] border font-hanzi text-xl font-semibold transition-colors duration-[var(--dur-fast)] ${
+              done
+                ? 'border-[var(--mastery-gold-border)] bg-[var(--mastery-gold-soft)] text-[var(--mastery-gold-text)]'
+                : current
+                  ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+            } ${canJump ? 'cursor-pointer hover:border-[var(--accent)]' : ''}`;
+            if (canJump) {
+              return (
+                <button
+                  key={`${ch}-${index}`}
+                  type="button"
+                  onClick={() => handleJumpToChar(index)}
+                  aria-current={current ? 'true' : undefined}
+                  aria-label={`Jump to character ${index + 1}: ${label} (${done ? 'completed' : 'practice'})`}
+                  className={tileCls}
+                >
+                  {label}
+                </button>
+              );
+            }
             return (
-              <button
+              <span
                 key={`${ch}-${index}`}
-                type="button"
-                onClick={() => handleJumpToChar(index)}
-                aria-current={current ? 'true' : undefined}
-                aria-label={`Jump to character ${index + 1}: ${label} (${done ? 'completed' : 'practice'})`}
+                aria-label={`Character ${index + 1}: ${done ? 'completed' : 'not yet written'}`}
                 className={tileCls}
               >
                 {label}
-              </button>
+              </span>
             );
-          }
-          return (
-            <span
-              key={`${ch}-${index}`}
-              aria-label={`Character ${index + 1}: ${done ? 'completed' : 'not yet written'}`}
-              className={tileCls}
-            >
-              {label}
-            </span>
-          );
-        })}
-      </div>
+          })}
+        </div>
+      )}
 
-      <div className="flex flex-wrap items-center justify-center gap-2 text-[0.6875rem] font-mono text-[var(--ink-muted)]">
-        <span className="px-2 py-1 rounded-lg bg-[var(--surface-muted)]">
+      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-[var(--ink-muted)]">
+        <span>
           Stroke {strokeNum} / {totalStrokes || '—'}
         </span>
-        <span
-          className={`px-2 py-1 rounded-lg ${
-            totalMistakes > 0
-              ? 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
-              : 'bg-[var(--surface-muted)]'
-          }`}
-        >
-          Mistakes {totalMistakes}
+        <span aria-hidden="true" className="text-[var(--border-strong)]">
+          ·
+        </span>
+        <span className={totalMistakes > 0 ? 'text-[var(--seal-text)] font-medium' : ''}>
+          {totalMistakes} {totalMistakes === 1 ? 'mistake' : 'mistakes'}
         </span>
         {hintsUsed > 0 && (
-          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber-text)]">
-            Hints {hintsUsed}
-          </span>
+          <>
+            <span aria-hidden="true" className="text-[var(--border-strong)]">
+              ·
+            </span>
+            <span className="text-[var(--amber-text)] font-medium">
+              {hintsUsed} {hintsUsed === 1 ? 'hint' : 'hints'}
+            </span>
+          </>
         )}
         {strict && (
-          <span className="px-2 py-1 rounded-lg bg-[var(--amber-soft)] text-[var(--amber-text)]">
-            Strict
-          </span>
+          <>
+            <span aria-hidden="true" className="text-[var(--border-strong)]">
+              ·
+            </span>
+            <span className="text-[var(--amber-text)] font-semibold">Strict</span>
+          </>
         )}
       </div>
 
       <div className="flex justify-center">
         <div
           ref={canvasBoxRef}
-          className="relative w-full aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden shadow-[inset_0_1px_3px_rgba(31,30,28,0.05)]"
+          className="relative w-full aspect-square rounded-[14px] border border-[var(--border-strong)]/40 bg-[var(--canvas-paper)] overflow-hidden"
           style={{ maxWidth: size }}
         >
           <svg
             viewBox="0 0 260 260"
             aria-hidden="true"
-            className="absolute inset-0 w-full h-full pointer-events-none opacity-60"
+            className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
           >
-            <line x1="130" y1="0" x2="130" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
-            <line x1="0" y1="130" x2="260" y2="130" stroke="var(--border)" strokeDasharray="4 4" />
-            <line x1="0" y1="0" x2="260" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
-            <line x1="260" y1="0" x2="0" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
+            <line x1="130" y1="0" x2="130" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+            <line x1="0" y1="130" x2="260" y2="130" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+            <line x1="0" y1="0" x2="260" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+            <line x1="260" y1="0" x2="0" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
           </svg>
           <div
             ref={containerRef}
             className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
           />
           {loadError && (
-            <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg)]/95 p-4 text-center text-xs text-[var(--seal-text)]">
+            <div
+              role="alert"
+              className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--canvas-paper)]/95 p-4 text-center text-xs text-[var(--danger-text)]"
+            >
               {loadError}
             </div>
           )}
           {disabled && !loadError && (
-            <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg)]/80 text-xs font-semibold text-[var(--ink-muted)]">
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--canvas-paper)]/82 text-xs font-semibold text-[var(--ink-muted)]">
               Paused
             </div>
           )}
         </div>
       </div>
 
-      <p className="text-center text-[0.6875rem] text-[var(--ink-muted)]" aria-live="polite">
+      <p className="text-center text-xs text-[var(--ink-muted)]" role="status" aria-live="polite">
         {status}
       </p>
 
@@ -732,14 +794,14 @@ function ControlButton({
       onClick={onClick}
       disabled={disabled}
       aria-pressed={pressed}
-      className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-40 ${
+      className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-[10px] border text-xs font-medium transition-colors duration-[var(--dur-fast)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
         pressed
-          ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+          ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
+          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]'
       }`}
     >
-      <Icon className="w-3.5 h-3.5" />
-      {label}
+      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <span>{label}</span>
     </button>
   );
 }

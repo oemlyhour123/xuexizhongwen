@@ -10,8 +10,8 @@ export interface StrokeGuideOverlayProps {
 }
 
 /**
- * Crisp, Duolingo-inspired directional stroke guide overlay rendered directly
- * over a HanziWriter canvas (pointer-events-none so it never blocks drawing).
+ * Directional stroke guide overlay rendered directly over a HanziWriter canvas
+ * (pointer-events-none so it never blocks drawing).
  */
 export function StrokeGuideOverlay({
   medians,
@@ -24,7 +24,8 @@ export function StrokeGuideOverlay({
   const guide = buildStrokeGuideOverlay(medians, strokeIndex, size, padding);
   if (!visible || !guide) return null;
 
-  const strokeAccent = accentColor ?? 'var(--jade-fill)';
+  const strokeAccent = accentColor ?? 'var(--canvas-drawing)';
+  const markerFill = accentColor ?? 'var(--accent-fill)';
 
   return (
     <svg
@@ -32,48 +33,48 @@ export function StrokeGuideOverlay({
       aria-hidden="true"
       className="absolute inset-0 w-full h-full pointer-events-none z-20 overflow-visible"
     >
-      {/* 1. Soft translucent backing path for contrast over any outline */}
+      {/* Paper backing stroke for legibility over dark or outlined forms */}
       <path
         d={guide.pathD}
         fill="none"
-        stroke="var(--surface)"
-        strokeWidth={7}
+        stroke="var(--canvas-paper)"
+        strokeWidth={6.5}
         strokeLinecap="round"
         strokeLinejoin="round"
-        opacity={0.75}
+        opacity={0.82}
       />
 
-      {/* 2. Dashed trajectory path flowing in the writing direction */}
+      {/* Dashed trajectory path flowing in the writing direction */}
       <path
         d={guide.pathD}
         fill="none"
         stroke={strokeAccent}
-        strokeWidth={3.5}
+        strokeWidth={3}
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeDasharray="8 6"
         className="stroke-guide-dash"
       />
 
-      {/* 3. Crisp arrowhead at the stroke's end point */}
+      {/* Directional arrowhead at the stroke endpoint */}
       <g transform={`translate(${guide.endX}, ${guide.endY}) rotate(${guide.endAngleDeg})`}>
-        <polygon points="6,0 -5,-5 -5,5" fill={strokeAccent} />
+        <polygon points="6,0 -5,-4.5 -5,4.5" fill={strokeAccent} />
       </g>
 
-      {/* 4. Tactile start-point badge with white direction arrow */}
+      {/* Start marker with directional arrow */}
       <g transform={`translate(${guide.startX}, ${guide.startY})`}>
         <circle
-          r={13}
-          fill={accentColor ?? 'var(--seal-fill)'}
-          stroke="var(--surface)"
+          r={12}
+          fill={markerFill}
+          stroke="var(--canvas-paper)"
           strokeWidth={2.5}
         />
         <g transform={`rotate(${guide.startAngleDeg})`}>
           <path
-            d="M -5 0 L 5 0 M 1 -4 L 5 0 L 1 4"
+            d="M -4.5 0 L 4.5 0 M 1 -3.5 L 4.5 0 L 1 3.5"
             fill="none"
             stroke="#FFFFFF"
-            strokeWidth={2.2}
+            strokeWidth={2}
             strokeLinecap="round"
             strokeLinejoin="round"
           />

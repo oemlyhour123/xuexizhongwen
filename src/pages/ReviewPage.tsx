@@ -1,5 +1,7 @@
 import {
+  AlertCircle,
   Bookmark,
+  Check,
   CheckCircle2,
   Clock,
   Eye,
@@ -13,12 +15,26 @@ import {
   RotateCcw,
   ShieldCheck,
   Volume2,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { handleRovingTabKeyDown } from '../components/AccessibleTabs.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
+import { RatingDock } from '../components/study/RatingDock.tsx';
 import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
+import {
+  Button,
+  DisclosureRow,
+  EmptyState,
+  Field,
+  IconButton,
+  InlineNotice,
+  ProgressLine,
+  SegmentedControl,
+  StudySurface,
+  TextInput,
+  type SegmentedOption,
+} from '../components/ui/index.ts';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
 import { BOOK5_UNITS, getHanziLexemeId, LEXEME_MAP } from '../data/curriculum.ts';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
@@ -34,7 +50,6 @@ import {
   formatIntervalShort,
   gradeRecord,
   gradeWritingRecord,
-  Grades,
   isSameLocalDay,
   previewSchedules,
   previewWritingSchedules,
@@ -76,7 +91,34 @@ const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
 const isPlayableLexeme = (id: string) => LEXEME_MAP.has(id);
 
-const SESSION_MODES: readonly SessionMode[] = ['unified', 'recognize', 'writing'];
+const SESSION_MODE_OPTIONS: readonly SegmentedOption<SessionMode>[] = [
+  { id: 'unified', label: 'Mixed' },
+  { id: 'recognize', label: 'Recognize' },
+  { id: 'writing', label: 'Write' },
+];
+
+const PRODUCE_MODE_OPTIONS: readonly SegmentedOption<'pinyin' | 'stroke'>[] = [
+  {
+    id: 'pinyin',
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Pinyin</span>
+      </span>
+    ),
+    ariaLabel: 'Pinyin production',
+  },
+  {
+    id: 'stroke',
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Stroke Recall</span>
+      </span>
+    ),
+    ariaLabel: 'Stroke recall',
+  },
+];
 
 function initialSessionModeForSetting(
   strokeDefault: AppSettings['reviewStrokeDefault']
@@ -99,37 +141,13 @@ function useXlViewport() {
   return isXlViewport;
 }
 
-const RATING_BUTTONS: Array<{
-  grade: Grade;
-  keyHint: string;
-  label: string;
-  cls: string;
-}> = [
-  {
-    grade: Rating.Again,
-    keyHint: '1',
-    label: 'Again',
-    cls: 'border-[var(--seal)] text-[var(--seal-text)] bg-[var(--seal-soft)]',
-  },
-  {
-    grade: Rating.Hard,
-    keyHint: '2',
-    label: 'Hard',
-    cls: 'border-[var(--amber)] text-[var(--amber-text)] bg-[var(--amber-soft)]',
-  },
-  {
-    grade: Rating.Good,
-    keyHint: '3',
-    label: 'Good',
-    cls: 'border-[var(--jade)] text-[var(--jade-text)] bg-[var(--jade-soft)]',
-  },
-  {
-    grade: Rating.Easy,
-    keyHint: '4',
-    label: 'Easy',
-    cls: 'border-[var(--tone-4)] text-[var(--tone-4)] bg-[var(--surface-muted)]',
-  },
-];
+function stageEyebrowLabel(activeTrack: ReviewTrack, skillStage: StudyRecord['skillStage']): string {
+  if (activeTrack === 'writing') return 'Writing recall';
+  if (skillStage === 'listen-tone') return 'Tone discrimination';
+  if (skillStage === 'cloze') return 'Contextual cloze';
+  if (skillStage === 'produce') return 'Active production';
+  return 'Recognition';
+}
 
 export function ReviewPage({
   queueInfo,
@@ -160,9 +178,12 @@ export function ReviewPage({
   const [replaySignal, setReplaySignal] = useState(0);
   const [clockNowMs, setClockNowMs] = useState(() => Date.now());
   const [isGrading, setIsGrading] = useState(false);
+  const [gradeError, setGradeError] = useState<string | null>(null);
   const isXlViewport = useXlViewport();
   const cardStartRef = useRef<number>(Date.now());
   const gradingRef = useRef(false);
+  const answerRegionRef = useRef<HTMLDivElement | null>(null);
+  const focusAnswerOnRevealRef = useRef(false);
 
   const isWritableLexeme = useCallback(
     (id: string) => extractHanziChars(LEXEME_MAP.get(id)?.word ?? '').length > 0,
@@ -223,7 +244,6 @@ export function ReviewPage({
         );
       }
       const synced = syncSessionWithTime(prev, recordMap, nowDate, isPlayableLexeme);
-      // If user enrolled brand-new lessons while caught up (session empty and nothing waiting), materialize them
       if (synced.items.length === 0 && synced.requeued.length === 0) {
         const fresh = createReviewSession(
           records,
@@ -334,7 +354,9 @@ export function ReviewPage({
     setScratchpadOpen(false);
     setSideGuidedRevealed(false);
     setScratchpadDone(null);
+    setGradeError(null);
     setReplaySignal(0);
+    focusAnswerOnRevealRef.current = false;
     setProduceMode(settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin');
     cardStartRef.current = Date.now();
     stopAllAudio();
@@ -353,9 +375,31 @@ export function ReviewPage({
     }
   }, [currentRecord?.lexemeId, activeTrack, settings.reviewStrokeDefault]);
 
+  // Move focus cleanly to revealed answer when learner triggers reveal
+  useEffect(() => {
+    if (!revealed || !focusAnswerOnRevealRef.current) return;
+    focusAnswerOnRevealRef.current = false;
+    const raf = window.requestAnimationFrame(() => {
+      answerRegionRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [revealed]);
+
+  const revealAnswer = useCallback(
+    (playAudio = true, moveFocus = true) => {
+      if (moveFocus) focusAnswerOnRevealRef.current = true;
+      setRevealed(true);
+      if (playAudio && lexeme) {
+        playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+      }
+    },
+    [lexeme, settings.voiceGender]
+  );
+
   const handleStrokeComplete = useCallback(
     (summary: StrokeQuizSummary) => {
       setStrokeSummary(summary);
+      focusAnswerOnRevealRef.current = true;
       setRevealed(true);
       if (lexeme) {
         playMandarinAudio({
@@ -413,6 +457,7 @@ export function ReviewPage({
       setScratchpadOpen(false);
       setSideGuidedRevealed(false);
       setScratchpadDone(null);
+      setGradeError(null);
       setReplaySignal(0);
       stopAllAudio();
       rebuildSession(next, new Date());
@@ -425,6 +470,7 @@ export function ReviewPage({
       if (!currentEntry || !currentRecord || !lexeme || gradingRef.current) return;
       gradingRef.current = true;
       setIsGrading(true);
+      setGradeError(null);
       try {
         const nowDate = new Date();
         const elapsedSec = Math.max(2, Math.round((nowDate.getTime() - cardStartRef.current) / 1000));
@@ -444,6 +490,12 @@ export function ReviewPage({
         setSession((prev) => advanceReviewSession(prev, currentEntry.item, updated, nowDate));
         setClockNowMs(nowDate.getTime());
         onRefreshData();
+      } catch (err) {
+        setGradeError(
+          err instanceof Error
+            ? `Could not save your rating: ${err.message}`
+            : 'Could not save your rating. Your card is still here — please try again.'
+        );
       } finally {
         gradingRef.current = false;
         setIsGrading(false);
@@ -462,6 +514,12 @@ export function ReviewPage({
         (strokeFeatureEnabled ||
           (currentRecord?.skillStage === 'produce' && produceMode === 'stroke'))));
 
+  const isInlineProduceStroke =
+    activeTrack === 'recognition' &&
+    currentRecord?.skillStage === 'produce' &&
+    produceMode === 'stroke' &&
+    !showSideStrokePad;
+
   // Keyboard shortcuts guarded with isShortcutBlocked: Space (flip), 1-4 (grade), R (audio), P (pinyin), W (write)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -470,8 +528,7 @@ export function ReviewPage({
       if (e.code === 'Space') {
         if (currentRecord && !revealed) {
           e.preventDefault();
-          setRevealed(true);
-          if (lexeme) playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+          revealAnswer(true, true);
         }
       } else if (e.key.toLowerCase() === 'r') {
         if (lexeme) playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
@@ -483,7 +540,8 @@ export function ReviewPage({
         e.key.toLowerCase() === 'w' &&
         activeTrack === 'recognition' &&
         currentHasHanzi &&
-        strokeFeatureEnabled
+        strokeFeatureEnabled &&
+        !isInlineProduceStroke
       ) {
         if (showSideStrokePad) {
           setSideGuidedRevealed((v) => !v);
@@ -504,11 +562,13 @@ export function ReviewPage({
     activeTrack,
     currentHasHanzi,
     strokeFeatureEnabled,
+    isInlineProduceStroke,
     showSideStrokePad,
     lexeme,
     revealed,
     settings.pinyinMode,
     settings.voiceGender,
+    revealAnswer,
     handleGrade,
     onUpdateSettings,
   ]);
@@ -524,56 +584,11 @@ export function ReviewPage({
         ? `Exact match: ${res.markedInput}`
         : `Entered “${res.markedInput || produceInput}”, expected ${lexeme.pinyin}`,
     });
-    setRevealed(true);
-    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+    revealAnswer(true, true);
   };
 
-  if (!currentRecord || !lexeme) {
-    // Same-day Learning/Relearning card waiting for its short step timer (e.g. 1 minute after Again)
-    if (progress.waitingCount > 0 && progress.nextDueAt !== null) {
-      const waitLabel = formatIntervalShort(new Date(progress.nextDueAt), new Date(clockNowMs));
-      return (
-        <div className="max-w-2xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-[var(--amber-soft)] text-[var(--amber-text)] flex items-center justify-center mx-auto">
-            <Clock className="w-6 h-6" />
-          </div>
-          <h2 className="text-xl font-bold">
-            {formatCount(progress.waitingCount)} Learning{' '}
-            {progress.waitingCount === 1 ? 'Card' : 'Cards'} Coming Right Back
-          </h2>
-          <p className="text-sm text-[var(--ink-muted)]">
-            Your lapsed card is scheduled for a short relearning step in{' '}
-            <strong className="text-[var(--ink)] font-mono">{waitLabel}</strong>. This screen will
-            resume automatically when it becomes due.
-          </p>
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                // Allow learner to pull waiting card forward immediately if they don't want to wait
-                setSession((prev) => ({
-                  ...prev,
-                  items: [...prev.requeued.map((r) => r.item), ...prev.items],
-                  requeued: [],
-                  nextDueAt: null,
-                }));
-              }}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold"
-            >
-              Review Learning Card Now
-            </button>
-            <button
-              type="button"
-              onClick={() => setClockNowMs(Date.now())}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
-            >
-              Check Due Timer
-            </button>
-          </div>
-        </div>
-      );
-    }
-
+  // Shared enrollment block for empty & caught-up states
+  const renderEnrollmentSection = (defaultOpen: boolean) => {
     const enrolledIds = new Set(records.map((r) => r.lexemeId));
     const unenrolledUnits = BOOK5_UNITS.map((unit) => {
       const unenrolledLessons = unit.lessons.filter((l) =>
@@ -584,93 +599,184 @@ export function ReviewPage({
       return { unit, unenrolledLessons };
     }).filter((u) => u.unenrolledLessons.length > 0);
 
+    if (unenrolledUnits.length === 0) return null;
+
     return (
-      <div className="max-w-2xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-[var(--jade-soft)] text-[var(--jade-text)] flex items-center justify-center mx-auto">
-          <CheckCircle2 className="w-6 h-6" />
-        </div>
-        <div className="flex justify-center">
-          <SealStamp label="今日完成" size="md" animate />
-        </div>
-        <h2 className="text-xl font-bold">All Caught Up for Today</h2>
-        <p className="text-sm text-[var(--ink-muted)]">
-          You completed {formatCount(queueInfo.reviewedTodayCount)}{' '}
-          {queueInfo.reviewedTodayCount === 1 ? 'recognition review' : 'recognition reviews'} and{' '}
-          {formatCount(liveUnified.writingQueue.reviewedTodayCount)} writing{' '}
-          {liveUnified.writingQueue.reviewedTodayCount === 1 ? 'review' : 'reviews'} today. FSRS
-          spaced your intervals independently to prevent burnout.
-        </p>
-
-        {(sessionMode !== 'recognize' && liveUnified.recognitionQueue.queue.length > 0) ||
-        (sessionMode !== 'writing' && liveUnified.writingQueue.queue.length > 0) ? (
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            {sessionMode !== 'recognize' && liveUnified.recognitionQueue.queue.length > 0 && (
-              <button
-                type="button"
-                onClick={() => handleSessionMode('recognize')}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--jade-soft)] text-[var(--jade-text)] text-xs font-semibold border border-[var(--jade)]/40"
-              >
-                Switch to Recognize ({formatCount(liveUnified.recognitionQueue.queue.length)} left)
-              </button>
-            )}
-            {sessionMode !== 'writing' && liveUnified.writingQueue.queue.length > 0 && (
-              <button
-                type="button"
-                onClick={() => handleSessionMode('writing')}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold border border-[var(--seal)]/40"
-              >
-                Switch to Write <span lang="zh-Hans">书写</span> (
-                {formatCount(liveUnified.writingQueue.queue.length)} left)
-              </button>
-            )}
-          </div>
-        ) : null}
-
-        {unenrolledUnits.length > 0 && (
-          <div className="pt-4 border-t border-[var(--border)] space-y-3 text-left">
-            <div className="text-xs font-semibold text-[var(--ink-muted)] text-center">
-              Ready for more? Enroll a Book 5 unit or individual lesson into FSRS:
-            </div>
-            <div className="space-y-3">
-              {unenrolledUnits.map(({ unit, unenrolledLessons }) => (
-                <div
-                  key={unit.id}
-                  className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-bold">{unit.title}</div>
-                      <div className="text-xs text-[var(--ink-muted)]">{unit.subtitle}</div>
-                    </div>
-                    {onEnrollUnit && (
-                      <button
-                        type="button"
-                        onClick={() => onEnrollUnit(unit.number)}
-                        className="inline-flex items-center gap-1 min-h-[44px] px-3 py-1.5 rounded-lg bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Enroll Unit {unit.number}
-                      </button>
-                    )}
+      <div className="pt-5 border-t border-[var(--divider)] text-left">
+        <DisclosureRow
+          title="Enroll Book 5 Units & Lessons"
+          subtitle="Add new recognition and writing cards to your FSRS queue"
+          defaultOpen={defaultOpen}
+          className="border-b-0"
+        >
+          <div className="divide-y divide-[var(--divider)]">
+            {unenrolledUnits.map(({ unit, unenrolledLessons }) => (
+              <div key={unit.id} className="py-4 first:pt-2 last:pb-1 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[var(--ink)]">{unit.title}</div>
+                    <div className="text-xs text-[var(--ink-muted)]">{unit.subtitle}</div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {unenrolledLessons.map((l) => (
-                      <button
-                        key={l.id}
-                        type="button"
-                        onClick={() => onEnrollLesson(l.id)}
-                        className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Enroll L{l.number} · <span lang="zh-Hans">{l.title}</span>
-                      </button>
-                    ))}
-                  </div>
+                  {onEnrollUnit && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<Plus className="w-3.5 h-3.5" />}
+                      onClick={() => onEnrollUnit(unit.number)}
+                    >
+                      Enroll Unit {unit.number}
+                    </Button>
+                  )}
                 </div>
-              ))}
+                <div className="flex flex-wrap gap-2">
+                  {unenrolledLessons.map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => onEnrollLesson(l.id)}
+                      className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+                      <span>
+                        L{l.number} · <span lang="zh-Hans">{l.title}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </DisclosureRow>
+      </div>
+    );
+  };
+
+  if (!currentRecord || !lexeme) {
+    // 1. Same-day Learning/Relearning card waiting for its short step timer
+    if (progress.waitingCount > 0 && progress.nextDueAt !== null) {
+      const waitLabel = formatIntervalShort(new Date(progress.nextDueAt), new Date(clockNowMs));
+      return (
+        <div className="max-w-[600px] mx-auto pt-4">
+          <StudySurface elevated padding="lg" className="text-center space-y-5">
+            <div className="w-12 h-12 rounded-[14px] bg-[var(--amber-soft)] text-[var(--amber-text)] inline-flex items-center justify-center mx-auto">
+              <Clock className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-2xl font-semibold text-[var(--ink)]">
+                {formatCount(progress.waitingCount)} Learning{' '}
+                {progress.waitingCount === 1 ? 'Card' : 'Cards'} Coming Back
+              </h1>
+              <p className="text-sm text-[var(--ink-muted)] leading-relaxed max-w-md mx-auto">
+                Your lapsed card is scheduled for a short relearning step in{' '}
+                <strong className="text-[var(--ink)] font-mono tabular-nums">{waitLabel}</strong>.
+                This study stage will resume automatically when it becomes due.
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+              <Button
+                variant="primary"
+                size="md"
+                onClick={() => {
+                  setSession((prev) => ({
+                    ...prev,
+                    items: [...prev.requeued.map((r) => r.item), ...prev.items],
+                    requeued: [],
+                    nextDueAt: null,
+                  }));
+                }}
+              >
+                Review Learning Card Now
+              </Button>
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => setClockNowMs(Date.now())}
+              >
+                Check Due Timer
+              </Button>
+            </div>
+          </StudySurface>
+        </div>
+      );
+    }
+
+    // 2. Zero enrolled records — calm first-run onboarding
+    if (records.length === 0) {
+      return (
+        <div className="max-w-[640px] mx-auto pt-4">
+          <StudySurface elevated padding="lg" className="space-y-4">
+            <EmptyState
+              chineseMark="始"
+              title="Begin Your Review Deck"
+              description="Enroll a Book 5 lesson or unit below to schedule independent recognition and writing reviews with FSRS."
+              className="py-4"
+            />
+            {renderEnrollmentSection(true)}
+          </StudySurface>
+        </div>
+      );
+    }
+
+    // 3. Session Complete / All Caught Up
+    const hasRecognizeLeft =
+      sessionMode !== 'recognize' && liveUnified.recognitionQueue.queue.length > 0;
+    const hasWritingLeft =
+      sessionMode !== 'writing' && liveUnified.writingQueue.queue.length > 0;
+
+    return (
+      <div className="max-w-[640px] mx-auto pt-4">
+        <StudySurface elevated padding="lg" className="text-center space-y-6">
+          <div className="space-y-3">
+            <div className="flex justify-center">
+              <SealStamp label="今日完成" size="md" animate />
+            </div>
+            <h1 className="text-2xl font-semibold text-[var(--ink)]">All Caught Up for Today</h1>
+            <p className="text-sm text-[var(--ink-muted)] leading-relaxed max-w-md mx-auto">
+              FSRS spaced your recognition and writing intervals independently so today’s work stays
+              light and durable.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 max-w-xs mx-auto py-3 border-y border-[var(--divider)]">
+            <div className="space-y-0.5">
+              <div className="text-2xl font-semibold font-mono tabular-nums text-[var(--ink)]">
+                {formatCount(queueInfo.reviewedTodayCount)}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)]">Recognition today</div>
+            </div>
+            <div className="space-y-0.5">
+              <div className="text-2xl font-semibold font-mono tabular-nums text-[var(--ink)]">
+                {formatCount(liveUnified.writingQueue.reviewedTodayCount)}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)]">Writing today</div>
             </div>
           </div>
-        )}
+
+          {(hasRecognizeLeft || hasWritingLeft) && (
+            <div className="flex flex-wrap justify-center gap-2.5">
+              {hasRecognizeLeft && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onClick={() => handleSessionMode('recognize')}
+                >
+                  Switch to Recognize ({formatCount(liveUnified.recognitionQueue.queue.length)} left)
+                </Button>
+              )}
+              {hasWritingLeft && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={() => handleSessionMode('writing')}
+                >
+                  Switch to Write ({formatCount(liveUnified.writingQueue.queue.length)} left)
+                </Button>
+              )}
+            </div>
+          )}
+
+          {renderEnrollmentSection(false)}
+        </StudySurface>
       </div>
     );
   }
@@ -690,7 +796,6 @@ export function ReviewPage({
     : null;
 
   const sessionTotal = Math.max(1, progress.total);
-  const sessionProgressRatio = Math.min(1, Math.max(0, progress.completed / sessionTotal));
 
   const sidePadIsRecall =
     activeTrack === 'writing' ||
@@ -698,118 +803,141 @@ export function ReviewPage({
       currentRecord.skillStage === 'produce' &&
       produceMode === 'stroke');
 
-  // Keep desktop guided stroke pad collapsed/masked on recognition fronts until revealed or explicitly opened (F-32)
+  // Keep desktop guided stroke pad collapsed/masked on recognition fronts until revealed or explicitly opened
   const canShowGuidedSideCanvas = sidePadIsRecall || revealed || sideGuidedRevealed;
 
-  return (
-    <div className="max-w-2xl xl:max-w-[1080px] mx-auto space-y-4">
-      {/* Slim GPU-composited session progress bar */}
-      <div
-        role="progressbar"
-        aria-label="Daily review progress"
-        aria-valuemin={0}
-        aria-valuemax={sessionTotal}
-        aria-valuenow={progress.completed}
-        className="h-1.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden"
-      >
-        <div
-          className="h-full w-full rounded-full bg-[var(--seal-fill)] origin-left transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none"
-          style={{ transform: `scaleX(${sessionProgressRatio})` }}
-        />
-      </div>
+  // Strictly guarantee at most ONE active StrokeQuizCanvas across all viewports & drawers
+  const showInlineRecognitionDrawer =
+    activeTrack === 'recognition' &&
+    hasHanzi &&
+    strokeFeatureEnabled &&
+    !showSideStrokePad &&
+    !isInlineProduceStroke;
 
-      {/* Calm Session Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] font-mono font-semibold text-[var(--ink)] tabular-nums">
-            {formatCount(progress.remaining)} remaining
-            {progress.waitingCount > 0 ? ` (${progress.waitingCount} relearning)` : ''}
-          </span>
-          {activeTrack === 'writing' ? (
-            <span className="px-2.5 py-1 rounded-full bg-[var(--seal-soft)] border border-[var(--seal)]/40 text-[var(--seal-text)] font-semibold">
-              Writing Track · <span lang="zh-Hans">书写记忆</span>
+  const eyebrow = stageEyebrowLabel(activeTrack, currentRecord.skillStage);
+  const stageWidthClass = showSideStrokePad ? 'max-w-[672px] xl:max-w-[1080px]' : 'max-w-[672px]';
+
+  return (
+    <div
+      data-review-stage="true"
+      className={`${stageWidthClass} mx-auto space-y-5 sm:space-y-6 pb-8`}
+    >
+      {/* Calm Session Toolbar */}
+      <header className="space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-[var(--type-section)] sm:text-2xl font-semibold text-[var(--ink)] tracking-[-0.015em]">
+            Review
+          </h1>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-pressed={settings.reviewShowVisuals}
+              leadingIcon={<Image className="w-4 h-4" />}
+              onClick={() =>
+                onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
+              }
+              className={
+                settings.reviewShowVisuals
+                  ? 'text-[var(--accent-text)] bg-[var(--accent-soft)]/70 hover:bg-[var(--accent-soft)]'
+                  : 'text-[var(--ink-muted)]'
+              }
+            >
+              Visuals
+            </Button>
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-pressed={focusMode}
+              leadingIcon={
+                focusMode ? (
+                  <Minimize2 className="w-4 h-4" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" />
+                )
+              }
+              onClick={() => setFocusMode((v) => !v)}
+              className={
+                focusMode
+                  ? 'text-[var(--ink)] bg-[var(--surface-muted)]'
+                  : 'text-[var(--ink-muted)]'
+              }
+            >
+              Focus
+            </Button>
+          </div>
+        </div>
+
+        <SegmentedControl
+          mode="underline"
+          semantics="tabs"
+          ariaLabel="Review track mode"
+          options={SESSION_MODE_OPTIONS}
+          value={sessionMode}
+          onChange={handleSessionMode}
+        />
+
+        <ProgressLine
+          label="Daily review progress"
+          value={progress.completed}
+          max={sessionTotal}
+          size="normal"
+          colorVar={activeTrack === 'writing' ? '--seal-fill' : '--accent-fill'}
+        />
+
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <span className="text-sm font-semibold font-mono tabular-nums text-[var(--ink)]">
+              {formatCount(progress.remaining)} remaining
             </span>
-          ) : (
-            <span className="px-2.5 py-1 rounded-full bg-[var(--jade-soft)] border border-[var(--jade)]/40 text-[var(--jade-text)] font-semibold">
-              Recognition · {currentRecord.skillStage}
+            {progress.waitingCount > 0 && (
+              <span className="text-xs font-medium text-[var(--amber-text)]">
+                ({formatCount(progress.waitingCount)} relearning)
+              </span>
+            )}
+            <span className="text-xs text-[var(--ink-muted)]" aria-hidden="true">
+              ·
             </span>
-          )}
-          <div
-            className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden"
-            role="tablist"
-            aria-label="Review track mode"
-          >
-            {(
-              [
-                { id: 'unified', label: 'Unified Mix', activeCls: 'bg-[var(--ink)] text-[var(--bg)]' },
-                { id: 'recognize', label: 'Recognize', activeCls: 'bg-[var(--jade-fill)] text-white' },
-                { id: 'writing', label: 'Write 书写', activeCls: 'bg-[var(--seal-fill)] text-white' },
-              ] as const
-            ).map((tab) => {
-              const active = sessionMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  data-tab-id={tab.id}
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  onKeyDown={(e) =>
-                    handleRovingTabKeyDown(e, SESSION_MODES, sessionMode, (next) =>
-                      handleSessionMode(next as SessionMode)
-                    )
-                  }
-                  onClick={() => handleSessionMode(tab.id)}
-                  className={`min-h-[44px] px-3 inline-flex items-center gap-1 text-xs font-semibold transition-colors ${
-                    active
-                      ? tab.activeCls
-                      : 'text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+            <span
+              className={`text-xs font-medium ${
+                activeTrack === 'writing'
+                  ? 'text-[var(--seal-text)]'
+                  : 'text-[var(--ink-muted)]'
+              }`}
+            >
+              {eyebrow}
+              {activeTrack === 'writing' && (
+                <>
+                  {' '}
+                  <span lang="zh-Hans" className="font-hanzi">
+                    书写
+                  </span>
+                </>
+              )}
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })
-            }
-            aria-pressed={settings.reviewShowVisuals}
-            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors ${
-              settings.reviewShowVisuals
-                ? 'bg-[var(--amber-soft)] border-[var(--amber)]/50 text-[var(--amber-text)]'
-                : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
-            }`}
-          >
-            <Image className="w-3.5 h-3.5" />
-            <span>Visuals</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFocusMode((v) => !v)}
-            aria-pressed={focusMode}
-            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors ${
-              focusMode
-                ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--bg)]'
-                : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)]'
-            }`}
-          >
-            {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span>Focus</span>
-          </button>
+          <div className="hidden fine-pointer:flex items-center gap-2 font-mono text-xs text-[var(--ink-muted)]">
+            <span>[Space] Reveal</span>
+            <span aria-hidden="true">·</span>
+            <span>[1–4] Rate</span>
+            <span aria-hidden="true">·</span>
+            <span>[R] Audio</span>
+            <span aria-hidden="true">·</span>
+            <span>[P] Pinyin</span>
+            <span aria-hidden="true">·</span>
+            <span>[W] Write</span>
+          </div>
         </div>
-        <div className="hidden fine-pointer:flex items-center gap-2 font-mono text-xs">
-          <span>[Space] Flip</span>·<span>[1–4] Grade</span>·<span>[R] Audio</span>·
-          <span>[P] Pinyin</span>·<span>[W] Write</span>
-        </div>
-      </div>
+      </header>
 
-      {/* Review Card (dual-pane with Apple Pencil Stroke Pad on xl iPad) */}
+      {gradeError && (
+        <InlineNotice tone="danger" title="Rating not saved" role="alert">
+          {gradeError}
+        </InlineNotice>
+      )}
+
+      {/* Retrieval Stage (single column up to xl; 7/5 split with sticky pad on xl) */}
       <div
         className={
           showSideStrokePad
@@ -817,49 +945,76 @@ export function ReviewPage({
             : undefined
         }
       >
-        <div
+        <StudySurface
           key={`${currentRecord.lexemeId}-${activeTrack}`}
-          className={`rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-6 shadow-xs space-y-4 sm:space-y-5 editorial-sheet card-swap-enter ${
+          elevated
+          padding="none"
+          className={`p-5 sm:p-8 space-y-6 card-swap-enter ${
             showSideStrokePad ? 'xl:col-span-7 min-w-0' : ''
           }`}
         >
           {/* PROMPT SECTION BY SKILL STAGE */}
           {activeTrack === 'recognition' && currentRecord.skillStage === 'recognize' && (
-            <div className="text-center space-y-3">
-              <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                Recognition: Recall Pronunciation &amp; Meaning
+            <div className="text-center space-y-5 py-2 sm:py-4">
+              <div className="text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
+                Recognition
               </div>
-              <div lang="zh-Hans" className="font-hanzi text-4xl sm:text-6xl font-bold tracking-wide">
+              <div
+                lang="zh-Hans"
+                className="font-hanzi text-5xl sm:text-6xl font-semibold text-[var(--ink)] leading-[1.2] tracking-normal"
+              >
                 {lexeme.word}
               </div>
+              <div className="flex justify-center">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={<Volume2 className="w-4 h-4" />}
+                  onClick={() =>
+                    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
+                  }
+                >
+                  Listen
+                </Button>
+              </div>
+              <p className="text-sm text-[var(--ink-muted)]">
+                Recall the pronunciation and meaning
+              </p>
               {lexeme.exampleSentence && lexeme.exampleSentence !== lexeme.word && (
-                <div lang="zh-Hans" className="text-sm text-[var(--ink-muted)] pt-1">
+                <p
+                  lang="zh-Hans"
+                  className="text-sm sm:text-[0.9375rem] text-[var(--ink-secondary-text)] leading-[var(--leading-chinese)] max-w-md mx-auto pt-1"
+                >
                   {lexeme.exampleSentence}
-                </div>
+                </p>
               )}
             </div>
           )}
 
           {activeTrack === 'recognition' && currentRecord.skillStage === 'listen-tone' && (
-            <div className="text-center space-y-4">
-              <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                Tone-Pair Discrimination: Listen &amp; Identify Tones
+            <div className="text-center space-y-5 py-2">
+              <div className="text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
+                Tone discrimination · Listen and identify tones
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
-                }
-                className="mx-auto inline-flex items-center gap-2.5 px-5 py-3 min-h-[44px] rounded-2xl bg-[var(--seal-fill)] text-white text-sm font-semibold shadow-xs"
-              >
-                <Volume2 className="w-5 h-5" />
-                Play Audio ({formatCount(lexeme.tones.length)} syllable
-                {lexeme.tones.length > 1 ? 's' : ''})
-              </button>
-              <div className="text-xs text-[var(--ink-muted)]">Meaning hint: {lexeme.gloss}</div>
+              <div className="flex justify-center">
+                <Button
+                  variant="primary"
+                  size="lg"
+                  leadingIcon={<Volume2 className="w-5 h-5" />}
+                  onClick={() =>
+                    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
+                  }
+                >
+                  Play Audio ({formatCount(lexeme.tones.length)}{' '}
+                  {lexeme.tones.length === 1 ? 'syllable' : 'syllables'})
+                </Button>
+              </div>
+              <div className="text-sm text-[var(--ink-secondary-text)]">
+                Meaning hint: <span className="font-medium text-[var(--ink)]">{lexeme.gloss}</span>
+              </div>
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
               <div className="flex flex-wrap justify-center gap-2 pt-1">
@@ -867,25 +1022,31 @@ export function ReviewPage({
                   const expected = lexeme.tones.join('-');
                   const chosen = selectedToneChoice === tc;
                   const correct = tc === expected;
+                  const answered = Boolean(selectedToneChoice);
+
                   return (
                     <button
                       key={tc}
                       type="button"
                       onClick={() => {
                         setSelectedToneChoice(tc);
-                        setRevealed(true);
+                        revealAnswer(false, true);
                       }}
-                      className={`px-4 py-2 min-h-[44px] rounded-xl border font-mono text-sm font-semibold ${
-                        selectedToneChoice
+                      className={`min-h-[48px] px-4 py-2 rounded-[12px] border font-mono text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-[background-color,border-color,color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-[var(--focus-ring)] ${
+                        answered
                           ? correct
                             ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                             : chosen
-                              ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
-                              : 'border-[var(--border)] opacity-50'
-                          : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--seal)]'
+                              ? 'bg-[var(--danger-soft)] border-[var(--danger)] text-[var(--danger-text)]'
+                              : 'border-[var(--divider)] text-[var(--ink-muted)] opacity-55'
+                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]'
                       }`}
                     >
-                      Tone {tc}
+                      {answered && correct && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                      {answered && chosen && !correct && (
+                        <X className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>Tone {tc}</span>
                     </button>
                   );
                 })}
@@ -894,118 +1055,127 @@ export function ReviewPage({
           )}
 
           {activeTrack === 'recognition' && currentRecord.skillStage === 'cloze' && (
-            <div className="text-center space-y-3">
-              <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                Contextual Cloze: Recall Missing Word
+            <div className="text-center space-y-4 py-2 sm:py-4">
+              <div className="text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
+                Contextual cloze · Recall the missing word
               </div>
-              <div lang="zh-Hans" className="text-xl sm:text-2xl font-medium leading-relaxed py-2">
+              <div
+                lang="zh-Hans"
+                className="font-hanzi text-xl sm:text-2xl font-medium text-[var(--ink)] leading-[var(--leading-chinese)] max-w-lg mx-auto py-2"
+              >
                 {clozeSentence ?? lexeme.gloss}
               </div>
-              <div className="text-sm text-[var(--ink-muted)]">
+              <p className="text-sm text-[var(--ink-muted)] max-w-md mx-auto">
                 {lexeme.exampleEnglish || lexeme.gloss}
-              </div>
+              </p>
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center pt-1">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
             </div>
           )}
 
           {activeTrack === 'recognition' && currentRecord.skillStage === 'produce' && (
-            <div className="space-y-4">
+            <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                  Active Production: {lexeme.gloss}
+                <div className="text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
+                  Active production
                 </div>
                 {hasHanzi && (
-                  <div className="inline-flex rounded-lg border border-[var(--border)] overflow-hidden text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setProduceMode('pinyin')}
-                      className={`min-h-[44px] px-3 inline-flex items-center gap-1 ${
-                        produceMode === 'pinyin' ? 'bg-[var(--ink)] text-[var(--bg)]' : ''
-                      }`}
-                    >
-                      <Keyboard className="w-3 h-3" /> Pinyin
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setProduceMode('stroke')}
-                      className={`min-h-[44px] px-3 inline-flex items-center gap-1 ${
-                        produceMode === 'stroke' ? 'bg-[var(--ink)] text-[var(--bg)]' : ''
-                      }`}
-                    >
-                      <Pencil className="w-3 h-3" /> Stroke Recall
-                    </button>
-                  </div>
+                  <SegmentedControl
+                    mode="pill"
+                    semantics="radiogroup"
+                    ariaLabel="Production input mode"
+                    options={PRODUCE_MODE_OPTIONS}
+                    value={produceMode}
+                    onChange={setProduceMode}
+                  />
                 )}
               </div>
 
-              <div className="text-center">
-                <div className="text-xl font-bold">{lexeme.gloss}</div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
-                  }
-                  className="mt-2 inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  Audio Prompt
-                </button>
+              <div className="text-center space-y-3 py-1">
+                <div className="text-2xl font-semibold text-[var(--ink)]">{lexeme.gloss}</div>
+                <div className="flex justify-center">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Volume2 className="w-4 h-4" />}
+                    onClick={() =>
+                      playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
+                    }
+                  >
+                    Audio Prompt
+                  </Button>
+                </div>
               </div>
 
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
 
               {produceMode === 'pinyin' ? (
-                <form onSubmit={handleVerifyProducePinyin} className="space-y-2 max-w-md mx-auto">
-                  <div className="flex justify-between text-xs text-[var(--ink-muted)]">
-                    <label htmlFor="review-produce-pinyin">Type Pinyin + tone digits (1–4)</label>
-                    <span className="font-mono">{numberedToMarkedPinyin(produceInput) || '-'}</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      id="review-produce-pinyin"
-                      type="text"
-                      inputMode="text"
-                      enterKeyHint="done"
-                      spellCheck={false}
-                      autoComplete="off"
-                      value={produceInput}
-                      onChange={(e) => setProduceInput(e.target.value)}
-                      placeholder="e.g. chao1shi4"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      className="flex-1 px-3 py-2 min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
-                    />
-                    <button
-                      type="submit"
-                      className="px-4 py-2 min-h-[44px] rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
-                    >
-                      Check
-                    </button>
-                  </div>
+                <form onSubmit={handleVerifyProducePinyin} className="space-y-3 max-w-md mx-auto">
+                  <Field
+                    id="review-produce-pinyin"
+                    label={
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span>Type Pinyin + tone digits (1–4)</span>
+                        <span
+                          lang="zh-Latn"
+                          className="font-pinyin text-sm font-medium text-[var(--accent-text)]"
+                        >
+                          {numberedToMarkedPinyin(produceInput) || '—'}
+                        </span>
+                      </span>
+                    }
+                  >
+                    <div className="flex gap-2">
+                      <TextInput
+                        id="review-produce-pinyin"
+                        type="text"
+                        inputMode="text"
+                        enterKeyHint="done"
+                        spellCheck={false}
+                        autoComplete="off"
+                        value={produceInput}
+                        onChange={(e) => setProduceInput(e.target.value)}
+                        placeholder="e.g. chao1shi4"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        className="flex-1 font-mono"
+                      />
+                      <Button type="submit" variant="primary" size="sm">
+                        Check
+                      </Button>
+                    </div>
+                  </Field>
                   {produceCheck && (
                     <p
-                      className={`text-xs font-medium ${
-                        produceCheck.ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
+                      role="status"
+                      className={`inline-flex items-start gap-1.5 text-sm font-medium ${
+                        produceCheck.ok
+                          ? 'text-[var(--jade-text)]'
+                          : 'text-[var(--danger-text)]'
                       }`}
                     >
-                      {produceCheck.msg}
+                      {produceCheck.ok ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      )}
+                      <span>{produceCheck.msg}</span>
                     </p>
                   )}
                 </form>
               ) : showSideStrokePad ? (
-                <p className="text-center text-xs text-[var(--ink-muted)]">
-                  Write the word on the Apple Pencil Stroke Pad →
+                <p className="text-center text-sm text-[var(--ink-muted)] py-2">
+                  Write the word on the stroke pad →
                 </p>
               ) : (
-                <div className="flex flex-col items-center space-y-2">
+                <div className="flex flex-col items-center space-y-2.5">
                   <StrokeQuizCanvas
                     key={currentRecord.lexemeId}
                     word={lexeme.word}
@@ -1016,12 +1186,15 @@ export function ReviewPage({
                     onComplete={handleStrokeComplete}
                   />
                   {strokeSummary && (
-                    <p className="text-xs text-[var(--jade-text)] font-medium">
-                      {strokeSummary.totalMistakes === 0
-                        ? 'Clean stroke recall with no mistakes.'
-                        : `Completed with ${strokeSummary.totalMistakes} stroke ${
-                            strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'
-                          }.`}
+                    <p className="text-xs text-[var(--jade-text)] font-medium inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {strokeSummary.totalMistakes === 0
+                          ? 'Clean stroke recall with no mistakes.'
+                          : `Completed with ${strokeSummary.totalMistakes} stroke ${
+                              strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'
+                            }.`}
+                      </span>
                     </p>
                   )}
                 </div>
@@ -1030,31 +1203,33 @@ export function ReviewPage({
           )}
 
           {activeTrack === 'writing' && (
-            <div className="space-y-4">
-              <div className="text-center space-y-2">
-                <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                  Stroke Recall <span lang="zh-Hans">书写</span>: Write from Meaning
+            <div className="space-y-5">
+              <div className="text-center space-y-3 py-1">
+                <div className="text-xs font-medium text-[var(--seal-text)] tracking-[0.02em]">
+                  Writing recall · <span lang="zh-Hans">书写</span>
                 </div>
-                <div className="text-xl font-bold">{lexeme.gloss}</div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] rounded-xl bg-[var(--surface-muted)] text-xs font-medium"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  Audio Prompt
-                </button>
+                <div className="text-2xl font-semibold text-[var(--ink)]">{lexeme.gloss}</div>
+                <div className="flex justify-center">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Volume2 className="w-4 h-4" />}
+                    onClick={() =>
+                      playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
+                    }
+                  >
+                    Audio Prompt
+                  </Button>
+                </div>
               </div>
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-xs" />
+                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
               {showSideStrokePad ? (
-                <p className="text-center text-xs text-[var(--ink-muted)]">
-                  Write the characters on the Apple Pencil Stroke Pad →
+                <p className="text-center text-sm text-[var(--ink-muted)] py-2">
+                  Write the characters on the stroke pad →
                 </p>
               ) : (
                 <StrokeQuizCanvas
@@ -1071,261 +1246,297 @@ export function ReviewPage({
             </div>
           )}
 
-          {/* Quick pre-reveal [W] Write Characters drawer on recognition track (only when stroke default != off) */}
-          {!revealed &&
-            activeTrack === 'recognition' &&
-            hasHanzi &&
-            strokeFeatureEnabled &&
-            !showSideStrokePad && (
-              <div className="space-y-2">
-                <div className="flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() => setScratchpadOpen((v) => !v)}
-                    aria-expanded={scratchpadOpen}
-                    className={`min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border text-xs font-semibold transition-colors ${
-                      scratchpadOpen
-                        ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
-                    }`}
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>
-                      {scratchpadOpen ? (
-                        'Hide Write Drawer'
-                      ) : (
-                        <>
-                          <span className="hidden fine-pointer:inline">[W] </span>
-                          Write Characters
-                        </>
-                      )}
-                    </span>
-                  </button>
-                </div>
-                {scratchpadOpen && (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 panel-reveal">
-                    <p className="text-xs text-[var(--ink-muted)] text-center">
-                      Guided multi-character stroke pad — completing updates your independent Writing
-                      FSRS track.
-                    </p>
-                    <StrokeQuizCanvas
-                      key={`${currentRecord.lexemeId}-pre-pad`}
-                      word={lexeme.word}
-                      theme={settings.theme}
-                      mode="guided"
-                      maskTargetChars={currentRecord.skillStage !== 'recognize'}
-                      size={184}
-                      onComplete={(summary) => {
-                        void handleScratchpadComplete(summary);
-                      }}
-                    />
-                    {scratchpadDone && (
-                      <p className="text-xs text-[var(--jade-text)] text-center font-medium">
-                        {scratchpadDone}
-                      </p>
-                    )}
-                  </div>
-                )}
+          {/* Pre-reveal inline Write Characters drawer (below xl, recognition track only, single-canvas safe) */}
+          {!revealed && showInlineRecognitionDrawer && (
+            <div className="space-y-3">
+              <div className="flex justify-center">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  aria-expanded={scratchpadOpen}
+                  leadingIcon={<Pencil className="w-4 h-4" />}
+                  onClick={() => setScratchpadOpen((v) => !v)}
+                  className={
+                    scratchpadOpen
+                      ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--seal-soft)]'
+                      : 'text-[var(--ink-muted)]'
+                  }
+                >
+                  {scratchpadOpen ? (
+                    'Hide Write Drawer'
+                  ) : (
+                    <>
+                      <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                        [W]
+                      </span>
+                      Write Characters
+                    </>
+                  )}
+                </Button>
               </div>
-            )}
+              {scratchpadOpen && (
+                <div className="rounded-[14px] border border-[var(--divider)] bg-[var(--bg)] p-4 space-y-3 panel-reveal">
+                  <p className="text-xs text-[var(--ink-muted)] text-center leading-relaxed">
+                    Guided multi-character stroke pad — completing updates your independent Writing
+                    FSRS track.
+                  </p>
+                  <StrokeQuizCanvas
+                    key={`${currentRecord.lexemeId}-pre-pad`}
+                    word={lexeme.word}
+                    theme={settings.theme}
+                    mode="guided"
+                    maskTargetChars={currentRecord.skillStage !== 'recognize'}
+                    size={184}
+                    onComplete={(summary) => {
+                      void handleScratchpadComplete(summary);
+                    }}
+                  />
+                  {scratchpadDone && (
+                    <p
+                      role="status"
+                      className="text-xs text-[var(--jade-text)] text-center font-medium"
+                    >
+                      {scratchpadDone}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
-          {/* REVEAL ANSWER SECTION */}
+          {/* REVEAL ACTION OR REVEALED ANSWER */}
           {!revealed ? (
-            <div className="pt-2 flex justify-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setRevealed(true);
-                  playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
-                }}
-                className="inline-flex items-center gap-2 px-6 py-3 min-h-[44px] rounded-xl bg-[var(--ink)] text-[var(--bg)] text-sm font-semibold shadow-xs"
+            <div className="pt-2 flex flex-col items-center gap-2">
+              <Button
+                variant="primary"
+                size="lg"
+                leadingIcon={<Eye className="w-4 h-4" />}
+                onClick={() => revealAnswer(true, true)}
+                className="min-w-[200px]"
               >
-                <Eye className="w-4 h-4" />
                 Show Answer
-              </button>
+              </Button>
+              <span className="hidden fine-pointer:inline text-xs font-mono text-[var(--ink-muted)]">
+                [Space]
+              </span>
             </div>
           ) : (
-            <div className="pt-4 border-t border-[var(--border)] space-y-5 panel-reveal">
-              <div className="text-center space-y-2">
-                <div className="flex items-center justify-center gap-3">
-                  <span lang="zh-Hans" className="font-hanzi text-4xl font-bold">
+            <div
+              ref={answerRegionRef}
+              tabIndex={-1}
+              className="pt-6 border-t border-[var(--divider)] space-y-5 panel-reveal focus:outline-none"
+            >
+              <div className="text-center space-y-2.5">
+                <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2">
+                  <span lang="zh-Hans" className="font-hanzi text-4xl sm:text-5xl font-semibold">
                     <ToneColoredWord
                       text={lexeme.word}
                       tones={lexeme.tones}
                       enabled={settings.toneColors}
                     />
                   </span>
-                  <span className="text-lg font-mono font-semibold text-[var(--seal-text)]">
-                    {lexeme.pinyin}
-                  </span>
-                  <button
-                    type="button"
+                  <IconButton
+                    label="Replay audio"
+                    variant="secondary"
                     onClick={() =>
                       playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
                     }
-                    className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-[var(--surface-muted)]"
-                    aria-label="Replay audio"
                   >
                     <Volume2 className="w-4 h-4" />
-                  </button>
+                  </IconButton>
                 </div>
-                <div className="text-base font-medium">{lexeme.gloss}</div>
-                {settings.reviewShowVisuals &&
-                  activeTrack === 'recognition' &&
-                  currentRecord.skillStage === 'recognize' && (
-                    <div className="flex justify-center pt-1">
-                      <WordVisualCard {...visualCueProps} className="w-full max-w-sm text-left" />
-                    </div>
-                  )}
-                {lexeme.hanziItem && (
-                  <div className="text-xs text-[var(--ink-muted)] max-w-md mx-auto">
-                    {lexeme.hanziItem.etymologyNote}
-                  </div>
-                )}
-                {pinnedZaoju && (
-                  <div className="text-xs bg-[var(--amber-soft)] border border-[var(--amber)]/35 rounded-xl p-3 max-w-md mx-auto text-left flex items-start justify-between gap-2.5">
-                    <div className="min-w-0 space-y-1">
-                      <div className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--amber-text)]">
-                        <Bookmark className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        <span>Your Pinned 造句</span>
-                      </div>
-                      <div
-                        lang="zh-Hans"
-                        className="font-hanzi text-sm font-medium text-[var(--ink)] leading-relaxed"
-                      >
-                        {pinnedZaoju.input}
-                      </div>
-                      {pinnedZaoju.aiFeedback?.corrected && (
-                        <div lang="zh-Hans" className="text-[var(--jade-text)]">
-                          ⇒ {pinnedZaoju.aiFeedback.corrected}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        playMandarinAudio({ text: pinnedZaoju.input, voice: settings.voiceGender })
-                      }
-                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0"
-                      aria-label="Play pinned 造句 audio"
-                    >
-                      <Volume2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
-                {lexeme.exampleSentence && (
-                  <div className="text-xs text-[var(--ink-muted)] bg-[var(--bg)] rounded-xl p-3 border border-[var(--border)] max-w-md mx-auto">
-                    <div lang="zh-Hans" className="font-medium text-[var(--ink)]">
-                      {lexeme.exampleSentence}
-                    </div>
-                    {lexeme.examplePinyin && (
-                      <div className="font-mono mt-0.5">{lexeme.examplePinyin}</div>
-                    )}
-                    {lexeme.exampleEnglish && <div className="mt-0.5">{lexeme.exampleEnglish}</div>}
-                  </div>
-                )}
+
+                <div
+                  lang="zh-Latn"
+                  className="font-pinyin text-lg font-medium text-[var(--accent-text)]"
+                >
+                  {lexeme.pinyin}
+                </div>
+
+                <div className="text-lg font-medium text-[var(--ink)]">{lexeme.gloss}</div>
               </div>
 
-              {strokeSummary && (
-                <p className="text-center text-xs font-medium text-[var(--jade-text)]">
-                  {strokeSummary.clean
-                    ? 'Clean stroke recall: no hints, within the mistake budget.'
-                    : `Stroke recall recorded ${strokeSummary.totalMistakes} ${
-                        strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'
-                      } and ${strokeSummary.hintsUsed} ${
-                        strokeSummary.hintsUsed === 1 ? 'hint' : 'hints'
-                      }.`}
+              {settings.reviewShowVisuals &&
+                activeTrack === 'recognition' &&
+                currentRecord.skillStage === 'recognize' && (
+                  <div className="flex justify-center">
+                    <WordVisualCard {...visualCueProps} className="w-full max-w-sm" />
+                  </div>
+                )}
+
+              {lexeme.hanziItem?.etymologyNote && (
+                <p className="text-sm text-[var(--ink-muted)] leading-relaxed text-center max-w-md mx-auto">
+                  {lexeme.hanziItem.etymologyNote}
                 </p>
               )}
 
-              {/* Lapse-to-Lab loop on writing track: instant guided stroke replay before grading Again */}
+              {lexeme.exampleSentence && (
+                <div className="rounded-[14px] border border-[var(--divider)] bg-[var(--surface-muted)]/55 p-4 max-w-md mx-auto space-y-1 text-left">
+                  <div
+                    lang="zh-Hans"
+                    className="font-hanzi text-[1.0625rem] font-medium text-[var(--ink)] leading-[var(--leading-chinese)]"
+                  >
+                    {lexeme.exampleSentence}
+                  </div>
+                  {lexeme.examplePinyin && (
+                    <div
+                      lang="zh-Latn"
+                      className="font-pinyin text-xs sm:text-[0.8125rem] text-[var(--ink-secondary-text)]"
+                    >
+                      {lexeme.examplePinyin}
+                    </div>
+                  )}
+                  {lexeme.exampleEnglish && (
+                    <div className="text-xs sm:text-[0.8125rem] text-[var(--ink-muted)] leading-relaxed">
+                      {lexeme.exampleEnglish}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {pinnedZaoju && (
+                <div className="border-l-[3px] border-[var(--amber-fill)] bg-[var(--amber-soft)]/55 rounded-r-[12px] p-3.5 max-w-md mx-auto flex items-start justify-between gap-2.5 text-left">
+                  <div className="min-w-0 space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--amber-text)]">
+                      <Bookmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Your saved sentence · 造句</span>
+                    </div>
+                    <div
+                      lang="zh-Hans"
+                      className="font-hanzi text-sm sm:text-[0.9375rem] font-medium text-[var(--ink)] leading-[var(--leading-chinese)]"
+                    >
+                      {pinnedZaoju.input}
+                    </div>
+                    {pinnedZaoju.aiFeedback?.corrected && (
+                      <div lang="zh-Hans" className="text-xs text-[var(--jade-text)] font-medium">
+                        ⇒ {pinnedZaoju.aiFeedback.corrected}
+                      </div>
+                    )}
+                  </div>
+                  <IconButton
+                    label="Play pinned 造句 audio"
+                    variant="quiet"
+                    onClick={() =>
+                      playMandarinAudio({ text: pinnedZaoju.input, voice: settings.voiceGender })
+                    }
+                  >
+                    <Volume2 className="w-4 h-4" />
+                  </IconButton>
+                </div>
+              )}
+
+              {strokeSummary && (
+                <p className="text-center text-xs sm:text-[0.8125rem] font-medium text-[var(--jade-text)] flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {strokeSummary.clean
+                      ? 'Clean stroke recall: no hints, within the mistake budget.'
+                      : `Stroke recall recorded ${strokeSummary.totalMistakes} ${
+                          strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'
+                        } and ${strokeSummary.hintsUsed} ${
+                          strokeSummary.hintsUsed === 1 ? 'hint' : 'hints'
+                        }.`}
+                  </span>
+                </p>
+              )}
+
+              {/* Lapse-to-Lab loop on writing track: instant guided stroke replay before grading */}
               {activeTrack === 'writing' &&
                 (!strokeSummary ||
                   strokeSummary.suggestedRating === 1 ||
                   strokeSummary.totalMistakes > 0) && (
                   <div className="flex justify-center">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<Play className="w-3.5 h-3.5" />}
                       onClick={() => setReplaySignal((n) => n + 1)}
-                      className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-semibold hover:bg-[var(--seal-fill)] hover:text-white transition-colors"
+                      className="border-[var(--seal)]/50 text-[var(--seal-text)] bg-[var(--seal-soft)] hover:border-[var(--seal)] hover:bg-[var(--seal-soft)]/85"
                     >
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Guided Stroke Replay (10s)</span>
-                    </button>
+                      Guided Stroke Replay (10s)
+                    </Button>
                   </div>
                 )}
 
-              {activeTrack === 'recognition' &&
-                hasHanzi &&
-                strokeFeatureEnabled &&
-                !showSideStrokePad && (
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setScratchpadOpen((v) => !v)}
-                      aria-expanded={scratchpadOpen}
-                      className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
-                        scratchpadOpen
-                          ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-                          : currentRecord.lapses > 0
-                            ? 'border-[var(--seal)]/60 bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--seal-fill)] hover:text-white'
-                            : 'border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)]'
-                      }`}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>
-                        {scratchpadOpen ? (
-                          'Hide Write Characters Drawer'
-                        ) : currentRecord.lapses > 0 ? (
-                          <>
-                            <span className="hidden fine-pointer:inline">[W] </span>
-                            Write Characters — Reinforce Lapsed Item
-                          </>
-                        ) : (
-                          <>
-                            <span className="hidden fine-pointer:inline">[W] </span>
-                            Write Characters
-                          </>
-                        )}
-                      </span>
-                    </button>
-                    {scratchpadOpen && (
-                      <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 panel-reveal">
-                        <p className="text-xs text-[var(--ink-muted)] text-center">
-                          Guided multi-character stroke pad — completing updates your independent
-                          Writing FSRS track.
-                        </p>
-                        <StrokeQuizCanvas
-                          key={`${currentRecord.lexemeId}-post-pad`}
-                          word={lexeme.word}
-                          theme={settings.theme}
-                          mode="guided"
-                          size={184}
-                          onComplete={(summary) => {
-                            void handleScratchpadComplete(summary);
-                          }}
-                        />
-                        {scratchpadDone && (
-                          <p className="text-xs text-[var(--jade-text)] text-center font-medium">
-                            {scratchpadDone}
-                          </p>
-                        )}
-                      </div>
+              {/* Post-reveal inline Write Characters reinforcement drawer (below xl) */}
+              {showInlineRecognitionDrawer && (
+                <div className="space-y-3 pt-1">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    fullWidth
+                    aria-expanded={scratchpadOpen}
+                    leadingIcon={<Pencil className="w-4 h-4" />}
+                    onClick={() => setScratchpadOpen((v) => !v)}
+                    className={
+                      scratchpadOpen
+                        ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                        : currentRecord.lapses > 0
+                          ? 'border-[var(--seal)]/55 text-[var(--seal-text)] bg-[var(--seal-soft)]/60 hover:bg-[var(--seal-soft)]'
+                          : ''
+                    }
+                  >
+                    {scratchpadOpen ? (
+                      'Hide Write Characters Drawer'
+                    ) : currentRecord.lapses > 0 ? (
+                      <>
+                        <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                          [W]
+                        </span>
+                        Write Characters — Reinforce Lapsed Item
+                      </>
+                    ) : (
+                      <>
+                        <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                          [W]
+                        </span>
+                        Write Characters
+                      </>
                     )}
-                  </div>
-                )}
+                  </Button>
+                  {scratchpadOpen && (
+                    <div className="rounded-[14px] border border-[var(--divider)] bg-[var(--bg)] p-4 space-y-3 panel-reveal">
+                      <p className="text-xs text-[var(--ink-muted)] text-center leading-relaxed">
+                        Guided multi-character stroke pad — completing updates your independent
+                        Writing FSRS track.
+                      </p>
+                      <StrokeQuizCanvas
+                        key={`${currentRecord.lexemeId}-post-pad`}
+                        word={lexeme.word}
+                        theme={settings.theme}
+                        mode="guided"
+                        size={184}
+                        onComplete={(summary) => {
+                          void handleScratchpadComplete(summary);
+                        }}
+                      />
+                      {scratchpadDone && (
+                        <p
+                          role="status"
+                          className="text-xs text-[var(--jade-text)] text-center font-medium"
+                        >
+                          {scratchpadDone}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
-        </div>
+        </StudySurface>
 
-        {/* Apple Pencil Stroke Pad side pane (xl iPad) — single canvas host, masked on recognition fronts */}
+        {/* Desktop sticky Stroke Pad (xl only) — single canvas host, masked on recognition fronts */}
         {showSideStrokePad && (
-          <div className="xl:col-span-5 xl:sticky xl:top-[calc(var(--safe-top)+1rem)]">
-            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
+          <aside
+            aria-label="Writing practice pad"
+            className="xl:col-span-5 xl:sticky xl:top-[calc(var(--safe-top)+1rem)]"
+          >
+            <StudySurface padding="md" className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-[var(--ink-muted)] inline-flex items-center gap-1.5">
-                  <Pencil className="w-3.5 h-3.5" />
-                  Apple Pencil Stroke Pad
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Stroke Pad</span>
                 </div>
                 {sidePadIsRecall && (
                   <span className="text-xs font-mono text-[var(--ink-muted)]">
@@ -1333,6 +1544,7 @@ export function ReviewPage({
                   </span>
                 )}
               </div>
+
               {sidePadIsRecall ? (
                 <StrokeQuizCanvas
                   key={`side-recall-${currentRecord.lexemeId}`}
@@ -1356,50 +1568,64 @@ export function ReviewPage({
                   }}
                 />
               ) : (
-                <div className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg)] p-6 text-center space-y-3">
-                  <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                <div className="rounded-[14px] border border-dashed border-[var(--border)] bg-[var(--bg)] p-6 text-center space-y-4">
+                  <p className="text-sm text-[var(--ink-muted)] leading-relaxed">
                     Guided stroke pad stays hidden before reveal so it never spoils{' '}
-                    <strong>{currentRecord.skillStage}</strong> prompts.
+                    <strong className="text-[var(--ink)]">{currentRecord.skillStage}</strong>{' '}
+                    prompts.
                   </p>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Pencil className="w-4 h-4" />}
                     onClick={() => setSideGuidedRevealed(true)}
-                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:bg-[var(--surface-muted)]"
                   >
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>
-                      <span className="hidden fine-pointer:inline">[W] </span>
-                      Open Guided Stroke Pad
+                    <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                      [W]
                     </span>
-                  </button>
+                    Open Guided Stroke Pad
+                  </Button>
                 </div>
               )}
+
               {sidePadIsRecall && strokeSummary && (
-                <p className="text-xs text-[var(--jade-text)] font-medium text-center">
-                  {strokeSummary.totalMistakes === 0
-                    ? 'Clean stroke recall with no mistakes.'
-                    : `Completed with ${strokeSummary.totalMistakes} stroke ${
-                        strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'
-                      }.`}
+                <p
+                  role="status"
+                  className="text-xs text-[var(--jade-text)] font-medium text-center inline-flex items-center justify-center gap-1.5 w-full"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {strokeSummary.totalMistakes === 0
+                      ? 'Clean stroke recall with no mistakes.'
+                      : `Completed with ${strokeSummary.totalMistakes} stroke ${
+                          strokeSummary.totalMistakes === 1 ? 'mistake' : 'mistakes'
+                        }.`}
+                  </span>
                 </p>
               )}
+
               {!sidePadIsRecall && scratchpadDone && (
-                <p className="text-xs text-[var(--jade-text)] text-center font-medium">
+                <p
+                  role="status"
+                  className="text-xs text-[var(--jade-text)] text-center font-medium"
+                >
                   {scratchpadDone}
                 </p>
               )}
-            </div>
-          </div>
+            </StudySurface>
+          </aside>
         )}
       </div>
 
-      {/* Dual-Track Stability footer strip */}
+      {/* Quiet dual-track stability footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] px-1">
         <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+          <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>
             Read:{' '}
-            <strong className="text-[var(--ink)]">{currentRecord.fsrsCard.stability.toFixed(2)}d</strong>{' '}
+            <strong className="text-[var(--ink)]">
+              {currentRecord.fsrsCard.stability.toFixed(2)}d
+            </strong>{' '}
             ({formatCount(currentRecord.lapses)} lapses)
           </span>
           <span aria-hidden="true">·</span>
@@ -1413,50 +1639,22 @@ export function ReviewPage({
             ({formatCount(currentRecord.writingLapses ?? 0)} lapses)
           </span>
         </span>
-        <span className="inline-flex items-center gap-1">
-          <ShieldCheck className="w-3.5 h-3.5" />
-          Dual-track FSRS &amp; sibling burying active
+        <span className="inline-flex items-center gap-1.5">
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Dual-track FSRS &amp; sibling burying active</span>
         </span>
       </div>
 
-      {/* Sticky bottom FSRS rating bar with exact computed intervals */}
+      {/* Measured sticky bottom FSRS rating dock (2x2 on phone, 4-col on tablet/desktop) */}
       {revealed && schedulePreview && (
-        <div
-          className={`sticky z-20 rounded-2xl bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--border)] shadow-[var(--shadow-popover)] p-2.5 sm:p-3 shell-desktop:bottom-[calc(0.75rem+var(--safe-bottom))] ${
-            focusMode
-              ? 'bottom-[calc(0.5rem+var(--safe-bottom))]'
-              : 'bottom-[calc(var(--mobile-nav-h)+0.5rem)]'
-          } kb-open:bottom-[calc(var(--kb-inset)+0.5rem)] studio-glass-edge bar-slide-up`}
-        >
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {RATING_BUTTONS.map((btn) => {
-              const previewItem = schedulePreview[btn.grade as (typeof Grades)[number]];
-              const interval = previewItem ? formatIntervalShort(previewItem.card.due, now) : '-';
-              return (
-                <button
-                  key={btn.grade}
-                  type="button"
-                  disabled={isGrading}
-                  onClick={() => void handleGrade(btn.grade)}
-                  className={`relative px-3 py-2.5 min-h-[44px] rounded-xl border text-center transition-colors disabled:opacity-60 ${btn.cls}`}
-                >
-                  {suggestedRating === btn.grade && (
-                    <span className="block mx-auto mb-0.5 w-fit px-1.5 py-0.5 rounded-full bg-[var(--surface)]/80 text-current text-[0.6875rem] font-semibold leading-none">
-                      Suggested
-                    </span>
-                  )}
-                  <div className="text-xs font-bold">
-                    <span className="hidden fine-pointer:inline font-mono opacity-75 mr-1">
-                      [{btn.keyHint}]
-                    </span>
-                    {btn.label}
-                  </div>
-                  <div className="text-xs font-mono mt-0.5 opacity-90">{interval}</div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <RatingDock
+          schedulePreview={schedulePreview}
+          now={now}
+          isGrading={isGrading}
+          suggestedRating={suggestedRating}
+          maxWidthClass={stageWidthClass}
+          onGrade={(grade) => void handleGrade(grade)}
+        />
       )}
     </div>
   );

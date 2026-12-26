@@ -1,4 +1,13 @@
-import { AlertTriangle, ArrowRight, CheckCircle2, Lightbulb, Loader2, PenTool, Play, RotateCcw } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Lightbulb,
+  Loader2,
+  PenTool,
+  Play,
+  RotateCcw,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getHanziLexemeId } from '../data/curriculum.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
@@ -16,6 +25,8 @@ import {
 } from '../lib/strokeCalibration.ts';
 import type { HanziItem } from '../types/curriculum.ts';
 import { StrokeGuideOverlay } from './StrokeGuideOverlay.tsx';
+import { resolveCanvasPalette } from './StrokeQuizCanvas.tsx';
+import { Button, InlineNotice } from './ui/index.ts';
 
 export interface GuidedRecallSummary {
   char: string;
@@ -39,11 +50,6 @@ export interface GuidedTraceStepProps {
 
 type StepPhase = 'drawing' | 'saving' | 'saved' | 'save-error' | 'load-error';
 
-const PALETTE = {
-  light: { stroke: '#1F1E1C', outline: '#C8BEB0', radical: '#B83B28', drawing: '#2E6F5E' },
-  dark: { stroke: '#F2EDE4', outline: '#4A443B', radical: '#F09080', drawing: '#66C4A8' },
-};
-
 export function GuidedTraceStep({
   kind,
   item,
@@ -56,7 +62,7 @@ export function GuidedTraceStep({
 }: GuidedTraceStepProps) {
   const [systemDark, setSystemDark] = useState(false);
   const isDark = theme === 'dark' || (theme === 'system' && systemDark);
-  const palette = isDark ? PALETTE.dark : PALETTE.light;
+  const palette = resolveCanvasPalette(isDark);
 
   const [medians, setMedians] = useState<number[][][] | null>(null);
   const [strokeCount, setStrokeCount] = useState(0);
@@ -89,7 +95,9 @@ export function GuidedTraceStep({
   const mistakesRef = useRef(0);
   const hintsRef = useRef(0);
   const canvasSizeRef = useRef(260);
-  const startQuizRef = useRef<(startStrokeNum?: number, leniencyOverride?: number) => void>(() => {});
+  const startQuizRef = useRef<(startStrokeNum?: number, leniencyOverride?: number) => void>(
+    () => {}
+  );
   const latestRef = useRef({ item, contextWord, voiceGender, desiredRetention, onRecallSaved });
   latestRef.current = { item, contextWord, voiceGender, desiredRetention, onRecallSaved };
 
@@ -131,7 +139,13 @@ export function GuidedTraceStep({
     void w.updateColor('radicalColor', palette.radical, { duration: 120 });
     void w.updateColor('drawingColor', palette.drawing, { duration: 120 });
     void w.updateColor('highlightColor', palette.drawing, { duration: 120 });
-  }, [isDark, palette]);
+  }, [
+    isDark,
+    palette.stroke,
+    palette.outline,
+    palette.radical,
+    palette.drawing,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -156,7 +170,7 @@ export function GuidedTraceStep({
       if (runIdRef.current !== runId) return;
       setSavedInterval(res.nextInterval);
       setPhase('saved');
-      setStatusText('Recall complete ✓');
+      setStatusText('Recall complete');
       latestRef.current.onRecallSaved?.({
         char: latest.item.char,
         pinyin: latest.item.pinyin,
@@ -181,7 +195,11 @@ export function GuidedTraceStep({
     const runId = ++runIdRef.current;
     const currentPalette = paletteRef.current;
     const box = canvasBoxRef.current;
-    const initialSize = computeResponsiveCanvasSize(box?.clientWidth ?? canvasSizeRef.current, 280, 180);
+    const initialSize = computeResponsiveCanvasSize(
+      box?.clientWidth ?? canvasSizeRef.current,
+      280,
+      180
+    );
 
     setMedians(null);
     setStrokeCount(0);
@@ -195,7 +213,7 @@ export function GuidedTraceStep({
     setStatusText(
       kind === 'trace'
         ? 'Trace each stroke in order.'
-        : 'Write from memory — tap Hint Stroke if you need help.'
+        : 'Write from memory — tap Hint if you need a stroke cue.'
     );
     canvasSizeRef.current = initialSize;
     setCanvasSize(initialSize);
@@ -234,7 +252,9 @@ export function GuidedTraceStep({
           (err) => {
             if (runIdRef.current === runId) {
               setErrorMessage(
-                err instanceof Error ? err.message : 'Offline stroke data is unavailable for this character.'
+                err instanceof Error
+                  ? err.message
+                  : 'Offline stroke data is unavailable for this character.'
               );
               setPhase('load-error');
               setStatusText('Stroke data unavailable.');
@@ -264,7 +284,7 @@ export function GuidedTraceStep({
           strokeIdxRef.current = next;
           setCurrentStrokeIdx(next);
           if (kind === 'recall') setShowRecallGuide(false);
-          setStatusText(`Stroke ${next} / ${strokeCountRef.current} ✓`);
+          setStatusText(`Stroke ${next} of ${strokeCountRef.current}`);
         },
         onMistake: (data) => {
           if (runIdRef.current !== runId) return;
@@ -291,7 +311,7 @@ export function GuidedTraceStep({
           } else {
             setPhase('saved');
             setStatusText(
-              `Trace complete ✓ (${totalMistakes} ${totalMistakes === 1 ? 'mistake' : 'mistakes'})`
+              `Trace complete · ${totalMistakes} ${totalMistakes === 1 ? 'mistake' : 'mistakes'}`
             );
           }
         },
@@ -324,7 +344,9 @@ export function GuidedTraceStep({
         const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, 280, 180);
         if (Math.abs(nextSize - canvasSizeRef.current) < 4) return;
         canvasSizeRef.current = nextSize;
-        hostRef.current?.getWriter()?.updateDimensions({ width: nextSize, height: nextSize, padding: 16 });
+        hostRef.current
+          ?.getWriter()
+          ?.updateDimensions({ width: nextSize, height: nextSize, padding: 16 });
         setCanvasSize(nextSize);
       }, 120);
     });
@@ -404,7 +426,9 @@ export function GuidedTraceStep({
     const started = w.animateCharacter({
       onComplete: (res) => {
         if (res?.canceled || runIdRef.current !== runId || phase !== 'drawing') return;
-        setStatusText(kind === 'recall' ? 'Now write from memory.' : 'Your turn — trace each stroke.');
+        setStatusText(
+          kind === 'recall' ? 'Now write from memory.' : 'Your turn — trace each stroke.'
+        );
         startQuizRef.current(strokeIdxRef.current, getStrokeLeniency(pointerTypeRef.current));
       },
     });
@@ -427,35 +451,42 @@ export function GuidedTraceStep({
   }, []);
 
   return (
-    <div className="space-y-3">
-      <div className="text-center space-y-0.5">
-        <p className="font-mono text-xs sm:text-sm text-[var(--ink-muted)]">
+    <div className="space-y-4">
+      <div className="text-center space-y-1">
+        <p className="font-pinyin text-sm text-[var(--ink-secondary-text)]">
           {kind === 'recall' && phase !== 'saved' ? item.gloss : `${item.pinyin} · ${item.gloss}`}
         </p>
         <p
-          className="text-[0.6875rem] sm:text-xs font-medium text-[var(--ink-muted)]"
+          className="text-xs font-mono tabular-nums text-[var(--ink-muted)]"
+          role="status"
           aria-live="polite"
         >
-          {statusText || (strokeCount > 0 ? `${strokeCount} strokes` : 'Loading strokes…')}
+          {strokeCount > 0 && phase === 'drawing'
+            ? `Stroke ${Math.min(currentStrokeIdx + 1, strokeCount)} of ${strokeCount}`
+            : statusText || 'Loading strokes…'}
         </p>
       </div>
 
+      {/* Reserved square calligraphy writing pad */}
       <div
         ref={canvasBoxRef}
-        className="max-w-[260px] sm:max-w-[280px] w-full aspect-square mx-auto rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden relative shadow-[inset_0_1px_3px_rgba(31,30,28,0.05)]"
+        className="max-w-[260px] sm:max-w-[280px] w-full aspect-square mx-auto rounded-[16px] border border-[var(--border-strong)]/45 bg-[var(--canvas-paper)] overflow-hidden relative"
       >
         <svg
           viewBox="0 0 260 260"
           strokeDasharray="4 4"
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full pointer-events-none opacity-60"
+          className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
         >
-          <line x1="130" y1="0" x2="130" y2="260" stroke="var(--border)" strokeWidth="1" strokeDasharray="4 4" />
-          <line x1="0" y1="130" x2="260" y2="130" stroke="var(--border)" strokeWidth="1" strokeDasharray="4 4" />
-          <line x1="0" y1="0" x2="260" y2="260" stroke="var(--border)" strokeWidth="1" strokeDasharray="4 4" />
-          <line x1="260" y1="0" x2="0" y2="260" stroke="var(--border)" strokeWidth="1" strokeDasharray="4 4" />
+          <line x1="130" y1="0" x2="130" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+          <line x1="0" y1="130" x2="260" y2="130" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+          <line x1="0" y1="0" x2="260" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+          <line x1="260" y1="0" x2="0" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
         </svg>
-        <div ref={writerElRef} className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full" />
+        <div
+          ref={writerElRef}
+          className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
+        />
         <StrokeGuideOverlay
           medians={medians}
           strokeIndex={currentStrokeIdx}
@@ -466,141 +497,133 @@ export function GuidedTraceStep({
         {phase === 'load-error' && (
           <div
             role="alert"
-            className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[var(--bg)]/95 p-4 text-center"
+            className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[var(--canvas-paper)]/96 p-5 text-center"
           >
-            <AlertTriangle className="w-6 h-6 text-[var(--seal-text)]" aria-hidden="true" />
-            <p className="text-xs text-[var(--seal-text)] font-medium">
+            <AlertTriangle className="w-6 h-6 text-[var(--danger-text)]" aria-hidden="true" />
+            <p className="text-xs text-[var(--danger-text)] font-medium leading-relaxed">
               {errorMessage ?? 'Could not load stroke data for this character.'}
             </p>
             <div className="flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                onClick={handleReset}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold"
-              >
+              <Button variant="primary" size="sm" onClick={handleReset}>
                 Retry
-              </button>
-              <button
-                type="button"
-                onClick={onAdvance}
-                className="min-h-[44px] px-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)]"
-              >
+              </Button>
+              <Button variant="secondary" size="sm" onClick={onAdvance}>
                 Skip (no credit)
-              </button>
+              </Button>
             </div>
           </div>
         )}
       </div>
 
       {phase === 'drawing' && (
-        <div className="flex flex-wrap justify-center gap-2">
-          <button
-            type="button"
-            onClick={handleHintStroke}
-            className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--surface-muted)] transition-colors"
-          >
-            <Lightbulb className="w-4 h-4 text-[var(--accent-text)]" />
-            Hint Stroke
-          </button>
-          <button
-            type="button"
-            onClick={handleAnimate}
-            className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--surface-muted)] transition-colors"
-          >
-            <Play className="w-4 h-4 text-[var(--accent-text)]" />
-            Animate
-          </button>
-          <button
-            type="button"
-            aria-pressed={penOnly}
-            onClick={handleTogglePenOnly}
-            className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              penOnly
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                : 'border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)]'
-            }`}
-          >
-            <PenTool className="w-4 h-4" />
-            Pencil Only
-          </button>
-          <button
-            type="button"
-            onClick={handleReset}
-            className="min-h-[44px] px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--surface-muted)] transition-colors"
-          >
-            <RotateCcw className="w-4 h-4 text-[var(--ink-muted)]" />
-            Reset
-          </button>
-        </div>
+        <>
+          <p className="text-center text-xs text-[var(--ink-muted)]" aria-live="polite">
+            {statusText}
+          </p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={handleHintStroke}
+              className="min-h-[44px] px-3.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <Lightbulb className="w-4 h-4 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Hint</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAnimate}
+              className="min-h-[44px] px-3.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <Play className="w-4 h-4 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Animate</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={penOnly}
+              onClick={handleTogglePenOnly}
+              className={`min-h-[44px] px-3.5 rounded-[10px] border text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
+                penOnly
+                  ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              <PenTool className="w-4 h-4" aria-hidden="true" />
+              <span>Pencil Only</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleReset}
+              className="min-h-[44px] px-3.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <RotateCcw className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+          </div>
+        </>
       )}
 
       {phase === 'saving' && (
-        <div className="panel-reveal rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 flex items-center justify-center gap-2 text-sm text-[var(--ink-muted)]">
+        <div
+          role="status"
+          className="panel-reveal rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4 flex items-center justify-center gap-2.5 text-sm text-[var(--ink-muted)]"
+        >
           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
           <span>Saving writing progress…</span>
         </div>
       )}
 
       {phase === 'save-error' && (
-        <div
-          role="alert"
-          className="panel-reveal rounded-2xl border border-[var(--seal)] bg-[var(--seal-soft)] p-4 space-y-3"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-5 h-5 shrink-0 text-[var(--seal-text)]" aria-hidden="true" />
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-semibold text-[var(--seal-text)]">
-                Could not save writing progress
-              </p>
-              <p className="text-xs text-[var(--seal-text)]">
-                {errorMessage ?? 'Local storage write failed. Your character was not recorded.'}
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
+        <div className="panel-reveal space-y-3">
+          <InlineNotice tone="danger" title="Could not save writing progress">
+            {errorMessage ?? 'Local storage write failed. Your character was not recorded.'}
+          </InlineNotice>
+          <div className="grid grid-cols-2 gap-3">
+            <Button
+              variant="danger"
+              size="md"
+              fullWidth
               onClick={handleRetrySave}
-              className="min-h-[44px] rounded-xl bg-[var(--seal-fill)] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5"
+              leadingIcon={<RotateCcw className="w-4 h-4" />}
             >
-              <RotateCcw className="w-4 h-4" /> Retry save
-            </button>
-            <button
-              type="button"
-              onClick={onAdvance}
-              className="min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] inline-flex items-center justify-center gap-1.5"
-            >
+              Retry save
+            </Button>
+            <Button variant="secondary" size="md" fullWidth onClick={onAdvance}>
               Skip (unsaved)
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
       {phase === 'saved' && (
-        <div className="panel-reveal rounded-2xl border border-[var(--jade)] bg-[var(--jade-soft)] p-4 space-y-3">
-          <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="w-5 h-5 shrink-0 text-[var(--jade-text)]" />
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-semibold text-[var(--jade-text)]">
-                {kind === 'recall' ? 'Recall complete' : 'Trace complete'} · {mistakes}{' '}
-                {mistakes === 1 ? 'mistake' : 'mistakes'}
-                {kind === 'recall' ? ` · ${hintsUsed} ${hintsUsed === 1 ? 'hint' : 'hints'}` : ''}
-              </p>
-              {kind === 'recall' && savedInterval && (
-                <p className="text-xs text-[var(--jade-text)]">
-                  Writing FSRS · next in {savedInterval}
+        <div className="panel-reveal space-y-3">
+          <InlineNotice tone="success">
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[var(--jade-text)] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-[var(--jade-text)]">
+                  {kind === 'recall' ? 'Recall complete' : 'Trace complete'} · {mistakes}{' '}
+                  {mistakes === 1 ? 'mistake' : 'mistakes'}
+                  {kind === 'recall'
+                    ? ` · ${hintsUsed} ${hintsUsed === 1 ? 'hint' : 'hints'}`
+                    : ''}
                 </p>
-              )}
+                {kind === 'recall' && savedInterval && (
+                  <p className="text-xs text-[var(--ink-secondary-text)]">
+                    Writing FSRS · next in {savedInterval}
+                  </p>
+                )}
+              </div>
             </div>
-          </div>
-          <button
-            type="button"
+          </InlineNotice>
+          <Button
+            variant="primary"
+            size="lg"
+            fullWidth
             onClick={onAdvance}
-            className="w-full min-h-[48px] rounded-xl bg-[var(--jade-fill)] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors hover:opacity-95"
+            trailingIcon={<ArrowRight className="w-4 h-4" />}
           >
             Continue
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
       )}
     </div>

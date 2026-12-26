@@ -14,35 +14,39 @@ export function PwaUpdateBanner({ hasBottomPill = false }: PwaUpdateBannerProps)
 
   if (!needRefresh) return null;
 
+  // Stack cleanly above any measured active study dock or floating accessory.
+  // Never double-stack 5.25rem on top of an already-measured --floating-accessory-h.
   const bottomPosition = hasBottomPill
-    ? 'bottom-[calc(var(--mobile-nav-h)+var(--floating-accessory-h,0px)+5.25rem)] shell-desktop:bottom-[calc(5.75rem+var(--floating-accessory-h,0px)+var(--safe-bottom))]'
-    : 'bottom-[calc(var(--mobile-nav-h)+var(--floating-accessory-h,0px)+0.75rem)] shell-desktop:bottom-[calc(1.25rem+var(--floating-accessory-h,0px)+var(--safe-bottom))]';
+    ? 'bottom-[calc(var(--bottom-clearance)+var(--study-dock-h,0px)+max(var(--floating-accessory-h,0px),5.25rem)+var(--dock-gap))]'
+    : 'bottom-[calc(var(--bottom-clearance)+var(--study-dock-h,0px)+var(--floating-accessory-h,0px)+var(--dock-gap))]';
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className={`fixed ${bottomPosition} right-[calc(1rem+var(--safe-right))] left-[calc(var(--main-left-offset)+1rem)] sm:left-auto max-w-[min(24rem,calc(100vw-var(--main-left-offset)-var(--safe-right)-2rem))] z-50 rounded-2xl bg-[var(--ink)] text-[var(--bg)] shadow-[var(--shadow-popover)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-xs kb-open:hidden immersive:hidden toast-enter`}
+      className={`fixed ${bottomPosition} right-[calc(var(--page-gutter)+var(--safe-right))] left-[calc(var(--main-left-offset)+var(--page-gutter))] sm:left-auto w-auto sm:w-full max-w-[min(24rem,calc(100vw-var(--main-left-offset)-var(--safe-right)-2rem))] z-[var(--z-notice)] rounded-[16px] bg-[var(--surface-raised)] text-[var(--ink)] shadow-[var(--shadow-popover)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 text-[0.8125rem] kb-open:hidden immersive:hidden toast-enter`}
     >
-      <div className="flex-1">
-        <div className="font-semibold">Update ready for offline cache</div>
-        <div className="opacity-80 mt-0.5">Reload to get the latest study studio build.</div>
+      <div className="flex-1 min-w-0">
+        <div className="font-semibold text-[var(--ink)]">Update available</div>
+        <div className="text-xs text-[var(--ink-muted)] mt-0.5 leading-snug">
+          Reload when ready to use the latest offline build.
+        </div>
       </div>
       <button
         type="button"
         onClick={() => void updateServiceWorker(true)}
-        className="min-h-[44px] px-3.5 inline-flex items-center gap-1 rounded-lg bg-[var(--seal-fill)] text-white font-semibold shrink-0"
+        className="min-h-[44px] px-3.5 inline-flex items-center gap-1.5 rounded-[10px] bg-[var(--accent-fill)] text-[var(--ink-on-fill)] hover:bg-[var(--accent-hover)] text-xs font-semibold shrink-0 cursor-pointer"
       >
-        <RefreshCw className="w-3.5 h-3.5" />
+        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
         Update
       </button>
       <button
         type="button"
         onClick={() => setNeedRefresh(false)}
-        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg opacity-75 hover:opacity-100 shrink-0"
+        className="min-w-[44px] min-h-[44px] -mr-2 inline-flex items-center justify-center rounded-[10px] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] shrink-0 cursor-pointer"
         aria-label="Dismiss update notification"
       >
-        <X className="w-3.5 h-3.5" />
+        <X className="w-4 h-4" />
       </button>
     </div>
   );

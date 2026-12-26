@@ -62,7 +62,10 @@ export function ToneColoredPinyin({
   if (!clean) return null;
   if (!enabled || tones.length <= 1) {
     return (
-      <span className={`${enabled ? toneClass(tones[0] ?? 5, true) : ''} ${className}`.trim()}>
+      <span
+        lang="zh-Latn"
+        className={`font-pinyin ${enabled ? toneClass(tones[0] ?? 5, true) : ''} ${className}`.trim()}
+      >
         {clean}
       </span>
     );
@@ -75,16 +78,19 @@ export function ToneColoredPinyin({
 
   if (syllables.length <= 1) {
     return (
-      <span className={`${toneClass(tones[0] ?? 5, true)} ${className}`.trim()}>
+      <span lang="zh-Latn" className={`font-pinyin ${toneClass(tones[0] ?? 5, true)} ${className}`.trim()}>
         {clean}
       </span>
     );
   }
 
   return (
-    <span className={className}>
+    <span lang="zh-Latn" className={`font-pinyin ${className}`.trim()}>
       {syllables.map((syl, idx) => (
-        <span key={`${syl}-${idx}`} className={toneClass(tones[idx] ?? tones[tones.length - 1] ?? 5, true)}>
+        <span
+          key={`${syl}-${idx}`}
+          className={toneClass(tones[idx] ?? tones[tones.length - 1] ?? 5, true)}
+        >
           {idx > 0 ? separator : ''}
           {syl}
         </span>

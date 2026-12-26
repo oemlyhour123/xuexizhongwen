@@ -3,10 +3,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Lightbulb,
   Pencil,
   PenTool,
@@ -15,17 +11,34 @@ import {
   Play,
   RotateCcw,
   Save,
-  Sparkles,
   Trash2,
   Volume2,
 } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { handleRovingTabKeyDown } from '../components/AccessibleTabs.tsx';
 import { GuidedHanziSession } from '../components/GuidedHanziSession.tsx';
 import { LessonPicker } from '../components/LessonPicker.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { StrokeGuideOverlay } from '../components/StrokeGuideOverlay.tsx';
+import { resolveCanvasPalette } from '../components/StrokeQuizCanvas.tsx';
+import { CharacterRail } from '../components/study/CharacterRail.tsx';
 import { ToneColoredPinyin, ToneColoredWord } from '../components/ToneText.tsx';
+import {
+  Button,
+  DisclosureRow,
+  IconButton,
+  InlineNotice,
+  StatusLine,
+  StudySurface,
+} from '../components/ui/index.ts';
 import { BOOK5_LOOK_ALIKES, BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
 import {
   getHanziInLesson,
@@ -47,15 +60,14 @@ import {
   type PrereqStatusRecord,
   type ZaojuEntry,
 } from '../lib/db.ts';
-import { getWordExampleSentence, getWordPinyin, getWordTones } from '../lib/hanziWordSentences.ts';
+import type { StudyRecord } from '../lib/fsrs.ts';
 import {
   buildGuidedPracticeQueue,
   computeHanziMastery,
   type GuidedPracticeStep,
 } from '../lib/hanziGuidedPractice.ts';
-import { lintZaojuSentence } from '../lib/zaojuLinter.ts';
-import type { StudyRecord } from '../lib/fsrs.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
+import { getWordExampleSentence, getWordPinyin, getWordTones } from '../lib/hanziWordSentences.ts';
 import { createHanziWriterHost, type HanziWriterHost } from '../lib/hanziWriterHost.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
 import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
@@ -71,6 +83,7 @@ import {
   WRITING_PREFS_EVENT,
   type WritingHand,
 } from '../lib/strokeCalibration.ts';
+import { lintZaojuSentence } from '../lib/zaojuLinter.ts';
 import type { HanziItem, ToneNum } from '../types/curriculum.ts';
 
 type ContrastSubTab = 'lookalikes' | 'polyphones';
@@ -80,22 +93,13 @@ type LookAlikeFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4' | 'fina
 type PolyUnitFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4';
 
 const DRILL_STAGES: Array<{ id: DrillStage; label: string; short: string; hintAfter: number }> = [
-  { id: 'trace', label: '1. Trace 描红', short: 'Trace', hintAfter: 1 },
-  { id: 'ghost', label: '2. Ghost 半临', short: 'Ghost', hintAfter: 2 },
-  { id: 'recall', label: '3. Recall 默写', short: 'Recall', hintAfter: 3 },
+  { id: 'trace', label: 'Trace', short: 'Trace', hintAfter: 1 },
+  { id: 'ghost', label: 'Ghost', short: 'Ghost', hintAfter: 2 },
+  { id: 'recall', label: 'Recall', short: 'Recall', hintAfter: 3 },
 ];
 
 function getCanvasHexPalette(isDark: boolean) {
-  return {
-    stroke: isDark ? '#F2EDE4' : '#1F1E1C',
-    radical: isDark ? '#F09080' : '#B83B28',
-    radicalHighlight: isDark ? '#FF8B7A' : '#B83B28',
-    phoneticHighlight: isDark ? '#66C4A8' : '#2E6F5E',
-    dimmed: isDark ? '#3D3830' : '#DED6C8',
-    traceOutline: isDark ? '#4A443B' : '#C8BEB0',
-    ghostOutline: isDark ? '#2C2823' : '#E8E1D5',
-    drawing: isDark ? '#66C4A8' : '#2E6F5E',
-  };
+  return resolveCanvasPalette(isDark);
 }
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
@@ -120,7 +124,7 @@ function renderHighlightedContext(sentence: string, targetChar: string, tone: nu
     <Fragment key={idx}>
       {part}
       {idx < parts.length - 1 && (
-        <span className={`tone-${tone} font-semibold bg-[var(--accent-soft)] px-1 rounded`}>
+        <span className={`tone-${tone} font-semibold bg-[var(--surface-selected)] px-1 rounded-[4px]`}>
           {targetChar}
         </span>
       )}
@@ -140,7 +144,7 @@ function renderHighlightedWord(
     <Fragment key={idx}>
       {part}
       {idx < parts.length - 1 && (
-        <span className="font-semibold bg-[var(--accent-soft)] px-1 rounded">
+        <span className="font-semibold bg-[var(--surface-selected)] px-1 rounded-[4px]">
           <ToneColoredWord text={word} tones={tones} enabled={toneColors} />
         </span>
       )}
@@ -236,8 +240,8 @@ export function HanziLabPage({
 
   // Focused low-scroll workspace: mobile pane tabs + per-word example sentence preview
   const [workspaceTab, setWorkspaceTab] = useState<'write' | 'details' | 'preview'>('write');
-  const [desktopRightTab, setDesktopRightTab] = useState<"preview" | "details">("preview");
-  const [contrastView, setContrastView] = useState<"quiz" | "reference">("quiz");
+  const [desktopRightTab, setDesktopRightTab] = useState<'preview' | 'details'>('preview');
+  const [contrastView, setContrastView] = useState<'quiz' | 'reference'>('quiz');
   const [previewWord, setPreviewWord] = useState<string>(() => {
     const lesson = getLessonById(initialLessonId);
     const seed =
@@ -420,7 +424,7 @@ export function HanziLabPage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [labView, stepLessonChar, guidedSteps]);
 
-  // Signal immersive Focus Mode to App shell while Guided Practice is active (F-29).
+  // Signal immersive Focus Mode to App shell while Guided Practice is active.
   useEffect(() => {
     onFocusModeChange?.(guidedSteps !== null);
     return () => onFocusModeChange?.(false);
@@ -565,7 +569,7 @@ export function HanziLabPage({
     else void writerRef.current.hideOutline();
   }, [showOutline]);
 
-  // Interactive radical & component stroke highlighting (resolved hex strings only!)
+  // Interactive radical & component stroke highlighting via resolved CSS token colors
   const activeComponentIdx = hoveredComponentIdx ?? pinnedComponentIdx;
   useEffect(() => {
     const w = writerRef.current;
@@ -704,7 +708,7 @@ export function HanziLabPage({
     quizActiveRef.current = false;
     setQuizActive(false);
     setShowStrokeGuideHint(false);
-    setStrokeStatus('Animating stroke order...');
+    setStrokeStatus('Animating stroke order…');
     w.animateCharacter({
       onComplete: () => setStrokeStatus('Stroke animation complete.'),
     });
@@ -728,8 +732,6 @@ export function HanziLabPage({
       setDrillStage(stage);
       activeDrillStageRef.current = stage;
       applyStageAppearance(stage);
-      // Only reset Recall hint count on a fresh stage start — mid-char recalibration
-      // (startStrokeNum > 0) must preserve both hint count and stroke progress.
       if (stage === 'recall' && startStrokeNum === 0) {
         stageHintsRef.current = 0;
       }
@@ -744,10 +746,10 @@ export function HanziLabPage({
       if (startStrokeNum === 0) {
         setStrokeStatus(
           stage === 'trace'
-            ? 'Stage 1 · Trace 描红 — follow the clear outline'
+            ? 'Trace — follow the guided outline'
             : stage === 'ghost'
-              ? 'Stage 2 · Ghost 半临 — follow the faint ghost guide'
-              : 'Stage 3 · Recall 默写 — write from memory'
+              ? 'Ghost — follow the faint scaffold'
+              : 'Recall — write from memory'
         );
       }
       const sessionAtStart = charSessionRef.current;
@@ -762,7 +764,7 @@ export function HanziLabPage({
           setCurrentStrokeIdx(data.strokeNum + 1);
           setShowStrokeGuideHint(false);
           setStrokeStatus(
-            `${stageMeta.short}: stroke ${data.strokeNum + 1} ✓ (${data.strokesRemaining} left)`
+            `${stageMeta.short}: stroke ${data.strokeNum + 1} (${data.strokesRemaining} left)`
           );
         },
         onMistake: (data) => {
@@ -781,13 +783,17 @@ export function HanziLabPage({
           }));
 
           if (stage === 'trace') {
-            setStrokeStatus(`Trace complete (${summary.totalMistakes} misses) → advancing to Ghost…`);
+            setStrokeStatus(
+              `Trace complete (${summary.totalMistakes} misses) → advancing to Ghost…`
+            );
             stageAdvanceTimerRef.current = window.setTimeout(() => {
               if (charSessionRef.current !== sessionAtStart) return;
               startStageQuiz('ghost');
             }, 450);
           } else if (stage === 'ghost') {
-            setStrokeStatus(`Ghost complete (${summary.totalMistakes} misses) → advancing to Recall…`);
+            setStrokeStatus(
+              `Ghost complete (${summary.totalMistakes} misses) → advancing to Recall…`
+            );
             stageAdvanceTimerRef.current = window.setTimeout(() => {
               if (charSessionRef.current !== sessionAtStart) return;
               startStageQuiz('recall');
@@ -805,7 +811,7 @@ export function HanziLabPage({
             if (charSessionRef.current !== sessionAtStart) return;
             setStageSavedMsg(`Saved to Writing FSRS · next in ${res.nextInterval}`);
             setStrokeStatus(
-              `Recall done! “${summary.character}” with ${formatCount(summary.totalMistakes)} ${
+              `Recall done · “${summary.character}” with ${formatCount(summary.totalMistakes)} ${
                 summary.totalMistakes === 1 ? 'mistake' : 'mistakes'
               }.`
             );
@@ -822,9 +828,6 @@ export function HanziLabPage({
   );
 
   // Capture-phase palm rejection + live pointer-type recalibration (Apple Pencil / finger / mouse).
-  // hanzi-writer listens to touchstart/mousedown (not pointerdown), so intercept all three on
-  // the canvas box before the event can reach the SVG. Recalibrating restarts the active stage
-  // quiz at the current stroke index so mid-character progress is preserved.
   useEffect(() => {
     if (labView !== 'stroke') return;
     const box = canvasBoxRef.current;
@@ -872,8 +875,7 @@ export function HanziLabPage({
     };
   }, [labView, startStageQuiz]);
 
-  // Live canvas sizing (P2-08): debounce wrapper-box resizes and resize the hanzi-writer SVG
-  // when the size delta is >= 4px (iPad rotation, Split View, Stage Manager, sidebar collapse).
+  // Live canvas sizing: debounce wrapper-box resizes and resize the hanzi-writer SVG live.
   useEffect(() => {
     if (labView !== 'stroke') return;
     const box = canvasBoxRef.current;
@@ -922,71 +924,6 @@ export function HanziLabPage({
     startStageQuiz(stage);
   };
 
-  const renderLessonCharTile = (h: HanziItem, layout: 'mobile' | 'rail') => {
-    const active = activeItem.char === h.char;
-    const lexId = getHanziLexemeId(h);
-    const rec = recordMap.get(lexId);
-    const readMastered = (rec?.fsrsCard.stability ?? 0) >= 2;
-    const mastery = computeHanziMastery(rec, drillStagesDone[h.char]);
-    const mastered = mastery.tier === 'mastered';
-    const learning = mastery.tier === 'learning';
-    return (
-      <button
-        key={`${layout}-${lexId}`}
-        type="button"
-        onClick={() => {
-          setSelectedChar(h.char);
-          onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
-        }}
-        aria-pressed={active}
-        aria-label={`${h.char} ${h.pinyin}${mastered ? ', writing mastered' : learning ? ', in progress' : ''}${readMastered ? ', read mastered' : ''}`}
-        className={`relative rounded-xl border text-center transition-colors ${
-          layout === 'mobile' ? 'min-w-[54px] min-h-[44px] px-2 py-1.5 shrink-0' : 'w-full min-h-[44px] px-1.5 py-1.5'
-        } ${
-          active
-            ? 'bg-[var(--seal-soft)] border-[var(--seal)]'
-            : mastered
-              ? 'bg-[var(--mastery-gold-soft)] border-[var(--mastery-gold-border)]'
-              : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
-        }`}
-      >
-        <div
-          className={`font-hanzi leading-none ${
-            layout === 'mobile' ? 'text-2xl' : 'text-xl'
-          } ${
-            settings.toneColors
-              ? `tone-${h.tone}`
-              : mastered
-                ? 'text-[var(--mastery-gold-text)]'
-                : ''
-          }`}
-        >
-          {h.char}
-        </div>
-        <div className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-0.5 truncate">
-          {h.pinyin}
-        </div>
-        <span
-          aria-hidden="true"
-          className="mt-1.5 block h-1.5 w-full rounded-full bg-[var(--border)]/70 overflow-hidden"
-        >
-          <span
-            className={`block h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out)] motion-reduce:transition-none ${
-              mastered
-                ? 'bg-[var(--mastery-gold)]'
-                : learning
-                  ? 'bg-[var(--jade)]'
-                  : 'bg-transparent'
-            }`}
-            style={{
-              transform: `scaleX(${mastery.progress > 0 ? Math.max(0.14, mastery.progress) : 0})`,
-            }}
-          />
-        </span>
-      </button>
-    );
-  };
-
   const handleStartGuidedPractice = () => {
     if (stageAdvanceTimerRef.current !== null) {
       window.clearTimeout(stageAdvanceTimerRef.current);
@@ -1017,7 +954,7 @@ export function HanziLabPage({
         }
         w.highlightStroke(targetIdx);
         setShowStrokeGuideHint(true);
-        setStrokeStatus('Hinting next stroke...');
+        setStrokeStatus('Hinting next stroke…');
       }
       return;
     }
@@ -1108,9 +1045,7 @@ export function HanziLabPage({
 
   const polyQuizItems = useMemo(
     () =>
-      filteredPolyphones.flatMap((poly) =>
-        poly.readings.map((reading) => ({ poly, reading }))
-      ),
+      filteredPolyphones.flatMap((poly) => poly.readings.map((reading) => ({ poly, reading }))),
     [filteredPolyphones]
   );
   const currentPolyQ = polyQuizItems[polyQuizIdx % Math.max(1, polyQuizItems.length)];
@@ -1125,23 +1060,23 @@ export function HanziLabPage({
   };
 
   const renderPreviewPanel = () => (
-    <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
+    <StudySurface padding="md" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">读一读 Preview (以字组词)</h3>
+        <h3 className="text-sm font-semibold text-[var(--ink)]">读一读 · Words &amp; Example</h3>
         <button
           type="button"
           onClick={() => {
             setLabView('wordweb');
             onStateChange?.({ mode: 'lesson', lessonId, char: activeItem.char });
           }}
-          className="min-h-[44px] px-3 rounded-lg text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)] transition-colors"
+          className="min-h-[44px] px-3 rounded-[10px] text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--surface-selected)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
         >
-          Open Word-Web
+          Open Word Web
         </button>
       </div>
 
-      {/* Per-word preview chips */}
-      <div className="flex flex-wrap gap-2">
+      {/* Compound selector chips */}
+      <div className="flex flex-wrap gap-1.5">
         {previewPlanWords.map((word) => {
           const comp = activeItem.compounds.find((c) => c.word === word);
           const tones: ToneNum[] =
@@ -1153,10 +1088,11 @@ export function HanziLabPage({
               type="button"
               onClick={() => handleSelectPreviewWord(word)}
               aria-pressed={selected}
-              className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-sm font-hanzi font-semibold transition-colors ${
+              lang="zh-Hans"
+              className={`min-h-[44px] px-3 py-1.5 rounded-[10px] border text-sm font-hanzi font-semibold transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
                 selected
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
+                  ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)]'
+                  : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--border-strong)]'
               }`}
             >
               <ToneColoredWord text={word} tones={tones} enabled={settings.toneColors} />
@@ -1166,52 +1102,49 @@ export function HanziLabPage({
       </div>
 
       {/* Selected word + authentic example sentence */}
-      <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3.5 space-y-2">
+      <div className="pt-3 border-t border-[var(--divider)] space-y-2.5">
         <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="font-hanzi text-2xl font-bold leading-tight">
+          <div className="min-w-0 space-y-0.5">
+            <div lang="zh-Hans" className="font-hanzi text-2xl font-semibold leading-tight">
               <ToneColoredWord
                 text={previewTarget}
                 tones={previewTones}
                 enabled={settings.toneColors}
               />
             </div>
-            <div className="font-mono text-xs text-[var(--accent-text)] mt-1">
+            <div className="text-sm text-[var(--ink-secondary-text)]">
               <ToneColoredPinyin
-            pinyin={previewPinyin}
-            tones={previewTones}
-            text={previewTarget}
-            enabled={settings.toneColors}
-          />
+                pinyin={previewPinyin}
+                tones={previewTones}
+                text={previewTarget}
+                enabled={settings.toneColors}
+              />
               {previewGloss ? ` · ${previewGloss}` : ''}
             </div>
           </div>
-          <button
-            type="button"
+          <IconButton
+            label={`Hear ${previewTarget}`}
+            variant="secondary"
             onClick={() => handlePlayWord(previewTarget)}
-            aria-label={`Hear ${previewTarget}`}
-            className="min-h-[44px] min-w-[44px] shrink-0 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] inline-flex items-center justify-center hover:bg-[var(--surface-muted)] transition-colors"
           >
-            <Volume2 className="w-4 h-4" />
-          </button>
+            <Volume2 className="w-4 h-4 text-[var(--accent-text)]" />
+          </IconButton>
         </div>
 
         {previewSentence ? (
-          <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
+          <div className="space-y-1.5 pt-2.5 border-t border-[var(--divider)]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[0.6875rem] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
-                Example sentence
-              </span>
+              <span className="text-xs font-medium text-[var(--ink-muted)]">Example sentence</span>
               <button
                 type="button"
                 onClick={() => handlePlayWord(previewSentence.sentence)}
-                className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 hover:bg-[var(--accent-soft)] transition-colors"
+                className="min-h-[44px] px-2.5 rounded-[10px] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 hover:bg-[var(--surface-selected)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
               >
-                <Volume2 className="w-3.5 h-3.5" />
-                Hear sentence
+                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Hear sentence</span>
               </button>
             </div>
-            <p className="font-hanzi text-base leading-relaxed text-[var(--ink)]">
+            <p lang="zh-Hans" className="font-hanzi text-base leading-[var(--leading-chinese)] text-[var(--ink)]">
               {renderHighlightedWord(
                 previewSentence.sentence,
                 previewSentence.word,
@@ -1220,28 +1153,36 @@ export function HanziLabPage({
               )}
             </p>
             {previewSentence.sentencePinyin && (
-              <p className="font-mono text-[0.6875rem] leading-relaxed text-[var(--ink-muted)]">
+              <p lang="zh-Latn" className="font-pinyin text-xs leading-relaxed text-[var(--ink-muted)]">
                 {previewSentence.sentencePinyin}
               </p>
             )}
             {previewSentence.translation && (
-              <p className="text-xs text-[var(--ink-muted)]">{previewSentence.translation}</p>
+              <p className="text-xs text-[var(--ink-secondary-text)] leading-relaxed">
+                {previewSentence.translation}
+              </p>
             )}
           </div>
         ) : (
-          <p className="text-xs text-[var(--ink-muted)] pt-2 border-t border-[var(--border)]">
+          <p className="text-xs text-[var(--ink-muted)] pt-2 border-t border-[var(--divider)]">
             No example sentence available for “{previewTarget}” yet.
           </p>
         )}
       </div>
 
-      {/* Inline zaoju composer with linter feedback */}
-      <form onSubmit={handleSavePreviewZaoju} className="pt-3 border-t border-[var(--border)] space-y-2">
+      {/* Inline 造句 composer with live linter feedback */}
+      <form
+        onSubmit={handleSavePreviewZaoju}
+        data-zaoju-composer="true"
+        className="pt-3.5 border-t border-[var(--divider)] space-y-2.5"
+      >
         <div className="flex items-center justify-between gap-2 text-xs">
-          <label htmlFor="hanzi-preview-zaoju-input" className="font-semibold">
-            造句 Make a sentence with “{previewTarget}”
+          <label htmlFor="hanzi-preview-zaoju-input" className="font-semibold text-[var(--ink)]">
+            造句 · Make a sentence with “{previewTarget}”
           </label>
-          <span className="text-[var(--ink-muted)]">{zaojuDraft.trim().length} chars</span>
+          <span className="text-[var(--ink-muted)] tabular-nums">
+            {zaojuDraft.trim().length} chars
+          </span>
         </div>
         <div className="flex gap-2">
           <input
@@ -1260,27 +1201,31 @@ export function HanziLabPage({
             autoCorrect="off"
             spellCheck={false}
             autoComplete="off"
-            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-base"
+            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)]"
           />
-          <button
+          <Button
             type="submit"
-            disabled={zaojuSaving}
-            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+            variant="primary"
+            size="sm"
+            busy={zaojuSaving}
+            busyLabel="Saving…"
+            leadingIcon={<Save className="w-3.5 h-3.5" />}
           >
-            <Save className="w-3.5 h-3.5 shrink-0" />
-            {zaojuSaving ? 'Saving…' : 'Save'}
-          </button>
+            Save
+          </Button>
         </div>
         {previewLiveIssues.length > 0 && (
           <ul className="space-y-1">
             {previewLiveIssues.slice(0, 3).map((issue, idx) => (
               <li
                 key={`${issue.ruleId}-${idx}`}
-                className={`text-[0.6875rem] leading-snug flex items-start gap-1.5 ${
-                  issue.severity === 'error' ? 'text-[var(--seal-text)]' : 'text-[var(--amber-text)]'
+                className={`text-xs leading-snug flex items-start gap-1.5 ${
+                  issue.severity === 'error'
+                    ? 'text-[var(--danger-text)]'
+                    : 'text-[var(--amber-text)]'
                 }`}
               >
-                <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
                   <strong>{issue.span}</strong> {issue.message}
                   {issue.suggestion ? ` → ${issue.suggestion}` : ''}
@@ -1290,97 +1235,86 @@ export function HanziLabPage({
           </ul>
         )}
         {zaojuFeedback && (
-          <div
-            className={`text-xs font-medium flex items-center gap-1.5 ${
-              zaojuFeedback.ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
-            }`}
-          >
-            {zaojuFeedback.ok ? (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            )}
-            {zaojuFeedback.msg}
-          </div>
+          <StatusLine
+            tone={zaojuFeedback.ok ? 'success' : 'danger'}
+            message={zaojuFeedback.msg}
+          />
         )}
       </form>
 
-      {/* Existing saved zaoju entries for this character / words */}
+      {/* Saved 造句 entries for this character */}
       {previewZaojuEntries.length > 0 && (
-        <div className="pt-3 border-t border-[var(--border)] space-y-2">
+        <div className="pt-3.5 border-t border-[var(--divider)] space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold">Saved 造句 for {activeItem.char}</span>
-            <span className="text-[var(--ink-muted)]">{formatCount(previewZaojuEntries.length)}</span>
+            <span className="font-semibold text-[var(--ink)]">
+              Saved 造句 for {activeItem.char}
+            </span>
+            <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+              {formatCount(previewZaojuEntries.length)}
+            </span>
           </div>
-          <ul className="space-y-2">
+          <ul className="divide-y divide-[var(--divider)] border-t border-[var(--divider)]">
             {previewZaojuEntries.slice(0, 6).map((entry) => {
               const entryErrors = (entry.lintIssues ?? []).filter((i) => i.severity === 'error');
               return (
                 <li
                   key={entry.id ?? entry.clientId ?? entry.createdAt}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 space-y-1.5"
+                  className="py-2.5 space-y-1.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-semibold text-[var(--ink-muted)] mr-1.5">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-[6px] bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)] mr-2">
                         {entry.targetWord}
                       </span>
-                      <span className="font-hanzi text-sm text-[var(--ink)] break-words">
+                      <span lang="zh-Hans" className="font-hanzi text-sm text-[var(--ink)] break-words">
                         {entry.input}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <IconButton
+                        label={`Hear saved sentence: ${entry.input}`}
+                        variant="quiet"
                         onClick={() => handlePlayWord(entry.input)}
-                        aria-label={`Hear saved sentence: ${entry.input}`}
-                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--accent-text)] transition-colors"
                       >
                         <Volume2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
+                      </IconButton>
+                      <IconButton
+                        label={entry.pinnedToFsrs ? 'Unpin from FSRS' : 'Pin to FSRS'}
+                        variant="quiet"
+                        active={Boolean(entry.pinnedToFsrs)}
                         onClick={() => void handleTogglePinPreviewZaoju(entry)}
-                        aria-pressed={Boolean(entry.pinnedToFsrs)}
-                        aria-label={entry.pinnedToFsrs ? 'Unpin from FSRS' : 'Pin to FSRS'}
-                        title={entry.pinnedToFsrs ? 'Unpin from FSRS' : 'Pin to FSRS'}
-                        className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border transition-colors ${
-                          entry.pinnedToFsrs
-                            ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-                            : 'border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                        }`}
                       >
                         {entry.pinnedToFsrs ? (
                           <PinOff className="w-3.5 h-3.5" />
                         ) : (
                           <Pin className="w-3.5 h-3.5" />
                         )}
-                      </button>
-                      <button
-                        type="button"
+                      </IconButton>
+                      <IconButton
+                        label="Delete sentence"
+                        variant="quiet"
                         onClick={() => void handleDeletePreviewZaoju(entry)}
-                        aria-label="Delete sentence"
-                        title="Delete sentence"
-                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--seal-text)] transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      </IconButton>
                     </div>
                   </div>
-                  {entryErrors.length > 0 ? (
-                    <p className="text-[0.6875rem] text-[var(--seal-text)]">
-                      {entryErrors[0].message}
-                    </p>
-                  ) : (
-                    <p className="text-[0.6875rem] text-[var(--jade-text)]">Clean sentence ✓</p>
-                  )}
+                  <p
+                    className={`text-xs ${
+                      entryErrors.length > 0
+                        ? 'text-[var(--danger-text)]'
+                        : 'text-[var(--jade-text)]'
+                    }`}
+                  >
+                    {entryErrors.length > 0 ? entryErrors[0].message : 'Clean sentence'}
+                  </p>
                 </li>
               );
             })}
           </ul>
         </div>
       )}
-    </div>
+    </StudySurface>
   );
 
   return (
@@ -1399,1536 +1333,1498 @@ export function HanziLabPage({
         />
       )}
       <div className={guidedSteps ? 'hidden' : 'space-y-5'}>
-      {/* Top 3-Way Segmented Mode & Lesson Switcher */}
-      <LessonPicker
-        compact={labView === 'stroke'}
-        selectedLessonId={lessonId}
-        onSelectLesson={(id) => {
-          const l = getLessonById(id);
-          const firstChar = l.hanzi[0]?.char ?? '超';
-          setLessonId(id);
-          setSelectedChar(firstChar);
-          setWorkspaceTab('write');
-          setLabView((prev) => (prev === 'wordweb' ? 'wordweb' : 'stroke'));
-          onStateChange?.({ lessonId: id, char: firstChar, mode: 'lesson' });
-        }}
-        rightSlot={
-          <div
-            role="tablist"
-            aria-label="Hanzi Lab modes"
-            onKeyDown={(e) =>
-              handleRovingTabKeyDown(e, ['stroke', 'wordweb', 'contrast'], labView, (id) => {
-                const next = id as LabView;
-                setLabView(next);
-                if (next === 'contrast') {
-                  onStateChange?.({ mode: 'contrast', contrastSubTab });
-                } else {
-                  onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
-                }
-              })
-            }
-            className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] grid grid-cols-3 gap-1 w-full sm:w-auto"
-          >
-            {(
-              [
-                {
-                  id: 'stroke' as const,
-                  label: 'Stroke Lab (写一写)',
-                  display: (
-                    <>
-                      <span>Stroke Lab</span>
-                      <span className="hidden sm:inline"> (写一写)</span>
-                    </>
-                  ),
-                  onSelect: () => {
-                    setLabView('stroke');
-                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
-                  },
-                },
-                {
-                  id: 'wordweb' as const,
-                  label: 'Word-Web (读一读)',
-                  display: (
-                    <>
-                      <span>Word-Web</span>
-                      <span className="hidden sm:inline"> (读一读)</span>
-                    </>
-                  ),
-                  onSelect: () => {
-                    setLabView('wordweb');
-                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
-                  },
-                },
-                {
-                  id: 'contrast' as const,
-                  label: 'Contrast Trainer (比一比 & 多音字)',
-                  display: (
-                    <>
-                      <span>Contrast</span>
-                      <span className="hidden sm:inline"> Trainer (比一比 &amp; 多音字)</span>
-                    </>
-                  ),
-                  onSelect: () => {
-                    setLabView('contrast');
-                    onStateChange?.({
-                      mode: 'contrast',
-                      contrastSubTab,
-                      lessonId,
-                      char: activeItem?.char,
-                    });
-                  },
-                },
-              ] as const
-            ).map((tab) => {
-              const active = labView === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-label={tab.label}
-                  onClick={tab.onSelect}
-                  className={`min-h-[44px] rounded-lg text-xs px-2 sm:px-3 py-1.5 leading-tight transition-colors inline-flex items-center justify-center text-center ${
-                    active
-                      ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
-                  }`}
-                >
-                  {tab.display}
-                </button>
-              );
-            })}
-          </div>
-        }
-      />
-
-      {labView === 'contrast' ? (
-        <div className="space-y-5">
-          {/* Calm Apple HIG Segmented Sub-Tab Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Lesson picker & 3-way mode switcher */}
+        <LessonPicker
+          compact={labView === 'stroke'}
+          selectedLessonId={lessonId}
+          onSelectLesson={(id) => {
+            const l = getLessonById(id);
+            const firstChar = l.hanzi[0]?.char ?? '超';
+            setLessonId(id);
+            setSelectedChar(firstChar);
+            setWorkspaceTab('write');
+            setLabView((prev) => (prev === 'wordweb' ? 'wordweb' : 'stroke'));
+            onStateChange?.({ lessonId: id, char: firstChar, mode: 'lesson' });
+          }}
+          rightSlot={
             <div
               role="tablist"
-              aria-label="Contrast Trainer sections"
-              className="bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)] inline-grid grid-cols-2 gap-1"
+              aria-label="Hanzi Lab modes"
+              onKeyDown={(e) =>
+                handleRovingTabKeyDown(e, ['stroke', 'wordweb', 'contrast'], labView, (id) => {
+                  const next = id as LabView;
+                  setLabView(next);
+                  if (next === 'contrast') {
+                    onStateChange?.({ mode: 'contrast', contrastSubTab });
+                  } else {
+                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+                  }
+                })
+              }
+              className="bg-[var(--surface-muted)] p-1 rounded-[12px] border border-[var(--border)] grid grid-cols-3 gap-1 w-full sm:w-auto"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={contrastSubTab === 'lookalikes'}
-                onClick={() => {
-                  setContrastSubTab('lookalikes');
-                  onStateChange?.({ mode: 'contrast', contrastSubTab: 'lookalikes' });
-                }}
-                className={`min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs leading-tight transition-colors ${
-                  contrastSubTab === 'lookalikes'
-                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
-                }`}
-              >
-                比一比 Look-Alikes ({formatCount(BOOK5_LOOK_ALIKES.length)} pairs)
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={contrastSubTab === 'polyphones'}
-                onClick={() => {
-                  setContrastSubTab('polyphones');
-                  onStateChange?.({ mode: 'contrast', contrastSubTab: 'polyphones' });
-                }}
-                className={`min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs leading-tight transition-colors ${
-                  contrastSubTab === 'polyphones'
-                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
-                }`}
-              >
-                多音字 Polyphones ({formatCount(BOOK5_POLYPHONES.length)} chars)
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setLabView('stroke');
-                onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
-              }}
-              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-subtle)] text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Stroke Lab
-            </button>
-          </div>
-
-          {/* Focus switcher: Quick Quiz vs Reference Cards */}
-          <div
-            role="tablist"
-            aria-label="Contrast Trainer view"
-            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] sm:inline-grid sm:min-w-[320px]"
-          >
-            {(
-              [
-                { id: 'quiz', label: 'Quick Quiz' },
-                { id: 'reference', label: 'Reference Cards' },
-              ] as const
-            ).map((view) => {
-              const active = contrastView === view.id;
-              return (
-                <button
-                  key={view.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setContrastView(view.id)}
-                  className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors ${
-                    active
-                      ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
-                  }`}
-                >
-                  {view.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {contrastSubTab === 'lookalikes' ? (
-            <div className="space-y-5">
-              {/* Unit Filter Pills */}
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { id: 'all', label: `All Pairs (${formatCount(BOOK5_LOOK_ALIKES.length)})` },
-                    { id: 'unit-1', label: 'Unit 1' },
-                    { id: 'unit-2', label: 'Unit 2' },
-                    { id: 'unit-3', label: 'Unit 3' },
-                    { id: 'unit-4', label: 'Unit 4' },
-                    { id: 'final', label: '总练习 Final' },
-                  ] as const
-                ).map((f) => (
+              {(
+                [
+                  {
+                    id: 'stroke' as const,
+                    label: 'Stroke Lab (写一写)',
+                    display: 'Stroke Lab',
+                    onSelect: () => {
+                      setLabView('stroke');
+                      onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+                    },
+                  },
+                  {
+                    id: 'wordweb' as const,
+                    label: 'Word-Web (读一读)',
+                    display: 'Word Web',
+                    onSelect: () => {
+                      setLabView('wordweb');
+                      onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+                    },
+                  },
+                  {
+                    id: 'contrast' as const,
+                    label: 'Contrast Trainer (比一比 & 多音字)',
+                    display: 'Contrast',
+                    onSelect: () => {
+                      setLabView('contrast');
+                      onStateChange?.({
+                        mode: 'contrast',
+                        contrastSubTab,
+                        lessonId,
+                        char: activeItem?.char,
+                      });
+                    },
+                  },
+                ] as const
+              ).map((tab) => {
+                const active = labView === tab.id;
+                return (
                   <button
-                    key={f.id}
+                    key={tab.id}
                     type="button"
-                    onClick={() => {
-                      setLookAlikeUnitFilter(f.id);
-                      setContrastQuizIdx(0);
-                      setContrastChoice(null);
-                    }}
-                    className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                      lookAlikeUnitFilter === f.id
-                        ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
-                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
+                    role="tab"
+                    aria-selected={active}
+                    aria-label={tab.label}
+                    onClick={tab.onSelect}
+                    className={`min-h-[44px] rounded-[9px] text-xs px-3 py-1.5 leading-tight transition-colors duration-[var(--dur-fast)] inline-flex items-center justify-center text-center whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
+                      active
+                        ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium border border-transparent'
                     }`}
                   >
-                    {f.label}
+                    {tab.display}
                   </button>
-                ))}
+                );
+              })}
+            </div>
+          }
+        />
+
+        {labView === 'contrast' ? (
+          <div className="space-y-5">
+            {/* Contrast Trainer header & sub-tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--divider)] pb-3">
+              <div
+                role="tablist"
+                aria-label="Contrast Trainer sections"
+                className="bg-[var(--surface-muted)] p-1 rounded-[12px] border border-[var(--border)] inline-grid grid-cols-2 gap-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={contrastSubTab === 'lookalikes'}
+                  onClick={() => {
+                    setContrastSubTab('lookalikes');
+                    onStateChange?.({ mode: 'contrast', contrastSubTab: 'lookalikes' });
+                  }}
+                  className={`min-h-[44px] px-3.5 py-1.5 rounded-[9px] text-xs leading-tight transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                    contrastSubTab === 'lookalikes'
+                      ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium border border-transparent'
+                  }`}
+                >
+                  比一比 Look-Alikes ({formatCount(BOOK5_LOOK_ALIKES.length)})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={contrastSubTab === 'polyphones'}
+                  onClick={() => {
+                    setContrastSubTab('polyphones');
+                    onStateChange?.({ mode: 'contrast', contrastSubTab: 'polyphones' });
+                  }}
+                  className={`min-h-[44px] px-3.5 py-1.5 rounded-[9px] text-xs leading-tight transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                    contrastSubTab === 'polyphones'
+                      ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium border border-transparent'
+                  }`}
+                >
+                  多音字 Polyphones ({formatCount(BOOK5_POLYPHONES.length)})
+                </button>
               </div>
 
-              {/* Contrast Discrimination Quiz */}
-              <div className={contrastView === 'quiz' ? '' : 'hidden'}>
-              {currentContrastQ && (
-                <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-semibold">比一比 Rapid Discrimination Check</h2>
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        Pick the exact character based on semantic radical &amp; meaning across Book 5 pairs.
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-[var(--ink-muted)] shrink-0">
-                      {(contrastQuizIdx % contrastItems.length) + 1} / {contrastItems.length}
-                    </span>
-                  </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setLabView('stroke');
+                  onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
+                }}
+                leadingIcon={<ArrowLeft className="w-3.5 h-3.5" />}
+              >
+                Back to Stroke Lab
+              </Button>
+            </div>
 
-                  <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                      <div className="text-xs text-[var(--ink-muted)]">
-                        Target Word / Meaning ({formatUnitLabel(currentContrastQ.pair.unitId)})
-                      </div>
-                      <div className="text-lg font-bold mt-1">
-                        {currentContrastQ.pinyin} —{' '}
-                        <span className="text-[var(--seal-text)]">{currentContrastQ.gloss}</span>
-                      </div>
-                      <div className="text-xs text-[var(--ink-muted)] mt-1">
-                        Sample phrase:{' '}
-                        <span className="font-medium font-hanzi text-[var(--ink)]">
-                          {currentContrastQ.word.replace(currentContrastQ.targetChar, '□')}
-                        </span>
-                      </div>
-                    </div>
+            {/* Focus switcher: Quick Quiz vs Reference Cards */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div
+                role="tablist"
+                aria-label="Contrast Trainer view"
+                className="grid grid-cols-2 gap-1 p-1 rounded-[12px] bg-[var(--surface-muted)] border border-[var(--border)] w-full sm:w-auto sm:min-w-[300px]"
+              >
+                {(
+                  [
+                    { id: 'quiz', label: 'Quick Quiz' },
+                    { id: 'reference', label: 'Reference Cards' },
+                  ] as const
+                ).map((view) => {
+                  const active = contrastView === view.id;
+                  return (
+                    <button
+                      key={view.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setContrastView(view.id)}
+                      className={`min-h-[44px] px-3 rounded-[9px] text-xs font-semibold transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                        active
+                          ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                      }`}
+                    >
+                      {view.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-                    <div className="flex gap-3">
-                      {currentContrastQ.pair.chars.map((ch) => {
-                        const chosen = contrastChoice === ch;
-                        const isCorrect = ch === currentContrastQ.targetChar;
-                        return (
-                          <button
-                            key={ch}
-                            type="button"
-                            onClick={() => {
-                              setContrastChoice(ch);
-                              handlePlayWord(currentContrastQ.word);
-                            }}
-                            className={`w-16 h-16 min-h-[44px] rounded-2xl border font-hanzi text-3xl font-bold flex items-center justify-center transition-colors ${
-                              contrastChoice
-                                ? isCorrect
-                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
-                                  : chosen
-                                    ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
-                                    : 'bg-[var(--surface)] border-[var(--border)] opacity-60'
-                                : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--accent)]'
-                            }`}
-                          >
-                            {ch}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {contrastChoice && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-2.5 panel-reveal">
-                      <span className="text-[var(--ink)]">{currentContrastQ.pair.distinctionHint}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setContrastChoice(null);
-                          setContrastQuizIdx((i) => i + 1);
-                        }}
-                        className="shrink-0 inline-flex items-center min-h-[44px] px-4 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold"
-                      >
-                        Next Pair
-                      </button>
-                    </div>
-                  )}
+              {/* Unit Filter Pills */}
+              {contrastSubTab === 'lookalikes' ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `All (${formatCount(BOOK5_LOOK_ALIKES.length)})` },
+                      { id: 'unit-1', label: 'Unit 1' },
+                      { id: 'unit-2', label: 'Unit 2' },
+                      { id: 'unit-3', label: 'Unit 3' },
+                      { id: 'unit-4', label: 'Unit 4' },
+                      { id: 'final', label: 'Final' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setLookAlikeUnitFilter(f.id);
+                        setContrastQuizIdx(0);
+                        setContrastChoice(null);
+                      }}
+                      className={`min-h-[44px] px-3 rounded-[10px] text-xs font-medium border transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                        lookAlikeUnitFilter === f.id
+                          ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] border-[var(--accent)] font-semibold'
+                          : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `All (${formatCount(BOOK5_POLYPHONES.length)})` },
+                      { id: 'unit-1', label: 'Unit 1' },
+                      { id: 'unit-2', label: 'Unit 2' },
+                      { id: 'unit-3', label: 'Unit 3' },
+                      { id: 'unit-4', label: 'Unit 4' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setPolyUnitFilter(f.id);
+                        setPolyQuizIdx(0);
+                        setPolyChoicePinyin(null);
+                      }}
+                      className={`min-h-[44px] px-3 rounded-[10px] text-xs font-medium border transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                        polyUnitFilter === f.id
+                          ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] border-[var(--accent)] font-semibold'
+                          : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
               )}
-              </div>
+            </div>
 
-              {/* Look-Alike (比一比) Cards */}
-              <div
-                className={`${
-                  contrastView === 'reference' ? '' : 'hidden'
-                } grid grid-cols-1 md:grid-cols-2 gap-4`}
-              >
-                {filteredLookAlikes.map((pair) => {
-                  const rad0 = HANZI_BY_CHAR.get(pair.chars[0])?.radical;
-                  const rad1 = HANZI_BY_CHAR.get(pair.chars[1])?.radical;
-                  const radicalsDiffer = Boolean(rad0 && rad1 && rad0 !== rad1);
-                  const rads = [rad0, rad1];
-                  return (
-                    <div
-                      key={pair.id}
-                      className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] overflow-hidden flex flex-col"
-                    >
-                      <div className="grid grid-cols-2 divide-x divide-[var(--border)] flex-1">
-                        {[0, 1].map((idx) => {
-                          const ch = pair.chars[idx];
-                          const hasLessonEntry = HANZI_BY_CHAR.has(ch);
-                          const radical = rads[idx];
-                          return (
-                            <div key={idx} className="p-4 flex flex-col gap-2.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <button
-                                  type="button"
-                                  disabled={!hasLessonEntry}
-                                  onClick={() => jumpToCharCanvas(ch)}
-                                  title={
-                                    hasLessonEntry
-                                      ? `Open ${ch} in Stroke Lab`
-                                      : 'Not in Book 5 stroke library'
-                                  }
-                                  className={`min-h-[44px] min-w-[44px] px-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-3xl font-bold inline-flex items-center justify-center transition-colors ${
-                                    hasLessonEntry
-                                      ? 'hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer'
-                                      : 'cursor-default opacity-90'
-                                  }`}
-                                >
-                                  {ch}
-                                </button>
-                                {radical && (
-                                  <span
-                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${
-                                      radicalsDiffer || !(rad0 && rad1)
-                                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                        : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+            {contrastSubTab === 'lookalikes' ? (
+              <div className="space-y-5">
+                {/* Contrast Discrimination Quiz */}
+                <div className={contrastView === 'quiz' ? '' : 'hidden'}>
+                  {currentContrastQ && (
+                    <StudySurface padding="lg" elevated className="max-w-3xl mx-auto space-y-5">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <h2 className="text-base font-semibold text-[var(--ink)]">
+                            比一比 · Discrimination Check
+                          </h2>
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            Select the matching character by radical and meaning.
+                          </p>
+                        </div>
+                        <span className="font-mono tabular-nums text-xs text-[var(--ink-muted)] shrink-0">
+                          {(contrastQuizIdx % contrastItems.length) + 1} / {contrastItems.length}
+                        </span>
+                      </div>
+
+                      <div className="pt-4 border-t border-[var(--divider)] flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                        <div className="space-y-1">
+                          <div className="text-xs text-[var(--ink-muted)]">
+                            {formatUnitLabel(currentContrastQ.pair.unitId)}
+                          </div>
+                          <div className="text-xl font-semibold text-[var(--ink)]">
+                            <span lang="zh-Latn" className="font-pinyin text-[var(--accent-text)]">
+                              {currentContrastQ.pinyin}
+                            </span>{' '}
+                            — {currentContrastQ.gloss}
+                          </div>
+                          <div className="text-sm text-[var(--ink-secondary-text)]">
+                            Phrase:{' '}
+                            <span lang="zh-Hans" className="font-hanzi font-medium text-[var(--ink)]">
+                              {currentContrastQ.word.replace(currentContrastQ.targetChar, '□')}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 divide-x divide-[var(--divider)] rounded-[14px] border border-[var(--border)] bg-[var(--canvas-paper)] overflow-hidden shrink-0">
+                          {currentContrastQ.pair.chars.map((ch) => {
+                            const chosen = contrastChoice === ch;
+                            const isCorrect = ch === currentContrastQ.targetChar;
+                            return (
+                              <button
+                                key={ch}
+                                type="button"
+                                lang="zh-Hans"
+                                onClick={() => {
+                                  setContrastChoice(ch);
+                                  handlePlayWord(currentContrastQ.word);
+                                }}
+                                className={`w-24 h-24 font-hanzi text-5xl font-semibold flex items-center justify-center transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-[var(--focus-ring)] ${
+                                  contrastChoice
+                                    ? isCorrect
+                                      ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                                      : chosen
+                                        ? 'bg-[var(--danger-soft)] text-[var(--danger-text)]'
+                                        : 'opacity-45 text-[var(--ink-muted)]'
+                                    : 'text-[var(--ink)] hover:bg-[var(--surface-selected)]'
+                                }`}
+                              >
+                                {ch}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {contrastChoice && (
+                        <div className="panel-reveal pt-3 border-t border-[var(--divider)] flex flex-wrap items-center justify-between gap-3">
+                          <InlineNotice
+                            tone={
+                              contrastChoice === currentContrastQ.targetChar ? 'success' : 'danger'
+                            }
+                            className="flex-1 min-w-[220px]"
+                          >
+                            {currentContrastQ.pair.distinctionHint}
+                          </InlineNotice>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              setContrastChoice(null);
+                              setContrastQuizIdx((i) => i + 1);
+                            }}
+                          >
+                            Next Pair
+                          </Button>
+                        </div>
+                      )}
+                    </StudySurface>
+                  )}
+                </div>
+
+                {/* Look-Alike (比一比) Reference Cards */}
+                <div
+                  className={`${
+                    contrastView === 'reference' ? '' : 'hidden'
+                  } grid grid-cols-1 md:grid-cols-2 gap-4`}
+                >
+                  {filteredLookAlikes.map((pair) => {
+                    const rad0 = HANZI_BY_CHAR.get(pair.chars[0])?.radical;
+                    const rad1 = HANZI_BY_CHAR.get(pair.chars[1])?.radical;
+                    const radicalsDiffer = Boolean(rad0 && rad1 && rad0 !== rad1);
+                    const rads = [rad0, rad1];
+                    return (
+                      <div
+                        key={pair.id}
+                        className="rounded-[16px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex flex-col"
+                      >
+                        <div className="grid grid-cols-2 divide-x divide-[var(--divider)] flex-1">
+                          {[0, 1].map((idx) => {
+                            const ch = pair.chars[idx];
+                            const hasLessonEntry = HANZI_BY_CHAR.has(ch);
+                            const radical = rads[idx];
+                            return (
+                              <div key={idx} className="p-4 flex flex-col gap-2.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={!hasLessonEntry}
+                                    onClick={() => jumpToCharCanvas(ch)}
+                                    title={
+                                      hasLessonEntry
+                                        ? `Open ${ch} in Stroke Lab`
+                                        : 'Not in Book 5 stroke library'
+                                    }
+                                    lang="zh-Hans"
+                                    className={`min-h-[56px] min-w-[56px] px-2 rounded-[12px] border border-[var(--border)] bg-[var(--canvas-paper)] font-hanzi text-4xl font-semibold inline-flex items-center justify-center transition-colors duration-[var(--dur-fast)] ${
+                                      hasLessonEntry
+                                        ? 'hover:border-[var(--accent)] hover:bg-[var(--surface-selected)] cursor-pointer'
+                                        : 'cursor-default opacity-90'
                                     }`}
                                   >
-                                    {radical}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div>
-                                <div className="text-xs font-mono font-semibold text-[var(--seal-text)]">
-                                  {pair.pinyins[idx]}
-                                </div>
-                                <div className="text-xs text-[var(--ink-muted)] mt-0.5">
-                                  {pair.glosses[idx]}
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap gap-1.5 mt-auto pt-1">
-                                {pair.sampleWords[idx].map((word) => {
-                                  const isPlaying = playingWord === word;
-                                  return (
-                                    <button
-                                      key={word}
-                                      type="button"
-                                      onClick={() => handlePlayWord(word)}
-                                      className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-xs font-hanzi font-medium inline-flex items-center gap-1.5 transition-colors ${
-                                        isPlaying
-                                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)]'
+                                    {ch}
+                                  </button>
+                                  {radical && (
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-[6px] text-xs font-medium shrink-0 ${
+                                        radicalsDiffer || !(rad0 && rad1)
+                                          ? 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                                          : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
                                       }`}
                                     >
-                                      <span>{word}</span>
+                                      {radical}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div>
+                                  <div lang="zh-Latn" className="font-pinyin text-sm font-semibold text-[var(--accent-text)]">
+                                    {pair.pinyins[idx]}
+                                  </div>
+                                  <div className="text-xs text-[var(--ink-muted)] mt-0.5">
+                                    {pair.glosses[idx]}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5 mt-auto pt-1">
+                                  {pair.sampleWords[idx].map((word) => {
+                                    const isPlaying = playingWord === word;
+                                    return (
+                                      <button
+                                        key={word}
+                                        type="button"
+                                        onClick={() => handlePlayWord(word)}
+                                        className={`min-h-[44px] px-2.5 py-1.5 rounded-[10px] border text-xs font-hanzi font-medium inline-flex items-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                                          isPlaying
+                                            ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)]'
+                                            : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--border-strong)]'
+                                        }`}
+                                      >
+                                        <span>{word}</span>
+                                        <Volume2
+                                          className={`w-3.5 h-3.5 shrink-0 ${
+                                            isPlaying
+                                              ? 'text-[var(--accent-text)]'
+                                              : 'text-[var(--ink-muted)]'
+                                          }`}
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="px-4 py-3 border-t border-[var(--divider)] bg-[var(--bg)] text-xs text-[var(--ink-secondary-text)] flex flex-wrap items-baseline justify-between gap-2">
+                          <span className="leading-relaxed">
+                            <strong className="text-[var(--ink)] font-semibold">Distinction:</strong>{' '}
+                            {pair.distinctionHint}
+                          </span>
+                          <span className="text-xs font-medium text-[var(--ink-muted)] shrink-0">
+                            {formatUnitLabel(pair.unitId)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              /* 多音字 POLYPHONE CONTRAST TRAINER */
+              <div className="space-y-5">
+                {/* Context Pronunciation Quiz */}
+                <div className={contrastView === 'quiz' ? '' : 'hidden'}>
+                  {currentPolyQ && (
+                    <StudySurface padding="lg" elevated className="max-w-3xl mx-auto space-y-5">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <h2 className="text-base font-semibold text-[var(--ink)]">
+                            多音字 · Context Pronunciation Check
+                          </h2>
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            Choose the reading required by meaning and sentence context.
+                          </p>
+                        </div>
+                        <span className="font-mono tabular-nums text-xs text-[var(--ink-muted)] shrink-0">
+                          {(polyQuizIdx % polyQuizItems.length) + 1} / {polyQuizItems.length}
+                        </span>
+                      </div>
+
+                      <div className="pt-4 border-t border-[var(--divider)] flex flex-col md:flex-row md:items-center justify-between gap-5">
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
+                            <span className="px-2 py-0.5 rounded-[6px] bg-[var(--amber-soft)] text-[var(--amber-text)] font-medium">
+                              {currentPolyQ.reading.lessonRef}
+                            </span>
+                            <span>Meaning cue: {currentPolyQ.reading.gloss}</span>
+                          </div>
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <span
+                              lang="zh-Hans"
+                              className="font-hanzi text-4xl font-semibold text-[var(--seal-text)]"
+                            >
+                              {currentPolyQ.poly.char}
+                            </span>
+                            <span lang="zh-Hans" className="font-hanzi text-lg text-[var(--ink)]">
+                              {currentPolyQ.reading.contextBlankPrompt}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 shrink-0">
+                          {currentPolyQ.poly.readings.map((r) => {
+                            const picked = polyChoicePinyin === r.pinyin;
+                            const isRight = r.pinyin === currentPolyQ.reading.pinyin;
+                            return (
+                              <button
+                                key={r.pinyin}
+                                type="button"
+                                onClick={async () => {
+                                  setPolyChoicePinyin(r.pinyin);
+                                  handlePlayWord(currentPolyQ.reading.contextSentence);
+                                  await logStudyActivity(
+                                    `poly-${currentPolyQ.poly.char}`,
+                                    'language',
+                                    6,
+                                    isRight ? 4 : 2
+                                  );
+                                  onRefreshData();
+                                }}
+                                className={`min-h-[48px] px-4 py-2 rounded-[10px] border text-sm font-pinyin font-semibold transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                                  polyChoicePinyin
+                                    ? isRight
+                                      ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
+                                      : picked
+                                        ? 'bg-[var(--danger-soft)] border-[var(--danger-fill)] text-[var(--danger-text)]'
+                                        : 'border-[var(--border)] bg-[var(--surface)] opacity-50'
+                                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:bg-[var(--surface-selected)]'
+                                }`}
+                              >
+                                {r.pinyin}{' '}
+                                <span className="text-xs opacity-75">T{r.tone}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {polyChoicePinyin && (
+                        <div className="panel-reveal pt-3 border-t border-[var(--divider)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <InlineNotice
+                            tone={
+                              polyChoicePinyin === currentPolyQ.reading.pinyin
+                                ? 'success'
+                                : 'danger'
+                            }
+                            className="flex-1"
+                          >
+                            <div className="space-y-1">
+                              <div lang="zh-Hans" className="font-hanzi text-sm text-[var(--ink)]">
+                                {renderHighlightedContext(
+                                  currentPolyQ.reading.contextSentence,
+                                  currentPolyQ.poly.char,
+                                  currentPolyQ.reading.tone
+                                )}
+                              </div>
+                              <div className="text-xs text-[var(--ink-muted)]">
+                                {currentPolyQ.poly.summaryHint}
+                              </div>
+                            </div>
+                          </InlineNotice>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              setPolyChoicePinyin(null);
+                              setPolyQuizIdx((i) => i + 1);
+                            }}
+                          >
+                            Next Sentence
+                          </Button>
+                        </div>
+                      )}
+                    </StudySurface>
+                  )}
+                </div>
+
+                {/* Book 5 Polyphone Reference Cards */}
+                <div
+                  className={`${
+                    contrastView === 'reference' ? '' : 'hidden'
+                  } grid grid-cols-1 md:grid-cols-2 gap-4`}
+                >
+                  {filteredPolyphones.map((poly) => {
+                    const inCanvas = HANZI_BY_CHAR.has(poly.char);
+                    const evo = getPolyphoneEvolution(poly.char);
+                    return (
+                      <div
+                        key={poly.id}
+                        className="rounded-[16px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden"
+                      >
+                        <div className="p-4 flex items-start gap-3.5 border-b border-[var(--divider)]">
+                          <button
+                            type="button"
+                            disabled={!inCanvas}
+                            onClick={() => jumpToCharCanvas(poly.char)}
+                            title={inCanvas ? 'Open in Stroke Lab' : 'Book 5 review polyphone'}
+                            lang="zh-Hans"
+                            className={`min-h-[54px] min-w-[54px] px-2 rounded-[12px] border border-[var(--border)] bg-[var(--canvas-paper)] font-hanzi text-3xl font-semibold flex items-center justify-center shrink-0 transition-colors duration-[var(--dur-fast)] ${
+                              inCanvas
+                                ? 'hover:border-[var(--accent)] hover:bg-[var(--surface-selected)] cursor-pointer'
+                                : 'cursor-default'
+                            }`}
+                          >
+                            {poly.char}
+                          </button>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap gap-1.5">
+                              {poly.unitIds.map((u) => (
+                                <span
+                                  key={u}
+                                  className="px-2 py-0.5 rounded-[6px] bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)]"
+                                >
+                                  {formatUnitLabel(u)}
+                                </span>
+                              ))}
+                              {evo && evo.priorEntries.length > 0 && (
+                                <span className="px-2 py-0.5 rounded-[6px] bg-[var(--amber-soft)] text-[var(--amber-text)] text-xs font-medium">
+                                  From B{evo.priorEntries[0].book}·L{evo.priorEntries[0].lesson}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-[var(--ink-secondary-text)] leading-snug">
+                              {poly.summaryHint}
+                            </p>
+                            {evo && (
+                              <p className="text-xs text-[var(--amber-text)] leading-snug">
+                                Books 1–4 Bridge: {evo.summary}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="divide-y divide-[var(--divider)]">
+                          {poly.readings.map((r) => (
+                            <div key={r.pinyin} className="p-4 space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-baseline gap-2 min-w-0">
+                                  <span
+                                    lang="zh-Latn"
+                                    className={`font-pinyin font-semibold text-sm tone-${r.tone}`}
+                                  >
+                                    {r.pinyin}
+                                  </span>
+                                  <span className="text-xs text-[var(--ink-muted)] truncate">
+                                    {r.gloss}
+                                  </span>
+                                </div>
+                                <IconButton
+                                  label={`Play ${r.pinyin} example`}
+                                  variant="quiet"
+                                  onClick={() => handlePlayWord(r.contextSentence)}
+                                >
+                                  <Volume2 className="w-4 h-4 text-[var(--accent-text)]" />
+                                </IconButton>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {r.exampleWords.map((ew) => {
+                                  const isPlaying = playingWord === ew;
+                                  return (
+                                    <button
+                                      key={ew}
+                                      type="button"
+                                      onClick={() => handlePlayWord(ew)}
+                                      className={`min-h-[44px] px-3 py-1.5 rounded-[10px] border text-xs font-hanzi font-medium inline-flex items-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                                        isPlaying
+                                          ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)]'
+                                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--border-strong)]'
+                                      }`}
+                                    >
+                                      <span>{ew}</span>
                                       <Volume2
                                         className={`w-3.5 h-3.5 shrink-0 ${
                                           isPlaying
                                             ? 'text-[var(--accent-text)]'
                                             : 'text-[var(--ink-muted)]'
                                         }`}
+                                        aria-hidden="true"
                                       />
                                     </button>
                                   );
                                 })}
                               </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--bg)] text-xs text-[var(--ink-muted)] flex flex-wrap items-baseline justify-between gap-2">
-                        <span className="leading-relaxed">
-                          <strong className="text-[var(--ink)] font-medium">Distinction:</strong>{' '}
-                          {pair.distinctionHint}
-                        </span>
-                        <span className="text-[0.6875rem] font-medium px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[var(--ink-muted)] shrink-0">
-                          {formatUnitLabel(pair.unitId)}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            /* 多音字 POLYPHONE CONTRAST TRAINER */
-            <div className="space-y-5">
-              {/* Unit Filter Pills */}
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { id: 'all', label: 'All 24 Polyphones' },
-                    { id: 'unit-1', label: 'Unit 1' },
-                    { id: 'unit-2', label: 'Unit 2' },
-                    { id: 'unit-3', label: 'Unit 3' },
-                    { id: 'unit-4', label: 'Unit 4' },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => {
-                      setPolyUnitFilter(f.id);
-                      setPolyQuizIdx(0);
-                      setPolyChoicePinyin(null);
-                    }}
-                    className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                      polyUnitFilter === f.id
-                        ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
-                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Context Pronunciation Quiz */}
-              <div className={contrastView === 'quiz' ? '' : 'hidden'}>
-              {currentPolyQ && (
-                <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-semibold">
-                        多音字 Context Pronunciation Check
-                      </h2>
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        Choose the exact reading required by meaning &amp; sentence context.
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-[var(--ink-muted)] shrink-0">
-                      {(polyQuizIdx % polyQuizItems.length) + 1} / {polyQuizItems.length}
-                    </span>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)] flex flex-col md:flex-row md:items-center justify-between gap-4">
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber-text)] font-medium">
-                          {currentPolyQ.reading.lessonRef}
-                        </span>
-                        <span>Meaning cue: {currentPolyQ.reading.gloss}</span>
-                      </div>
-                      <div className="text-lg font-medium flex items-center gap-2.5 flex-wrap">
-                        <span className="font-hanzi text-3xl font-bold text-[var(--seal-text)]">
-                          {currentPolyQ.poly.char}
-                        </span>
-                        <span className="font-hanzi">{currentPolyQ.reading.contextBlankPrompt}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2 shrink-0">
-                      {currentPolyQ.poly.readings.map((r) => {
-                        const picked = polyChoicePinyin === r.pinyin;
-                        const isRight = r.pinyin === currentPolyQ.reading.pinyin;
-                        return (
-                          <button
-                            key={r.pinyin}
-                            type="button"
-                            onClick={async () => {
-                              setPolyChoicePinyin(r.pinyin);
-                              handlePlayWord(currentPolyQ.reading.contextSentence);
-                              await logStudyActivity(
-                                `poly-${currentPolyQ.poly.char}`,
-                                'language',
-                                6,
-                                isRight ? 4 : 2
-                              );
-                              onRefreshData();
-                            }}
-                            className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-mono font-bold transition-colors ${
-                              polyChoicePinyin
-                                ? isRight
-                                  ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
-                                  : picked
-                                    ? 'bg-[var(--seal-soft)] border-[var(--seal)] text-[var(--seal-text)]'
-                                    : 'border-[var(--border)] bg-[var(--surface)] opacity-60'
-                                : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]'
-                            }`}
-                          >
-                            {r.pinyin}{' '}
-                            <span className="text-[0.6875rem] opacity-75">T{r.tone}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {polyChoicePinyin && (
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs bg-[var(--surface-muted)] rounded-xl px-4 py-3 panel-reveal">
-                      <div className="space-y-1">
-                        <div className="font-medium font-hanzi text-[var(--ink)]">
-                          {renderHighlightedContext(
-                            currentPolyQ.reading.contextSentence,
-                            currentPolyQ.poly.char,
-                            currentPolyQ.reading.tone
-                          )}
-                        </div>
-                        <div className="text-[var(--ink-muted)]">
-                          {currentPolyQ.poly.summaryHint}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPolyChoicePinyin(null);
-                          setPolyQuizIdx((i) => i + 1);
-                        }}
-                        className="shrink-0 inline-flex items-center min-h-[44px] px-4 py-2 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-semibold self-start sm:self-center"
-                      >
-                        Next Sentence
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-              </div>
-
-              {/* 24 Book 5 Polyphone Reference Cards */}
-              <div
-                className={`${
-                  contrastView === 'reference' ? '' : 'hidden'
-                } grid grid-cols-1 md:grid-cols-2 gap-4`}
-              >
-                {filteredPolyphones.map((poly) => {
-                  const inCanvas = HANZI_BY_CHAR.has(poly.char);
-                  const evo = getPolyphoneEvolution(poly.char);
-                  return (
-                    <div
-                      key={poly.id}
-                      className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] overflow-hidden"
-                    >
-                      <div className="p-4 flex items-start gap-3 border-b border-[var(--border)]">
-                        <button
-                          type="button"
-                          disabled={!inCanvas}
-                          onClick={() => jumpToCharCanvas(poly.char)}
-                          title={inCanvas ? 'Open in Stroke Lab' : 'Book 5 review polyphone'}
-                          className={`min-h-[48px] min-w-[48px] px-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-hanzi text-3xl font-bold flex items-center justify-center shrink-0 transition-colors ${
-                            inCanvas
-                              ? 'hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer'
-                              : 'cursor-default'
-                          }`}
-                        >
-                          {poly.char}
-                        </button>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap gap-1.5">
-                            {poly.unitIds.map((u) => (
-                              <span
-                                key={u}
-                                className="px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[0.6875rem] font-medium text-[var(--ink-muted)]"
+                              <div
+                                lang="zh-Hans"
+                                className="text-xs font-hanzi text-[var(--ink-muted)] leading-relaxed"
                               >
-                                {formatUnitLabel(u)}
-                              </span>
-                            ))}
-                            {evo && evo.priorEntries.length > 0 && (
-                              <span className="px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-[var(--amber-text)] text-[0.6875rem] font-semibold">
-                                From B{evo.priorEntries[0].book}·L{evo.priorEntries[0].lesson}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-[var(--ink-muted)] mt-1.5 leading-snug">
-                            {poly.summaryHint}
-                          </p>
-                          {evo && (
-                            <p className="text-[0.6875rem] text-[var(--amber-text)] mt-1 leading-snug">
-                              Z1-Z4 Bridge: {evo.summary}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="divide-y divide-[var(--border)]">
-                        {poly.readings.map((r) => (
-                          <div key={r.pinyin} className="p-4 space-y-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-baseline gap-2 min-w-0">
-                                <span className={`font-mono font-bold text-sm tone-${r.tone}`}>
-                                  {r.pinyin}
-                                </span>
-                                <span className="text-xs text-[var(--ink-muted)] truncate">
-                                  {r.gloss}
-                                </span>
+                                “{renderHighlightedContext(r.contextSentence, poly.char, r.tone)}”{' '}
+                                <span className="font-mono text-xs">({r.lessonRef})</span>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handlePlayWord(r.contextSentence)}
-                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl hover:bg-[var(--surface-muted)] text-[var(--accent-text)] transition-colors shrink-0"
-                                aria-label={`Play ${r.pinyin} example`}
-                              >
-                                <Volume2 className="w-4 h-4" />
-                              </button>
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {r.exampleWords.map((ew) => {
-                                const isPlaying = playingWord === ew;
-                                return (
-                                  <button
-                                    key={ew}
-                                    type="button"
-                                    onClick={() => handlePlayWord(ew)}
-                                    className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-hanzi font-medium inline-flex items-center gap-1.5 transition-colors ${
-                                      isPlaying
-                                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)]'
-                                    }`}
-                                  >
-                                    <span>{ew}</span>
-                                    <Volume2
-                                      className={`w-3.5 h-3.5 shrink-0 ${
-                                        isPlaying
-                                          ? 'text-[var(--accent-text)]'
-                                          : 'text-[var(--ink-muted)]'
-                                      }`}
-                                    />
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            <div className="text-xs font-hanzi text-[var(--ink-muted)] leading-relaxed">
-                              “{renderHighlightedContext(r.contextSentence, poly.char, r.tone)}”{' '}
-                              <span className="font-mono text-[0.6875rem]">({r.lessonRef})</span>
-                            </div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      ) : labView === 'wordweb' ? (
-        /* View 2: Interactive 读一读 Word-Web */
-        <div className="space-y-5">
-          {/* Clean Horizontal 生字 Selector Bar */}
-          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2 px-1">
-              <span className="text-xs font-semibold text-[var(--ink-muted)]">
-                L{activeLesson.number} · {activeLesson.title} — Select a character ({formatCount(allLessonHanzi.length)})
-              </span>
-              <span className="text-xs text-[var(--ink-muted)]">
-                Main ({formatCount(activeLesson.hanzi.length)})
-                {activeLesson.readingHanzi.length > 0
-                  ? ` · Reading (${formatCount(activeLesson.readingHanzi.length)})`
-                  : ''}
-              </span>
-            </div>
-            <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
-              {allLessonHanzi.map((h) => {
-                const active = activeItem.char === h.char;
-                const lexId = getHanziLexemeId(h);
-                const isReading = Boolean(h.isReadingOnly);
-                return (
-                  <button
-                    key={isReading ? `web-read-${h.char}` : `web-${lexId}`}
-                    type="button"
-                    onClick={() => {
-                      setSelectedChar(h.char);
-                      onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
-                    }}
-                    className={`min-h-[48px] min-w-[56px] shrink-0 px-3 py-2 rounded-xl border text-center transition-colors flex flex-col items-center justify-center ${
-                      active
-                        ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
-                        : 'bg-[var(--bg)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
-                    }`}
-                  >
-                    <span
-                      className={`font-hanzi text-xl leading-none font-semibold ${
-                        settings.toneColors ? `tone-${h.tone}` : ''
-                      }`}
-                    >
-                      {h.char}
-                    </span>
-                    <span className="text-[0.6875rem] font-mono text-[var(--ink-muted)] mt-1 leading-none">
-                      {h.pinyin}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Centered Calm Word-Web Hero Card */}
-          <div className="max-w-3xl mx-auto rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-              <div className="flex items-start gap-4">
-                <div
-                  className={`font-hanzi text-5xl font-bold leading-none pt-1 ${
-                    settings.toneColors ? `tone-${activeItem.tone}` : ''
-                  }`}
-                >
-                  {activeItem.char}
-                </div>
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-baseline gap-2.5">
-                    <span className="font-mono text-lg font-semibold text-[var(--accent-text)]">
-                      {activeItem.pinyin}
-                    </span>
-                    {activeItem.traditional !== activeItem.char && (
-                      <span
-                        className="font-hanzi text-lg text-[var(--ink-muted)]"
-                        title="Traditional form"
-                      >
-                        ({activeItem.traditional})
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-base font-medium text-[var(--ink)]">{activeItem.gloss}</div>
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <span className="inline-flex items-center px-3 py-1 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-medium">
-                      {activeItem.radical} · {activeItem.radicalName}
-                    </span>
-                    {activeItem.isReadingOnly && (
-                      <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[var(--ink-muted)] text-xs font-medium">
-                        Reading 生字
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handlePlayWord(activeItem.char)}
-                  className="min-h-[44px] min-w-[44px] rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center hover:bg-[var(--surface-muted)] transition-colors"
-                  aria-label={`Hear pronunciation for ${activeItem.char}`}
-                >
-                  <Volume2 className="w-5 h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLabView('stroke');
-                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem.char });
-                  }}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--accent-text)] text-xs font-semibold hover:bg-[var(--surface-muted)] transition-colors inline-flex items-center gap-1.5"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  Practice in Stroke Lab
-                </button>
-              </div>
-            </div>
-
-            <div className="pt-4 border-t border-[var(--border)] space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">
-                  读一读 Compound Web (以字组词)
-                </h2>
-                <span className="text-xs text-[var(--ink-muted)]">Tap any phrase to hear</span>
-              </div>
-
-              {activeItem.compounds.length > 0 ? (
-                <div className="flex flex-wrap gap-2.5">
-                  {activeItem.compounds.map((comp) => {
-                    const isPlaying = playingWord === comp.word;
-                    return (
-                      <button
-                        key={comp.word}
-                        type="button"
-                        onClick={() => {
-                          setPreviewWord(comp.word);
-                          handlePlayWord(comp.word);
-                        }}
-                        className={`min-h-[48px] rounded-2xl border px-4 py-2.5 inline-flex items-center gap-2.5 transition-colors text-left ${
-                          isPlaying
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                            : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
-                        }`}
-                      >
-                        <span className="font-hanzi text-lg font-semibold leading-tight">
-                          <ToneColoredWord
-                            text={comp.word}
-                            tones={comp.tones}
-                            enabled={settings.toneColors}
-                          />
-                        </span>
-                        <span className="flex flex-col leading-tight">
-                          <span className="font-mono text-xs text-[var(--ink-muted)]">
-                            {comp.pinyin}
-                          </span>
-                          <span className="text-xs text-[var(--ink-muted)]">{comp.gloss}</span>
-                        </span>
-                        <Volume2
-                          className={`w-4 h-4 shrink-0 ${
-                            isPlaying ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
-                          }`}
-                        />
-                      </button>
                     );
                   })}
                 </div>
-              ) : (
-                <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-4 py-6 text-center text-xs text-[var(--ink-muted)]">
-                  No morphological compounds listed for “{activeItem.char}” in this lesson. Tap Speak to hear the character or practice writing it in Stroke Lab.
-                </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
-
-          {/* Shared per-word preview, example sentence & inline zaoju panel (Word-Web) */}
-          <div className="max-w-3xl mx-auto">{renderPreviewPanel()}</div>
-
-          {/* Grouped Inset Section: All Lesson Compounds · 本课词语网 (collapsible) */}
-          <details className="group rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
-            <summary className="min-h-[44px] px-5 py-3.5 bg-[var(--bg)] cursor-pointer flex items-center justify-between gap-2 select-none list-none [&::-webkit-details-marker]:hidden">
-              <h3 className="text-sm font-semibold text-[var(--ink)]">
-                All Lesson Compounds · 本课词语网
-              </h3>
-              <span className="inline-flex items-center gap-2 text-xs text-[var(--ink-muted)] shrink-0">
-                <span>
-                  L{activeLesson.number} · {formatCount(allLessonHanzi.length)} characters
+        ) : labView === 'wordweb' ? (
+          /* View 2: Interactive 读一读 Word Web */
+          <div className="space-y-5">
+            {/* Horizontal character selector strip */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+                <span className="font-medium">
+                  第{activeLesson.number}课 · {activeLesson.title} ({formatCount(allLessonHanzi.length)} characters)
                 </span>
-                <ChevronDown
-                  className="w-4 h-4 shrink-0 text-[var(--ink-muted)] transition-transform group-open:rotate-180"
-                  aria-hidden="true"
-                />
-              </span>
-            </summary>
-
-            {allLessonHanzi.map((h) => {
-              const isSelected = h.char === activeItem.char;
-              return (
-                <div
-                  key={`all-${h.isReadingOnly ? 'read-' : ''}${h.char}`}
-                  className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3 ${
-                    isSelected ? 'bg-[var(--accent-soft)]' : ''
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedChar(h.char);
-                      onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
-                    }}
-                    className="min-h-[44px] sm:w-32 shrink-0 flex items-center gap-2.5 text-left rounded-xl px-2 py-1 hover:bg-[var(--surface-muted)] transition-colors"
-                  >
-                    <span
-                      className={`font-hanzi text-2xl font-bold leading-none ${
-                        settings.toneColors ? `tone-${h.tone}` : ''
+                <span>
+                  Main {formatCount(activeLesson.hanzi.length)}
+                  {activeLesson.readingHanzi.length > 0
+                    ? ` · Reading ${formatCount(activeLesson.readingHanzi.length)}`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex items-stretch gap-2 overflow-x-auto scrollbar-none pb-1">
+                {allLessonHanzi.map((h) => {
+                  const active = activeItem.char === h.char;
+                  const lexId = getHanziLexemeId(h);
+                  const isReading = Boolean(h.isReadingOnly);
+                  const mastered =
+                    computeHanziMastery(recordMap.get(lexId), drillStagesDone[h.char]).tier ===
+                    'mastered';
+                  return (
+                    <button
+                      key={isReading ? `web-read-${h.char}` : `web-${lexId}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedChar(h.char);
+                        onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
+                      }}
+                      className={`min-h-[54px] min-w-[54px] shrink-0 px-3 py-2 rounded-[10px] border text-center transition-colors duration-[var(--dur-fast)] flex flex-col items-center justify-center cursor-pointer ${
+                        active
+                          ? 'bg-[var(--surface-selected)] border-[var(--accent)]'
+                          : mastered
+                            ? 'bg-[var(--mastery-gold-soft)]/70 border-[var(--mastery-gold-border)]'
+                            : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--border-strong)]'
                       }`}
                     >
-                      {h.char}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block font-mono text-xs text-[var(--ink)] truncate">
+                      <span
+                        lang="zh-Hans"
+                        className={`font-hanzi text-2xl leading-none font-medium ${
+                          settings.toneColors ? `tone-${h.tone}` : ''
+                        }`}
+                      >
+                        {h.char}
+                      </span>
+                      <span lang="zh-Latn" className="text-xs font-pinyin text-[var(--ink-muted)] mt-1 leading-none">
                         {h.pinyin}
                       </span>
-                      <span className="block text-[0.6875rem] text-[var(--ink-muted)] truncate">
-                        {h.gloss}
-                      </span>
-                    </span>
-                  </button>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-                  <div className="flex flex-wrap gap-2 flex-1">
-                    {h.compounds.length > 0 ? (
-                      h.compounds.map((comp) => {
-                        const isPlaying = playingWord === comp.word;
-                        return (
-                          <button
-                            key={`${h.char}-${comp.word}`}
-                            type="button"
-                            onClick={() => handlePlayWord(comp.word)}
-                            className={`min-h-[44px] px-3 py-1.5 rounded-xl border inline-flex items-center gap-2 text-xs transition-colors ${
-                              isPlaying
-                                ? 'border-[var(--accent)] bg-[var(--surface)] text-[var(--accent-text)]'
-                                : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)] text-[var(--ink)]'
-                            }`}
-                          >
-                            <span className="font-hanzi text-sm font-semibold">
+            {/* Centered calm Word Web focal study sheet */}
+            <StudySurface padding="lg" elevated className="max-w-3xl mx-auto space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="flex items-start gap-5">
+                  <div
+                    lang="zh-Hans"
+                    className={`font-hanzi text-6xl font-semibold leading-none ${
+                      settings.toneColors ? `tone-${activeItem.tone}` : 'text-[var(--ink)]'
+                    }`}
+                  >
+                    {activeItem.char}
+                  </div>
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                      <span lang="zh-Latn" className="font-pinyin text-lg font-semibold text-[var(--accent-text)]">
+                        {activeItem.pinyin}
+                      </span>
+                      {activeItem.traditional !== activeItem.char && (
+                        <span
+                          lang="zh-Hant"
+                          className="font-hanzi text-lg text-[var(--ink-muted)]"
+                          title="Traditional form"
+                        >
+                          ({activeItem.traditional})
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-base font-medium text-[var(--ink)]">{activeItem.gloss}</div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-[6px] bg-[var(--seal-soft)] text-[var(--seal-text)] font-medium">
+                        {activeItem.radical} · {activeItem.radicalName}
+                      </span>
+                      {activeItem.isReadingOnly && (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-[6px] bg-[var(--surface-muted)] text-[var(--ink-muted)] font-medium">
+                          Reading 生字
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <IconButton
+                    label={`Hear pronunciation for ${activeItem.char}`}
+                    variant="secondary"
+                    onClick={() => handlePlayWord(activeItem.char)}
+                  >
+                    <Volume2 className="w-5 h-5 text-[var(--accent-text)]" />
+                  </IconButton>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setLabView('stroke');
+                      onStateChange?.({ mode: 'lesson', lessonId, char: activeItem.char });
+                    }}
+                    leadingIcon={<Pencil className="w-3.5 h-3.5" />}
+                  >
+                    Stroke Lab
+                  </Button>
+                </div>
+              </div>
+
+              <div className="pt-5 border-t border-[var(--divider)] space-y-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-[var(--ink)]">
+                    读一读 · Compound Web
+                  </h2>
+                  <span className="text-xs text-[var(--ink-muted)]">Select a compound below</span>
+                </div>
+
+                {activeItem.compounds.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                    {activeItem.compounds.map((comp) => {
+                      const isPlaying = playingWord === comp.word;
+                      const isSelected = previewTarget === comp.word;
+                      return (
+                        <button
+                          key={comp.word}
+                          type="button"
+                          onClick={() => {
+                            setPreviewWord(comp.word);
+                            handlePlayWord(comp.word);
+                          }}
+                          className={`min-h-[56px] rounded-[12px] border px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors duration-[var(--dur-fast)] text-left cursor-pointer ${
+                            isSelected || isPlaying
+                              ? 'border-[var(--accent)] bg-[var(--surface-selected)]'
+                              : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <span
+                              lang="zh-Hans"
+                              className="block font-hanzi text-lg font-semibold leading-tight"
+                            >
                               <ToneColoredWord
                                 text={comp.word}
                                 tones={comp.tones}
                                 enabled={settings.toneColors}
                               />
                             </span>
-                            <span className="text-[var(--ink-muted)]">{comp.gloss}</span>
-                            <Volume2
-                              className={`w-3.5 h-3.5 shrink-0 ${
-                                isPlaying
-                                  ? 'text-[var(--accent-text)]'
-                                  : 'text-[var(--ink-muted)]'
-                              }`}
-                            />
-                          </button>
-                        );
-                      })
-                    ) : (
-                      <span className="min-h-[44px] inline-flex items-center text-xs text-[var(--ink-muted)]">
-                        No listed compounds
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </details>
-        </div>
-      ) : (
-        /* View 1: Stroke Lab (写一写) — Sticky Split-Pane Workspace */
-        <div className="@container/workspace">
-        <div className="@container space-y-3">
-          {/* Mobile-only compact horizontal character carousel directly above the canvas */}
-          <div className="@[860px]:hidden rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-2.5">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => stepLessonChar(-1)}
-                aria-label="Previous character"
-                className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <div className="flex-1 min-w-0 overflow-x-auto">
-                <div className="flex items-center gap-2 w-max px-0.5 py-0.5">
-                  {activeLesson.hanzi.map((h) => renderLessonCharTile(h, 'mobile'))}
-                  {activeLesson.readingHanzi.length > 0 && (
-                    <>
-                      <span className="h-8 w-px bg-[var(--border)] shrink-0" aria-hidden="true" />
-                      {activeLesson.readingHanzi.map((h) => renderLessonCharTile(h, 'mobile'))}
-                    </>
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => stepLessonChar(1)}
-                aria-label="Next character"
-                className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="mt-2 pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
-              <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-                {formatCount(lessonMasteryCount)}/{formatCount(allLessonHanzi.length)} mastered
-              </span>
-              <button
-                type="button"
-                onClick={handleStartGuidedPractice}
-                className="min-h-[44px] px-3 rounded-xl bg-[var(--jade-fill)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                Guided Practice
-              </button>
-            </div>
-          </div>
-
-          {/* Mobile-only focused workspace tabs + compact quick strip (low-scroll phone flow) */}
-          <div className="@[860px]:hidden space-y-2">
-            <div
-              role="tablist"
-              aria-label="Hanzi workspace panes"
-              className="grid grid-cols-3 gap-1 bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)]"
-            >
-              {(
-                [
-                  { id: 'write' as const, label: 'Write 写' },
-                  { id: 'details' as const, label: 'Details 字' },
-                  { id: 'preview' as const, label: 'Preview 读' },
-                ] as const
-              ).map((t) => {
-                const active = workspaceTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setWorkspaceTab(t.id)}
-                    className={`min-h-[44px] rounded-lg px-2 py-1.5 text-xs font-semibold leading-tight transition-colors ${
-                      active
-                        ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-3 py-2 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handlePlayWord(activeItem.char)}
-                aria-label={`Hear ${activeItem.char}`}
-                className="min-h-[44px] min-w-[44px] shrink-0 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center"
-              >
-                <Volume2 className="w-4 h-4" />
-              </button>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-baseline gap-2">
-                  <span
-                    className={`font-hanzi text-xl font-bold leading-none ${
-                      settings.toneColors ? `tone-${activeItem.tone}` : ''
-                    }`}
-                  >
-                    {activeItem.char}
-                  </span>
-                  <span className="font-mono text-[0.6875rem] text-[var(--ink-muted)] truncate">
-                    {activeItem.pinyin} · {activeItem.gloss}
-                  </span>
-                </div>
-              </div>
-              {activeItem.compounds.slice(0, 2).map((comp) => (
-                <button
-                  key={`quick-${comp.word}`}
-                  type="button"
-                  onClick={() => {
-                    handleSelectPreviewWord(comp.word);
-                    setWorkspaceTab('preview');
-                  }}
-                  className="min-h-[44px] shrink-0 px-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] text-xs font-hanzi font-semibold"
-                >
-                  <ToneColoredWord
-                    text={comp.word}
-                    tones={comp.tones}
-                    enabled={settings.toneColors}
-                  />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Sticky Split-Pane Workspace (lg+) */}
-          <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-4 items-start">
-            {/* Left: Sticky Character Rail (desktop) */}
-            <aside
-              className={`hidden @[860px]:block @[860px]:col-span-3 @[1060px]:col-span-3 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
-                writingHand === 'left' ? '@[860px]:order-3' : '@[860px]:order-1'
-              }`}
-            >
-              <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-3 space-y-2">
-                <div className="flex items-center justify-between gap-1">
-                  <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
-                    L{activeLesson.number} · Main 生字 ({formatCount(activeLesson.hanzi.length)})
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => stepLessonChar(-1)}
-                      aria-label="Previous character"
-                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => stepLessonChar(1)}
-                      aria-label="Next character"
-                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-                  {formatCount(lessonMasteryCount)}/{formatCount(allLessonHanzi.length)} mastered
-                </div>
-                <button
-                  type="button"
-                  onClick={handleStartGuidedPractice}
-                  className="min-h-[44px] w-full rounded-xl bg-[var(--jade-fill)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors hover:opacity-95"
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  Guided Practice
-                </button>
-                <div className="@[860px]:max-h-[calc(100dvh-9.5rem)] overflow-y-auto overscroll-contain pr-1 space-y-2">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {activeLesson.hanzi.map((h) => renderLessonCharTile(h, 'rail'))}
-                  </div>
-                  {activeLesson.readingHanzi.length > 0 && (
-                    <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
-                      <div className="text-[0.6875rem] font-semibold text-[var(--ink-muted)]">
-                        Reading 生字 ({formatCount(activeLesson.readingHanzi.length)})
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {activeLesson.readingHanzi.map((h) => renderLessonCharTile(h, 'rail'))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </aside>
-
-            {/* Center: Sticky 米字格 Canvas & 3-Stage Workbook Drill */}
-            <section
-              className={`${
-                workspaceTab === 'write' ? '' : 'hidden @[860px]:block'
-              } @[860px]:col-span-4 @[1060px]:col-span-5 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
-                writingHand === 'left' ? '@[860px]:order-1' : '@[860px]:order-2'
-              }`}
-            >
-              <div className="@container rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-4 flex flex-col items-center space-y-3">
-                <div className="w-full flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)]">
-                  <span>Interactive 米字格 Canvas</span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold text-[0.6875rem]">
-                      Write FSRS: {activeRecord?.writingFsrsCard
-                        ? `${activeRecord.writingFsrsCard.stability.toFixed(1)}d`
-                        : 'New'}
-                    </span>
-                    <span className="font-mono">
-                      {strokeCount ? `${formatCount(strokeCount)} strokes` : 'Loading...'}
-                    </span>
-                  </span>
-                  {writeStampVisible && <SealStamp label="写会" size="sm" animate />}
-                </div>
-
-                {/* 3-Stage Workbook Writing Drill: 1. Trace 描红 → 2. Ghost 半临 → 3. Recall 默写 */}
-                <div
-                  role="group"
-                  aria-label="3-stage workbook writing drill"
-                  className="w-full grid grid-cols-3 gap-1 bg-[var(--surface-muted)] p-1 rounded-xl border border-[var(--border)]"
-                >
-                  {DRILL_STAGES.map((s) => {
-                    const done = Boolean(activeStages[s.id]);
-                    const active = drillStage === s.id;
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => handleSelectDrillStage(s.id)}
-                        aria-pressed={active}
-                        className={`min-h-[44px] px-1.5 py-1 rounded-lg text-[0.6875rem] leading-tight font-semibold inline-flex items-center justify-center gap-1 text-center transition-colors ${
-                          active
-                            ? 'bg-[var(--seal-fill)] text-white shadow-[var(--shadow-subtle)]'
-                            : done
-                              ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                              : 'text-[var(--ink-muted)] hover:bg-[var(--surface)] hover:text-[var(--ink)]'
-                        }`}
-                      >
-                        {done && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                        <span>{s.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="inline-flex items-center px-3 py-1 rounded-full bg-[var(--seal-soft)] text-[var(--seal-text)] text-xs font-medium">
-                  Radical: {activeItem.radical} · {activeItem.radicalName}
-                </div>
-
-              <div
-                ref={canvasBoxRef}
-                className="relative w-full max-w-[260px] xl:max-w-[340px] aspect-square rounded-2xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden flex items-center justify-center shadow-[inset_0_1px_3px_rgba(31,30,28,0.05)]"
-              >
-                {/* 米字格 SVG background guides */}
-                <svg
-                  viewBox="0 0 260 260"
-                  className="absolute inset-0 w-full h-full pointer-events-none opacity-60"
-                >
-                  <line x1="130" y1="0" x2="130" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
-                  <line x1="0" y1="130" x2="260" y2="130" stroke="var(--border)" strokeDasharray="4 4" />
-                  <line x1="0" y1="0" x2="260" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
-                  <line x1="260" y1="0" x2="0" y2="260" stroke="var(--border)" strokeDasharray="4 4" />
-                </svg>
-
-                <div
-                  ref={writerContainerRef}
-                  className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
-                />
-                <StrokeGuideOverlay
-                  medians={strokeMedians}
-                  strokeIndex={currentStrokeIdx}
-                  size={overlayCanvasSize}
-                  padding={16}
-                  visible={
-                    quizActive &&
-                    (drillStage === 'trace' || drillStage === 'ghost' || showStrokeGuideHint)
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-2 @[340px]:grid-cols-4 gap-2 w-full">
-                <button
-                  type="button"
-                  onClick={handleAnimate}
-                  className="min-h-[44px] px-2.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Play className="w-3.5 h-3.5 shrink-0" />
-                  <span>Animate</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleStartQuiz}
-                  className="min-h-[44px] px-2.5 py-2 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Pencil className="w-3.5 h-3.5 shrink-0" />
-                  <span>{quizActive ? 'Restart' : 'Practice'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleHintStroke}
-                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                    !quizActive && showOutline
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
-                  }`}
-                >
-                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                  <span>Hint Stroke</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClear}
-                  className="min-h-[44px] px-2.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>Clear</span>
-                </button>
-              </div>
-
-              {/* Writing preferences: Apple Pencil palm rejection + left-handed layout mirror */}
-              <div className="grid grid-cols-1 @[860px]/workspace:grid-cols-2 gap-2 w-full">
-                <button
-                  type="button"
-                  onClick={handleTogglePenOnly}
-                  aria-pressed={penOnly}
-                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                    penOnly
-                      ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
-                  }`}
-                >
-                  <PenTool className="w-3.5 h-3.5 shrink-0" />
-                  <span>Pencil Only{penOnly ? ' · On' : ''}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleToggleWritingHand}
-                  aria-pressed={writingHand === 'left'}
-                  className={`hidden @[860px]/workspace:inline-flex min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-semibold items-center justify-center gap-1.5 transition-colors ${
-                    writingHand === 'left'
-                      ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
-                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
-                  }`}
-                >
-                  <span>{writingHand === 'left' ? 'Left-Handed' : 'Right-Handed'}</span>
-                </button>
-              </div>
-
-              <div className="w-full text-center text-xs text-[var(--ink-muted)] bg-[var(--bg)] rounded-xl px-3 py-2 border border-[var(--border)]">
-                {strokeStatus}
-              </div>
-              {stageSavedMsg && (
-                <p className="text-[0.6875rem] text-[var(--jade-text)] font-semibold text-center">
-                  {stageSavedMsg}
-                </p>
-              )}
-              </div>
-            </section>
-
-            {/* Right: Etymology, Component Tree, Tone-Pinyin Drill & 读一读 Preview */}
-            <div
-              className={`@[860px]:col-span-5 @[1060px]:col-span-4 space-y-4 ${
-                writingHand === 'left' ? '@[860px]:order-2' : '@[860px]:order-3'
-              }`}
-            >
-              {/* Desktop right-pane switcher: Words & 造句 vs Components & Pinyin */}
-              <div
-                role="tablist"
-                aria-label="Character pane"
-                className="hidden @[860px]:grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)]"
-              >
-                {(
-                  [
-                    { id: 'preview', label: 'Words & 造句' },
-                    { id: 'details', label: 'Components & Pinyin' },
-                  ] as const
-                ).map((pane) => {
-                  const active = desktopRightTab === pane.id;
-                  return (
-                    <button
-                      key={pane.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setDesktopRightTab(pane.id)}
-                      className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors ${
-                        active
-                          ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      {pane.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div
-                className={`${
-                  workspaceTab === "details" ? "block" : "hidden"
-                } ${
-                  desktopRightTab === "details" ? "@[860px]:block" : "@[860px]:hidden"
-                } rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] p-5 space-y-4`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-baseline gap-3">
-                      <span
-                        className={`font-hanzi text-5xl font-bold ${
-                          settings.toneColors ? `tone-${activeItem.tone}` : ''
-                        }`}
-                      >
-                        {activeItem.char}
-                      </span>
-                      {activeItem.traditional !== activeItem.char && (
-                        <span
-                          className="font-hanzi text-2xl text-[var(--ink-muted)]"
-                          title="Traditional form"
-                        >
-                          ({activeItem.traditional})
-                        </span>
-                      )}
-                      <span className="font-mono text-lg font-semibold text-[var(--seal-text)]">
-                        {activeItem.pinyin}
-                      </span>
-                    </div>
-                    <div className="text-base font-medium mt-1">{activeItem.gloss}</div>
-                    <div className="text-xs text-[var(--ink-muted)] mt-0.5">
-                      Radical: {activeItem.radical} · {activeItem.radicalName}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handlePlayWord(activeItem.char)}
-                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--surface-muted)] transition-colors shrink-0"
-                    aria-label="Hear character pronunciation"
-                  >
-                    <Volume2 className="w-5 h-5" />
-                  </button>
-                </div>
-
-                {activeItem.polyphoneAlert && (
-                  <div className="rounded-xl bg-[var(--amber-soft)] border border-[var(--border)] px-3.5 py-2.5 text-xs flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-[var(--amber-text)] shrink-0 mt-0.5" />
-                    <span>{activeItem.polyphoneAlert}</span>
-                  </div>
-                )}
-
-                {activePolyEvolution && (
-                  <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3.5 py-2 text-xs text-[var(--ink-muted)]">
-                    <strong className="text-[var(--amber-text)]">Books 1-4 -&gt; Book 5:</strong>{' '}
-                    {activePolyEvolution.summary}
-                  </div>
-                )}
-
-                {/* Functional Component Breakdown */}
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                    Functional Components
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {componentOrigins.map((c, idx) => {
-                      const isActive = activeComponentIdx === idx;
-                      const isPinned = pinnedComponentIdx === idx;
-                      const originStatus = c.origin
-                        ? prereqStatusMap.get(c.origin.char)
-                        : undefined;
-                      const originBadgeClass =
-                        originStatus === 'known'
-                          ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                          : originStatus === 'needs-review'
-                            ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
-                            : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]';
-                      const componentTitle = c.origin
-                        ? `Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas · Learned in Book ${c.origin.book} · L${c.origin.lesson} 《${c.origin.lessonTitle}》 (${c.origin.pinyin}: ${c.origin.gloss})`
-                        : "Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas";
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          onMouseEnter={() => setHoveredComponentIdx(idx)}
-                          onMouseLeave={() =>
-                            setHoveredComponentIdx((prev) => (prev === idx ? null : prev))
-                          }
-                          onFocus={() => setHoveredComponentIdx(idx)}
-                          onBlur={() =>
-                            setHoveredComponentIdx((prev) => (prev === idx ? null : prev))
-                          }
-                          onClick={() =>
-                            setPinnedComponentIdx((prev) => (prev === idx ? null : idx))
-                          }
-                          aria-pressed={isPinned}
-                          title={componentTitle}
-                          className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs flex items-center gap-2 transition-colors ${
-                            isActive
-                              ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)] shadow-[var(--shadow-subtle)]'
-                              : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)] hover:bg-[var(--surface-muted)]'
-                          }`}
-                        >
-                          <span className="font-hanzi text-lg font-bold">{c.part}</span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[0.6875rem] font-medium ${
-                              c.role === 'semantic'
-                                ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                                : c.role === 'phonetic'
-                                  ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
-                                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
-                            }`}
-                          >
-                            {formatRoleLabel(c.role)}
-                          </span>
-                          <span className="text-[var(--ink-muted)]">{c.hint}</span>
-                          {c.origin && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded-md text-[0.6875rem] font-mono font-semibold ${originBadgeClass}`}
-                            >
-                              B{c.origin.book}·L{c.origin.lesson}
+                            <span className="block text-xs text-[var(--ink-muted)] truncate mt-0.5">
+                              {comp.pinyin} · {comp.gloss}
                             </span>
-                          )}
+                          </div>
+                          <Volume2
+                            className={`w-4 h-4 shrink-0 ${
+                              isPlaying ? 'text-[var(--accent-text)]' : 'text-[var(--ink-muted)]'
+                            }`}
+                            aria-hidden="true"
+                          />
                         </button>
                       );
                     })}
                   </div>
-                  <p className="text-[0.6875rem] text-[var(--ink-muted)]">
-                    Hover or tap a component to highlight its strokes on the 米字格 canvas
-                  </p>
-                  {componentOrigins.some((c) => Boolean(c.origin)) && (
-                    <p className="text-[0.6875rem] text-[var(--ink-muted)]">
-                      Badges like B1·L6 mark components you already learned in Books 1-4.
-                    </p>
-                  )}
-                  <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-                    {activeItem.etymologyNote}
-                  </p>
-                </div>
+                ) : (
+                  <div className="py-6 text-center text-sm text-[var(--ink-muted)]">
+                    No morphological compounds listed for “{activeItem.char}” in this lesson.
+                  </div>
+                )}
+              </div>
+            </StudySurface>
 
-                {/* Tone-Enforced Pinyin Typing Drill */}
-                <form
-                  onSubmit={handleCheckPinyin}
-                  className="pt-3 border-t border-[var(--border)] space-y-2"
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="hanzi-pinyin-input" className="font-semibold">
-                      Tone-Number Pinyin Check
-                    </label>
-                    <span className="text-[var(--ink-muted)] font-mono">
-                      Live: {numberedToMarkedPinyin(pinyinInput) || 'e.g. chao1'}
-                    </span>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      id="hanzi-pinyin-input"
-                      type="text"
-                      value={pinyinInput}
-                      onChange={(e) => {
-                        setPinyinInput(e.target.value);
-                        setPinyinFeedback(null);
-                      }}
-                      placeholder="Type pinyin + tone 1-5 (e.g. chao1)"
-                      inputMode="text"
-                      enterKeyHint="done"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      autoComplete="off"
-                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] font-mono"
-                    />
-                    <button
-                      type="submit"
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--ink)] text-[var(--bg)] text-xs font-semibold"
-                    >
-                      Verify
-                    </button>
-                  </div>
-                  {pinyinFeedback && (
-                    <div
-                      className={`text-xs flex items-center gap-1.5 font-medium ${
-                        pinyinFeedback.ok ? 'text-[var(--jade-text)]' : 'text-[var(--seal-text)]'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      {pinyinFeedback.msg}
-                    </div>
-                  )}
-                </form>
+            {/* Shared preview, example sentence & inline 造句 composer */}
+            <div className="max-w-3xl mx-auto">{renderPreviewPanel()}</div>
+
+            {/* Collapsed disclosure for all lesson compounds */}
+            <div className="max-w-3xl mx-auto">
+              <DisclosureRow
+                title="All Lesson Compounds · 本课词语网"
+                subtitle={`L${activeLesson.number} · ${formatCount(allLessonHanzi.length)} characters`}
+                defaultOpen={false}
+              >
+                <div className="divide-y divide-[var(--divider)]">
+                  {allLessonHanzi.map((h) => {
+                    const isSelected = h.char === activeItem.char;
+                    return (
+                      <div
+                        key={`all-${h.isReadingOnly ? 'read-' : ''}${h.char}`}
+                        className={`py-3 flex flex-col sm:flex-row sm:items-center gap-3 ${
+                          isSelected ? 'bg-[var(--surface-selected)]/45 -mx-2 px-2 rounded-[10px]' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedChar(h.char);
+                            onStateChange?.({ mode: 'lesson', lessonId, char: h.char });
+                          }}
+                          className="min-h-[44px] sm:w-32 shrink-0 flex items-center gap-2.5 text-left rounded-[10px] px-2 py-1 hover:bg-[var(--surface-muted)] transition-colors cursor-pointer"
+                        >
+                          <span
+                            lang="zh-Hans"
+                            className={`font-hanzi text-2xl font-semibold leading-none ${
+                              settings.toneColors ? `tone-${h.tone}` : ''
+                            }`}
+                          >
+                            {h.char}
+                          </span>
+                          <span className="min-w-0">
+                            <span lang="zh-Latn" className="block font-pinyin text-xs text-[var(--ink)] truncate">
+                              {h.pinyin}
+                            </span>
+                            <span className="block text-xs text-[var(--ink-muted)] truncate">
+                              {h.gloss}
+                            </span>
+                          </span>
+                        </button>
+
+                        <div className="flex flex-wrap gap-1.5 flex-1">
+                          {h.compounds.length > 0 ? (
+                            h.compounds.map((comp) => {
+                              const isPlaying = playingWord === comp.word;
+                              return (
+                                <button
+                                  key={`${h.char}-${comp.word}`}
+                                  type="button"
+                                  onClick={() => handlePlayWord(comp.word)}
+                                  className={`min-h-[44px] px-3 py-1.5 rounded-[10px] border inline-flex items-center gap-2 text-xs transition-colors cursor-pointer ${
+                                    isPlaying
+                                      ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)]'
+                                      : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] text-[var(--ink)]'
+                                  }`}
+                                >
+                                  <span lang="zh-Hans" className="font-hanzi text-sm font-semibold">
+                                    <ToneColoredWord
+                                      text={comp.word}
+                                      tones={comp.tones}
+                                      enabled={settings.toneColors}
+                                    />
+                                  </span>
+                                  <span className="text-[var(--ink-muted)]">{comp.gloss}</span>
+                                  <Volume2
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      isPlaying
+                                        ? 'text-[var(--accent-text)]'
+                                        : 'text-[var(--ink-muted)]'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <span className="min-h-[44px] inline-flex items-center text-xs text-[var(--ink-muted)]">
+                              No listed compounds
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </DisclosureRow>
+            </div>
+          </div>
+        ) : (
+          /* View 1: Stroke Lab (写一写) — Writing-First Calligraphy Desk */
+          <div data-hanzi-workspace="true" className="@container/workspace">
+            <div className="@container space-y-3">
+              {/* Mobile-only compact horizontal mastery strip */}
+              <div className="@[860px]:hidden">
+                <CharacterRail
+                  layout="mobile"
+                  lessonNumber={activeLesson.number}
+                  mainHanzi={activeLesson.hanzi}
+                  readingHanzi={activeLesson.readingHanzi}
+                  selectedChar={activeItem.char}
+                  recordMap={recordMap}
+                  drillStagesDone={drillStagesDone}
+                  toneColors={settings.toneColors}
+                  masteredCount={lessonMasteryCount}
+                  totalCount={allLessonHanzi.length}
+                  onSelectChar={selectLessonChar}
+                  onStepChar={stepLessonChar}
+                  onStartGuidedPractice={handleStartGuidedPractice}
+                />
               </div>
 
-              {/* Shared 读一读 Preview, example sentence & inline zaoju panel */}
-              <div
-                className={`${
-                  workspaceTab === "preview" ? "block" : "hidden"
-                } ${
-                  desktopRightTab === "preview" ? "@[860px]:block" : "@[860px]:hidden"
-                }`}
-              >
-                {renderPreviewPanel()}
+              {/* Mobile-only workspace pane switcher (Write / Details / Words) */}
+              <div className="@[860px]:hidden">
+                <div
+                  role="tablist"
+                  aria-label="Hanzi workspace panes"
+                  className="grid grid-cols-3 gap-1 border-b border-[var(--divider)]"
+                >
+                  {(
+                    [
+                      { id: 'write' as const, label: 'Write' },
+                      { id: 'details' as const, label: 'Details' },
+                      { id: 'preview' as const, label: 'Words' },
+                    ] as const
+                  ).map((t) => {
+                    const active = workspaceTab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setWorkspaceTab(t.id)}
+                        className={`min-h-[44px] -mb-px px-2 text-sm border-b-2 transition-[border-color,color] duration-[180ms] ease-[var(--ease-out)] cursor-pointer ${
+                          active
+                            ? 'border-[var(--accent-fill)] text-[var(--accent-text)] font-semibold'
+                            : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Responsive 3-column calligraphy desk */}
+              <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-5 items-start">
+                {/* Left Rail: Desktop sticky CharacterRail */}
+                <aside
+                  className={`hidden @[860px]:block @[860px]:col-span-3 @[1060px]:col-span-3 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
+                    writingHand === 'left' ? '@[860px]:order-3' : '@[860px]:order-1'
+                  }`}
+                >
+                  <CharacterRail
+                    layout="desktop"
+                    lessonNumber={activeLesson.number}
+                    mainHanzi={activeLesson.hanzi}
+                    readingHanzi={activeLesson.readingHanzi}
+                    selectedChar={activeItem.char}
+                    recordMap={recordMap}
+                    drillStagesDone={drillStagesDone}
+                    toneColors={settings.toneColors}
+                    masteredCount={lessonMasteryCount}
+                    totalCount={allLessonHanzi.length}
+                    onSelectChar={selectLessonChar}
+                    onStepChar={stepLessonChar}
+                    onStartGuidedPractice={handleStartGuidedPractice}
+                    scrollClassName="@[860px]:max-h-[calc(100dvh-9.5rem)] overflow-y-auto overscroll-contain pr-1 space-y-2"
+                  />
+                </aside>
+
+                {/* Center: Writing-First 米字格 Calligraphy Desk */}
+                <section
+                  className={`${
+                    workspaceTab === 'write' ? '' : 'hidden @[860px]:block'
+                  } @[860px]:col-span-4 @[1060px]:col-span-5 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
+                    writingHand === 'left' ? '@[860px]:order-1' : '@[860px]:order-2'
+                  }`}
+                >
+                  <StudySurface padding="md" elevated className="@container flex flex-col items-center space-y-4">
+                    {/* Compact active character header directly above canvas */}
+                    <div className="w-full flex items-center justify-between gap-3">
+                      <div className="flex items-baseline gap-2.5 min-w-0">
+                        <span
+                          lang="zh-Hans"
+                          className={`font-hanzi text-3xl font-semibold leading-none shrink-0 ${
+                            settings.toneColors ? `tone-${activeItem.tone}` : 'text-[var(--ink)]'
+                          }`}
+                        >
+                          {activeItem.char}
+                        </span>
+                        <span lang="zh-Latn" className="font-pinyin text-base font-medium text-[var(--accent-text)] shrink-0">
+                          {activeItem.pinyin}
+                        </span>
+                        <span className="text-sm text-[var(--ink-muted)] truncate">
+                          {activeItem.gloss}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {writeStampVisible && <SealStamp label="写会" size="sm" animate />}
+                        <IconButton
+                          label={`Hear ${activeItem.char}`}
+                          variant="quiet"
+                          onClick={() => handlePlayWord(activeItem.char)}
+                        >
+                          <Volume2 className="w-4 h-4 text-[var(--accent-text)]" />
+                        </IconButton>
+                      </div>
+                    </div>
+
+                    {/* Reserved square 米字格 drawing surface */}
+                    <div
+                      ref={canvasBoxRef}
+                      className="relative w-full max-w-[260px] xl:max-w-[340px] aspect-square rounded-[14px] border border-[var(--border-strong)]/45 bg-[var(--canvas-paper)] overflow-hidden flex items-center justify-center"
+                    >
+                      <svg
+                        viewBox="0 0 260 260"
+                        aria-hidden="true"
+                        className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
+                      >
+                        <line x1="130" y1="0" x2="130" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+                        <line x1="0" y1="130" x2="260" y2="130" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+                        <line x1="0" y1="0" x2="260" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+                        <line x1="260" y1="0" x2="0" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
+                      </svg>
+
+                      <div
+                        ref={writerContainerRef}
+                        className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
+                      />
+                      <StrokeGuideOverlay
+                        medians={strokeMedians}
+                        strokeIndex={currentStrokeIdx}
+                        size={overlayCanvasSize}
+                        padding={16}
+                        visible={
+                          quizActive &&
+                          (drillStage === 'trace' ||
+                            drillStage === 'ghost' ||
+                            showStrokeGuideHint)
+                        }
+                      />
+                    </div>
+
+                    {/* Quiet metadata line beneath canvas */}
+                    <div className="w-full flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--ink-muted)]">
+                      <span>
+                        Radical: <strong className="font-hanzi text-[var(--ink)]">{activeItem.radical}</strong>{' '}
+                        {activeItem.radicalName}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {strokeCount ? `${formatCount(strokeCount)} strokes` : 'Loading…'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        Write FSRS:{' '}
+                        {activeRecord?.writingFsrsCard
+                          ? `${activeRecord.writingFsrsCard.stability.toFixed(1)}d`
+                          : 'New'}
+                      </span>
+                    </div>
+
+                    {/* 3-Stage Sequence: Trace → Ghost → Recall */}
+                    <div
+                      role="group"
+                      aria-label="3-stage workbook writing drill"
+                      className="w-full grid grid-cols-3 gap-1 bg-[var(--surface-muted)] p-1 rounded-[12px] border border-[var(--border)]"
+                    >
+                      {DRILL_STAGES.map((s) => {
+                        const done = Boolean(activeStages[s.id]);
+                        const active = drillStage === s.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => handleSelectDrillStage(s.id)}
+                            aria-pressed={active}
+                            className={`min-h-[44px] px-2 rounded-[9px] text-xs leading-tight font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
+                              active
+                                ? 'bg-[var(--surface)] text-[var(--accent-text)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                                : done
+                                  ? 'text-[var(--mastery-gold-text)] hover:bg-[var(--surface)]/60 border border-transparent'
+                                  : 'text-[var(--ink-muted)] hover:bg-[var(--surface)]/60 hover:text-[var(--ink)] border border-transparent'
+                            }`}
+                          >
+                            {done && (
+                              <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{s.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Primary practice controls */}
+                    <div className="grid grid-cols-2 @[340px]:grid-cols-4 gap-2 w-full">
+                      <button
+                        type="button"
+                        onClick={handleAnimate}
+                        className="min-h-[44px] px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink)] inline-flex items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Animate</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStartQuiz}
+                        className="min-h-[44px] px-2.5 rounded-[10px] bg-[var(--accent-fill)] hover:bg-[var(--accent-hover)] text-[var(--ink-on-fill)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{quizActive ? 'Restart' : 'Practice'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleHintStroke}
+                        className={`min-h-[44px] px-2.5 rounded-[10px] border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                          !quizActive && showOutline
+                            ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
+                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]'
+                        }`}
+                      >
+                        <Lightbulb className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Hint Stroke</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClear}
+                        className="min-h-[44px] px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink)] inline-flex items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Clear</span>
+                      </button>
+                    </div>
+
+                    {/* Quiet writing preferences */}
+                    <div className="grid grid-cols-1 @[860px]/workspace:grid-cols-2 gap-2 w-full">
+                      <button
+                        type="button"
+                        onClick={handleTogglePenOnly}
+                        aria-pressed={penOnly}
+                        className={`min-h-[44px] px-2.5 rounded-[10px] border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                          penOnly
+                            ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
+                            : 'border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <PenTool className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Pencil Only{penOnly ? ' · On' : ''}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleToggleWritingHand}
+                        aria-pressed={writingHand === 'left'}
+                        className={`hidden @[860px]/workspace:inline-flex min-h-[44px] px-2.5 rounded-[10px] border text-xs font-medium items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                          writingHand === 'left'
+                            ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
+                            : 'border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <span>{writingHand === 'left' ? 'Left-Handed' : 'Right-Handed'}</span>
+                      </button>
+                    </div>
+
+                    {/* Single unobtrusive status line */}
+                    <div className="w-full pt-2 border-t border-[var(--divider)] space-y-1">
+                      <StatusLine
+                        tone={stageSavedMsg ? 'success' : 'neutral'}
+                        message={strokeStatus}
+                        className="justify-center"
+                      />
+                      {stageSavedMsg && (
+                        <p className="text-xs text-[var(--jade-text)] font-semibold text-center">
+                          {stageSavedMsg}
+                        </p>
+                      )}
+                    </div>
+                  </StudySurface>
+                </section>
+
+                {/* Right Pane: Words & 造句 vs Components & Pinyin */}
+                <div
+                  className={`@[860px]:col-span-5 @[1060px]:col-span-4 space-y-4 ${
+                    writingHand === 'left' ? '@[860px]:order-2' : '@[860px]:order-3'
+                  }`}
+                >
+                  {/* Desktop right-pane underline switcher */}
+                  <div
+                    role="tablist"
+                    aria-label="Character pane"
+                    className="hidden @[860px]:grid grid-cols-2 border-b border-[var(--divider)]"
+                  >
+                    {(
+                      [
+                        { id: 'preview', label: 'Words & 造句' },
+                        { id: 'details', label: 'Components & Pinyin' },
+                      ] as const
+                    ).map((pane) => {
+                      const active = desktopRightTab === pane.id;
+                      return (
+                        <button
+                          key={pane.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setDesktopRightTab(pane.id)}
+                          className={`min-h-[44px] -mb-px px-3 text-sm border-b-2 transition-[border-color,color] duration-[180ms] ease-[var(--ease-out)] cursor-pointer ${
+                            active
+                              ? 'border-[var(--accent-fill)] text-[var(--accent-text)] font-semibold'
+                              : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                          }`}
+                        >
+                          {pane.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Components, Etymology & Pinyin Check panel */}
+                  <div
+                    className={`${
+                      workspaceTab === 'details' ? 'block' : 'hidden'
+                    } ${
+                      desktopRightTab === 'details' ? '@[860px]:block' : '@[860px]:hidden'
+                    }`}
+                  >
+                    <StudySurface padding="md" className="space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-baseline gap-2.5 flex-wrap">
+                            <span
+                              lang="zh-Hans"
+                              className={`font-hanzi text-5xl font-semibold leading-none ${
+                                settings.toneColors ? `tone-${activeItem.tone}` : ''
+                              }`}
+                            >
+                              {activeItem.char}
+                            </span>
+                            {activeItem.traditional !== activeItem.char && (
+                              <span
+                                lang="zh-Hant"
+                                className="font-hanzi text-2xl text-[var(--ink-muted)]"
+                                title="Traditional form"
+                              >
+                                ({activeItem.traditional})
+                              </span>
+                            )}
+                            <span lang="zh-Latn" className="font-pinyin text-lg font-semibold text-[var(--accent-text)]">
+                              {activeItem.pinyin}
+                            </span>
+                          </div>
+                          <div className="text-base font-medium text-[var(--ink)]">
+                            {activeItem.gloss}
+                          </div>
+                          <div className="text-xs text-[var(--ink-muted)]">
+                            Radical: {activeItem.radical} · {activeItem.radicalName}
+                          </div>
+                        </div>
+                        <IconButton
+                          label="Hear character pronunciation"
+                          variant="secondary"
+                          onClick={() => handlePlayWord(activeItem.char)}
+                        >
+                          <Volume2 className="w-5 h-5 text-[var(--accent-text)]" />
+                        </IconButton>
+                      </div>
+
+                      {activeItem.polyphoneAlert && (
+                        <InlineNotice tone="warning">{activeItem.polyphoneAlert}</InlineNotice>
+                      )}
+
+                      {activePolyEvolution && (
+                        <p className="text-xs text-[var(--ink-secondary-text)] leading-relaxed border-l-2 border-[var(--amber)] pl-3">
+                          <strong className="text-[var(--amber-text)]">Books 1–4 → Book 5:</strong>{' '}
+                          {activePolyEvolution.summary}
+                        </p>
+                      )}
+
+                      {/* Functional Component Breakdown */}
+                      <div className="pt-3 border-t border-[var(--divider)] space-y-2.5">
+                        <div className="text-xs font-semibold text-[var(--ink-muted)]">
+                          Functional Components
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {componentOrigins.map((c, idx) => {
+                            const isActive = activeComponentIdx === idx;
+                            const isPinned = pinnedComponentIdx === idx;
+                            const originStatus = c.origin
+                              ? prereqStatusMap.get(c.origin.char)
+                              : undefined;
+                            const originBadgeClass =
+                              originStatus === 'known'
+                                ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
+                                : originStatus === 'needs-review'
+                                  ? 'bg-[var(--amber-soft)] text-[var(--amber-text)]'
+                                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]';
+                            const componentTitle = c.origin
+                              ? `Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas · Learned in Book ${c.origin.book} · L${c.origin.lesson} 《${c.origin.lessonTitle}》 (${c.origin.pinyin}: ${c.origin.gloss})`
+                              : "Hover, focus, or tap to highlight this component's strokes on the 米字格 canvas";
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onMouseEnter={() => setHoveredComponentIdx(idx)}
+                                onMouseLeave={() =>
+                                  setHoveredComponentIdx((prev) => (prev === idx ? null : prev))
+                                }
+                                onFocus={() => setHoveredComponentIdx(idx)}
+                                onBlur={() =>
+                                  setHoveredComponentIdx((prev) => (prev === idx ? null : prev))
+                                }
+                                onClick={() =>
+                                  setPinnedComponentIdx((prev) => (prev === idx ? null : idx))
+                                }
+                                aria-pressed={isPinned}
+                                title={componentTitle}
+                                className={`min-h-[44px] px-3 py-1.5 rounded-[10px] border text-xs flex items-center gap-2 transition-colors duration-[var(--dur-fast)] cursor-pointer ${
+                                  isActive
+                                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                                    : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--border-strong)]'
+                                }`}
+                              >
+                                <span lang="zh-Hans" className="font-hanzi text-lg font-semibold">
+                                  {c.part}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-[6px] text-xs font-medium ${
+                                    c.role === 'semantic'
+                                      ? 'bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                                      : c.role === 'phonetic'
+                                        ? 'bg-[var(--surface-selected)] text-[var(--accent-text)]'
+                                        : 'bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  {formatRoleLabel(c.role)}
+                                </span>
+                                <span className="text-[var(--ink-muted)]">{c.hint}</span>
+                                {c.origin && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-[6px] text-xs font-mono font-semibold ${originBadgeClass}`}
+                                  >
+                                    B{c.origin.book}·L{c.origin.lesson}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                          Hover or tap a component to highlight its strokes on the 米字格 canvas.
+                          {componentOrigins.some((c) => Boolean(c.origin))
+                            ? ' Badges like B1·L6 mark components learned in Books 1–4.'
+                            : ''}
+                        </p>
+                        <p className="text-sm text-[var(--ink-secondary-text)] leading-[var(--leading-body)]">
+                          {activeItem.etymologyNote}
+                        </p>
+                      </div>
+
+                      {/* Tone-Enforced Pinyin Typing Drill */}
+                      <form
+                        onSubmit={handleCheckPinyin}
+                        className="pt-3.5 border-t border-[var(--divider)] space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <label htmlFor="hanzi-pinyin-input" className="font-semibold text-[var(--ink)]">
+                            Tone-Number Pinyin Check
+                          </label>
+                          <span className="text-[var(--ink-muted)] font-mono">
+                            Live: {numberedToMarkedPinyin(pinyinInput) || 'e.g. chao1'}
+                          </span>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            id="hanzi-pinyin-input"
+                            type="text"
+                            value={pinyinInput}
+                            onChange={(e) => {
+                              setPinyinInput(e.target.value);
+                              setPinyinFeedback(null);
+                            }}
+                            placeholder="Type pinyin + tone 1-5 (e.g. chao1)"
+                            inputMode="text"
+                            enterKeyHint="done"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            autoComplete="off"
+                            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] font-mono text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)]"
+                          />
+                          <Button type="submit" variant="secondary" size="sm">
+                            Verify
+                          </Button>
+                        </div>
+                        {pinyinFeedback && (
+                          <StatusLine
+                            tone={pinyinFeedback.ok ? 'success' : 'danger'}
+                            message={pinyinFeedback.msg}
+                          />
+                        )}
+                      </form>
+                    </StudySurface>
+                  </div>
+
+                  {/* Shared 读一读 Preview, example sentence & inline 造句 panel */}
+                  <div
+                    className={`${
+                      workspaceTab === 'preview' ? 'block' : 'hidden'
+                    } ${
+                      desktopRightTab === 'preview' ? '@[860px]:block' : '@[860px]:hidden'
+                    }`}
+                  >
+                    {renderPreviewPanel()}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-        </div>
-      )}
+        )}
       </div>
     </>
   );

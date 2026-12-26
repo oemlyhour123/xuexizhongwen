@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronUp, RotateCcw, Volume2 } from 'lucide-react';
+import { RotateCcw, Volume2 } from 'lucide-react';
 import { getLessonIllustrations } from '../data/lessonIllustrations.ts';
 import { LESSON7_POEMS, POETRY_PARAPHRASES, type PoemMeta } from '../data/poetryParaphrases.ts';
 import {
@@ -10,7 +10,9 @@ import {
 } from '../lib/pinyinTools.ts';
 import { convertTokensToScript, formatScript, type ScriptMode } from '../lib/scriptConverter.ts';
 import type { LessonData, Sentence, TextToken, ToneNum } from '../types/curriculum.ts';
+import { handleRovingTabKeyDown } from './AccessibleTabs.tsx';
 import { ToneColoredWord } from './ToneText.tsx';
+import { DisclosureRow, SegmentedControl } from './ui/index.ts';
 
 export interface PoetryRecitationViewProps {
   lesson: LessonData;
@@ -160,7 +162,9 @@ export function PoetryRecitationView({
   onSwitchToStandardReader,
 }: PoetryRecitationViewProps) {
   const defaultPoemId: PoemMeta['id'] = initialRegister === 'reading' ? 'chilege' : 'youziyin';
-  const [internalPoemId, setInternalPoemId] = useState<PoemMeta['id']>(selectedPoemId ?? defaultPoemId);
+  const [internalPoemId, setInternalPoemId] = useState<PoemMeta['id']>(
+    selectedPoemId ?? defaultPoemId
+  );
   const activePoemId = selectedPoemId ?? internalPoemId;
   const setActivePoemId = (id: PoemMeta['id']) => {
     setInternalPoemId(id);
@@ -202,8 +206,7 @@ export function PoetryRecitationView({
 
   const activeIllustration = useMemo(() => {
     const plates = getLessonIllustrations(lesson.id, activePoem.register);
-    const idx =
-      activePoem.id === 'jiangxue' || activePoem.id === 'zashi' ? 1 : 0;
+    const idx = activePoem.id === 'jiangxue' || activePoem.id === 'zashi' ? 1 : 0;
     return plates[idx] ?? null;
   }, [lesson.id, activePoem.id, activePoem.register]);
 
@@ -249,14 +252,21 @@ export function PoetryRecitationView({
     ? formatScript(activePoem.dynasty, scriptMode)
     : `[${formatScript(activePoem.dynasty, scriptMode)}] ${formatScript(activePoem.poet, scriptMode)}`;
 
+  const poemIds = LESSON7_POEMS.map((p) => p.id);
+
   return (
-    <div className="max-w-[680px] mx-auto space-y-4">
-      {/* Top 4-poem selector row */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="max-w-[680px] mx-auto space-y-5">
+      {/* Poem switcher + Prose fallback */}
+      <div className="flex items-center justify-between gap-3 border-b border-[var(--divider)]">
         <div
           role="tablist"
           aria-label="Lesson 7 poems"
-          className="bg-[var(--surface-muted)] p-1 rounded-xl inline-flex flex-wrap gap-0.5 border border-[var(--border)]"
+          onKeyDown={(e) =>
+            handleRovingTabKeyDown(e, poemIds, activePoem.id, (id) =>
+              setActivePoemId(id as PoemMeta['id'])
+            )
+          }
+          className="flex items-center gap-1 overflow-x-auto scrollbar-none -mb-px min-w-0"
         >
           {LESSON7_POEMS.map((poem) => {
             const active = poem.id === activePoem.id;
@@ -265,12 +275,14 @@ export function PoetryRecitationView({
                 key={poem.id}
                 type="button"
                 role="tab"
+                data-tab-id={poem.id}
+                tabIndex={active ? 0 : -1}
                 aria-selected={active}
                 onClick={() => setActivePoemId(poem.id)}
-                className={`min-h-[44px] px-3 rounded-lg text-xs font-hanzi transition-colors ${
+                className={`min-h-[44px] px-3 border-b-2 text-sm font-songti whitespace-nowrap shrink-0 cursor-pointer transition-[border-color,color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
                   active
-                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
+                    ? 'border-[var(--accent-fill)] text-[var(--ink)] font-semibold'
+                    : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] font-normal'
                 }`}
               >
                 {formatScript(poem.title, scriptMode)}
@@ -282,203 +294,211 @@ export function PoetryRecitationView({
         <button
           type="button"
           onClick={onSwitchToStandardReader}
-          className="min-h-[44px] px-2.5 text-xs font-medium text-[var(--accent-text)] hover:underline inline-flex items-center gap-1"
+          className="min-h-[44px] px-2 text-xs font-semibold text-[var(--accent-text)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
         >
           Prose view
         </button>
       </div>
 
       {/* Recitation mode control bar */}
-      <div className="space-y-2">
-        <div
-          role="radiogroup"
-          aria-label="Poetry memorization mode"
-          className="bg-[var(--surface-muted)] p-1 rounded-xl grid grid-cols-2 sm:grid-cols-4 gap-1 border border-[var(--border)]"
-        >
-          {RECITATION_MODES.map((opt) => {
-            const active = mode === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => setMode(opt.id)}
-                className={`min-h-[44px] rounded-lg text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] border border-transparent'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SegmentedControl
+          ariaLabel="Poetry memorization mode"
+          mode="pill"
+          semantics="radiogroup"
+          value={mode}
+          onChange={setMode}
+          options={RECITATION_MODES}
+          className="w-full sm:w-auto overflow-x-auto scrollbar-none"
+        />
 
         {revealedChars.size > 0 && (
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => setRevealedChars(new Set())}
-              className="min-h-[44px] px-3 rounded-lg text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft)] inline-flex items-center gap-1.5 transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              Reset Blur
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setRevealedChars(new Set())}
+            className="min-h-[44px] px-3 rounded-[10px] text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Reset Blur</span>
+          </button>
         )}
       </div>
 
-      {/* Minimalist literary sheet */}
-      <article className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] px-6 sm:px-10 py-8 sm:py-10 reader-page-enter editorial-sheet" key={activePoem.id}>
-        <header className="text-center mb-6">
-          <h2 className="font-songti text-2xl sm:text-3xl font-semibold text-[var(--ink)]">
+      {/* Literary poetry sheet */}
+      <article
+        key={activePoem.id}
+        className="rounded-[18px] bg-[var(--surface)] border border-[var(--border)] px-6 sm:px-12 py-10 sm:py-12 reader-page-enter editorial-sheet"
+      >
+        <header className="text-center mb-8 space-y-2">
+          <div
+            className="text-xs font-mono tracking-[0.06em] text-[var(--ink-muted)] uppercase"
+            aria-hidden="true"
+          >
+            {formatScript(`第${lesson.number}课 · 古诗`, scriptMode)}
+          </div>
+          <h2
+            lang={scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans'}
+            className="font-songti text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-[var(--ink)] leading-tight"
+          >
             {formatScript(activePoem.title, scriptMode)}
           </h2>
-          <p className="text-sm text-[var(--ink-muted)] mt-1.5 font-hanzi">{metaLine}</p>
+          <p className="text-sm text-[var(--ink-muted)] font-songti">{metaLine}</p>
         </header>
 
         {activeIllustration && (
-          <figure className="max-w-[460px] mx-auto mb-7 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2">
-            <img
-              src={activeIllustration.src}
-              alt={activeIllustration.alt}
-              width={activeIllustration.width}
-              height={activeIllustration.height}
-              loading="lazy"
-              className="w-full h-auto rounded-lg object-contain dark:brightness-90 dark:contrast-105"
-            />
-            <figcaption className="mt-1.5 text-center text-[0.6875rem] text-[var(--ink-muted)] font-hanzi">
-              {formatScript(activeIllustration.captionZh, scriptMode)} · {activeIllustration.captionEn}
+          <figure className="max-w-[420px] mx-auto mb-9 space-y-2">
+            <div className="rounded-[12px] border border-[var(--divider)] bg-[var(--bg)] p-2">
+              <img
+                src={activeIllustration.src}
+                alt={activeIllustration.alt}
+                width={activeIllustration.width}
+                height={activeIllustration.height}
+                loading="lazy"
+                className="w-full h-auto rounded-[8px] object-contain dark:brightness-90 dark:contrast-105"
+              />
+            </div>
+            <figcaption className="text-center text-xs text-[var(--ink-muted)] font-hanzi">
+              {formatScript(activeIllustration.captionZh, scriptMode)} ·{' '}
+              {activeIllustration.captionEn}
             </figcaption>
           </figure>
         )}
 
-        <div className="space-y-6">
+        <div className="space-y-7 max-w-[540px] mx-auto">
           {stanzas.map((stanza) => {
             const isPlaying = playingSentenceId === stanza.sentence.id;
             const hasUnrevealed = stanza.allHiddenKeys.some((k) => !revealedChars.has(k));
 
             return (
-              <section key={stanza.sentence.id} className="space-y-2.5">
-                <div className="space-y-2.5">
-                  {stanza.lines.map((line) => (
-                    <div
-                      key={line.lineIdx}
-                      className="font-songti text-[28px] leading-[1.9] tracking-[0.06em] flex flex-wrap items-end justify-center gap-y-2"
-                    >
-                      {line.entries.map((entry) => {
-                        const displayChar = entry.displayChar;
+              <section
+                key={stanza.sentence.id}
+                className={`relative rounded-[14px] px-3 py-2 transition-colors ${
+                  isPlaying ? 'bg-[var(--accent-soft)]/35' : ''
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                  <div className="flex-1 space-y-2.5 min-w-0">
+                    {stanza.lines.map((line) => (
+                      <div
+                        key={line.lineIdx}
+                        className="font-songti text-[26px] sm:text-[30px] leading-[1.95] tracking-[0.06em] flex flex-wrap items-end justify-center gap-y-2"
+                      >
+                        {line.entries.map((entry) => {
+                          const displayChar = entry.displayChar;
 
-                        if (entry.isPunct) {
-                          return (
-                            <span
-                              key={entry.charKey}
-                              className="inline-flex items-end min-h-[44px] text-[var(--ink-muted)] select-none"
-                              aria-hidden="true"
-                            >
-                              {displayChar}
-                            </span>
-                          );
-                        }
-
-                        const isHidden =
-                          line.hiddenKeys.has(entry.charKey) && !revealedChars.has(entry.charKey);
-                        const showRuby = shouldShowPinyin(pinyinMode, entry.token, visibilityState);
-
-                        return (
-                          <button
-                            key={entry.charKey}
-                            type="button"
-                            onClick={() =>
-                              isHidden ? revealChar(entry.charKey) : onTapToken(entry.token)
-                            }
-                            aria-label={isHidden ? 'Reveal hidden character' : undefined}
-                            className={`inline-flex flex-col items-center min-w-[32px] min-h-[44px] px-0.5 rounded-md transition-colors ${
-                              isHidden
-                                ? 'justify-center mx-0.5 poetry-frosted-pill'
-                                : 'justify-end hover:bg-[var(--surface-muted)]'
-                            }`}
-                          >
-                            {!isHidden && showRuby && entry.pinyinSyllable && (
+                          if (entry.isPunct) {
+                            return (
                               <span
-                                key="ruby"
-                                className={`text-[0.6875rem] font-mono leading-none mb-0.5 tracking-normal ${
-                                  toneColors
-                                    ? `tone-${entry.tone}`
-                                    : 'text-[var(--ink-muted)]'
-                                }`}
+                                key={entry.charKey}
+                                className="inline-flex items-end min-h-[44px] text-[var(--ink-muted)] select-none"
+                                aria-hidden="true"
                               >
-                                {entry.pinyinSyllable}
+                                {displayChar}
                               </span>
-                            )}
-                            <span key="char" className={isHidden ? 'poetry-frosted-mask' : 'poetry-revealed-char'}>
-                              <ToneColoredWord
-                                text={displayChar}
-                                tones={[entry.tone]}
-                                enabled={!isHidden && toneColors && toneColorScope === 'hanzi'}
-                                className="leading-[1.35]"
-                              />
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
+                            );
+                          }
+
+                          const isHidden =
+                            line.hiddenKeys.has(entry.charKey) && !revealedChars.has(entry.charKey);
+                          const showRuby = shouldShowPinyin(
+                            pinyinMode,
+                            entry.token,
+                            visibilityState
+                          );
+
+                          return (
+                            <button
+                              key={entry.charKey}
+                              type="button"
+                              onClick={() =>
+                                isHidden ? revealChar(entry.charKey) : onTapToken(entry.token)
+                              }
+                              aria-label={isHidden ? 'Reveal hidden character' : undefined}
+                              className={`inline-flex flex-col items-center min-w-[32px] min-h-[44px] px-0.5 rounded-[8px] cursor-pointer transition-colors ${
+                                isHidden
+                                  ? 'justify-center mx-0.5 poetry-frosted-pill'
+                                  : 'justify-end hover:bg-[var(--surface-muted)]'
+                              }`}
+                            >
+                              {!isHidden && showRuby && entry.pinyinSyllable && (
+                                <span
+                                  key="ruby"
+                                  lang="zh-Latn"
+                                  className={`text-[0.6875rem] font-pinyin leading-none mb-0.5 tracking-normal ${
+                                    toneColors
+                                      ? `tone-${entry.tone}`
+                                      : 'text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  {entry.pinyinSyllable}
+                                </span>
+                              )}
+                              <span
+                                key="char"
+                                className={
+                                  isHidden ? 'poetry-frosted-mask' : 'poetry-revealed-char'
+                                }
+                              >
+                                <ToneColoredWord
+                                  text={displayChar}
+                                  tones={[entry.tone]}
+                                  enabled={!isHidden && toneColors && toneColorScope === 'hanzi'}
+                                  className="leading-[1.35]"
+                                />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Audio button beside each couplet (bottom-centered on tiny screens) */}
+                  <div className="flex sm:flex-col items-center justify-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onPlaySentence(stanza.sentence)}
+                      aria-label={`Play audio for ${formatScript(activePoem.title, scriptMode)} couplet`}
+                      className={`min-w-[44px] min-h-[44px] rounded-full inline-flex items-center justify-center cursor-pointer border transition-colors ${
+                        isPlaying
+                          ? 'text-[var(--accent-text)] bg-[var(--surface-selected)] border-[var(--accent-fill)]/35'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] border-transparent'
+                      }`}
+                    >
+                      <Volume2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Subtle per-stanza controls */}
-                <div className="mt-2 flex items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onPlaySentence(stanza.sentence)}
-                    aria-label={`Play audio for ${formatScript(activePoem.title, scriptMode)} couplet`}
-                    className={`min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center transition-colors border ${
-                      isPlaying
-                        ? 'text-[var(--accent-text)] bg-[var(--accent-soft)] border-[var(--border)]'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] border-transparent'
-                    }`}
-                  >
-                    <Volume2 className="w-4 h-4" aria-hidden="true" />
-                  </button>
-
-                  {hasUnrevealed && (
+                {hasUnrevealed && (
+                  <div className="mt-1.5 flex justify-center">
                     <button
                       type="button"
                       onClick={() => revealStanza(stanza.allHiddenKeys)}
-                      className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft)] transition-colors"
+                      className="min-h-[44px] px-3 rounded-[10px] text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)] cursor-pointer transition-colors"
                     >
                       Reveal line
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </section>
             );
           })}
         </div>
       </article>
 
-      {/* Bottom drawer toggle for paraphrase & English translation */}
-      <div className="flex justify-center">
-        <button
-          type="button"
-          onClick={() => setShowNotes((open) => !open)}
-          aria-expanded={showNotes}
-          className="min-h-[44px] px-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] shadow-[var(--shadow-subtle)] inline-flex items-center gap-1.5 transition-colors font-hanzi"
-        >
-          <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Paraphrase &amp; Translation · {formatScript('白话译文', scriptMode)}</span>
-          {showNotes ? (
-            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-          )}
-        </button>
-      </div>
-
-      {showNotes && (
-        <div className="panel-reveal rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-subtle)] divide-y divide-[var(--border)] overflow-hidden">
+      {/* Single paraphrase & translation disclosure beneath the poem */}
+      <DisclosureRow
+        title={
+          <span className="font-hanzi">
+            Paraphrase &amp; Translation · {formatScript('白话译文', scriptMode)}
+          </span>
+        }
+        subtitle="Plain-language modern Chinese paraphrase and English rendering"
+        open={showNotes}
+        onToggle={setShowNotes}
+      >
+        <div className="rounded-[14px] bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--divider)] overflow-hidden">
           {poemSentences.map((sentence) => {
             const classicalLine = sentence.tokens.map((tok) => tok.text).join('');
             const paraphrase = POETRY_PARAPHRASES[sentence.id] ?? '';
@@ -497,7 +517,7 @@ export function PoetryRecitationView({
             );
           })}
         </div>
-      )}
+      </DisclosureRow>
     </div>
   );
 }

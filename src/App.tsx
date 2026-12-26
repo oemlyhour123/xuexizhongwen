@@ -56,8 +56,8 @@ const DiagnosticPage = lazy(() =>
 
 function PageLoadingFallback() {
   return (
-    <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-8 text-center text-sm text-[var(--ink-muted)]">
-      Loading studio module...
+    <div className="rounded-[18px] bg-[var(--surface)] border border-[var(--border)] p-10 text-center text-sm text-[var(--ink-muted)]">
+      Loading studio module…
     </div>
   );
 }
@@ -129,6 +129,7 @@ export function App() {
     quizAttempts: number;
   } | null>(null);
   const [adoptingAccount, setAdoptingAccount] = useState(false);
+  const [discardLocalConfirmOpen, setDiscardLocalConfirmOpen] = useState(false);
 
   const pendingScrollTimerRef = useRef<number | null>(null);
   const hasAppliedThemeRef = useRef(false);
@@ -303,6 +304,7 @@ export function App() {
       await setLocalAccountOwner(accountAdoptPrompt.userId);
       await readDataFromDb();
       coordinatorRef.current?.setSession(accountAdoptPrompt.userId);
+      setDiscardLocalConfirmOpen(false);
       setAccountAdoptPrompt(null);
       void coordinatorRef.current?.syncNow();
     } finally {
@@ -323,6 +325,7 @@ export function App() {
         void activateCloudSession(sess.user.id, sess.user.email ?? sess.user.id);
       } else {
         setCloudEmail(null);
+        setDiscardLocalConfirmOpen(false);
         setAccountAdoptPrompt(null);
         coordinatorRef.current?.setSession(null);
       }
@@ -747,6 +750,7 @@ export function App() {
   const handleCloudSignOut = useCallback(() => {
     coordinatorRef.current?.setSession(null);
     setCloudEmail(null);
+    setDiscardLocalConfirmOpen(false);
     setAccountAdoptPrompt(null);
     void signOutSupabase();
   }, []);
@@ -765,30 +769,31 @@ export function App() {
       <div className="app-shell flex items-center justify-center bg-[var(--bg)] text-[var(--ink)] p-4">
         <div
           role="alert"
-          className="max-w-md w-full rounded-2xl bg-[var(--surface)] border border-[var(--seal)]/40 p-6 space-y-4 shadow-[var(--shadow-card)]"
+          className="max-w-md w-full rounded-[18px] bg-[var(--surface)] border border-[var(--border)] p-6 sm:p-7 space-y-5 editorial-sheet"
         >
           <div className="flex items-start gap-3">
-            <span className="w-10 h-10 rounded-xl bg-[var(--seal-soft)] text-[var(--seal-text)] inline-flex items-center justify-center shrink-0">
-              <AlertTriangle className="w-5 h-5" />
-            </span>
-            <div className="space-y-1">
-              <h1 className="text-base font-semibold">Studio startup failed</h1>
-              <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-                Could not initialize local IndexedDB study storage. Make sure cookies/storage are
-                enabled and sufficient disk space is available.
+            <AlertTriangle
+              className="w-5 h-5 text-[var(--danger-text)] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-semibold text-[var(--ink)]">Studio startup failed</h1>
+              <p className="text-sm text-[var(--ink-secondary-text)] leading-[var(--leading-body)]">
+                Could not initialize local IndexedDB study storage. Make sure storage is enabled
+                and sufficient disk space is available.
               </p>
             </div>
           </div>
-          <p className="text-xs font-mono text-[var(--seal-text)] bg-[var(--bg)] border border-[var(--border)] rounded-xl p-3 break-words">
+          <p className="text-xs font-mono text-[var(--danger-text)] bg-[var(--surface-muted)]/60 border border-[var(--divider)] rounded-[12px] p-3 break-words">
             {startupError}
           </p>
           <button
             type="button"
             onClick={() => void initStudio()}
-            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold"
+            className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[12px] bg-[var(--accent-fill)] hover:bg-[var(--accent-hover)] text-[var(--ink-on-fill)] text-sm font-semibold cursor-pointer"
           >
-            <RotateCcw className="w-4 h-4" />
-            Retry Initialization
+            <RotateCcw className="w-4 h-4" aria-hidden="true" />
+            Retry initialization
           </button>
         </div>
       </div>
@@ -934,34 +939,52 @@ export function App() {
       </AppErrorBoundary>
       <PwaUpdateBanner hasBottomPill={activeTab === 'reader'} />
 
-      {/* Explicit guest-data adoption / account switch guard */}
+      {/* Explicit guest-data adoption / account switch guard.
+          Generic dismissal never mutates or erases local data. */}
       <ConfirmAction
         open={Boolean(accountAdoptPrompt)}
+        dismissible={false}
         title={
           accountAdoptPrompt?.previousOwner
-            ? 'Different Account Detected on This Device'
-            : 'Merge Guest Study Progress into Your Account?'
+            ? 'Different account detected on this device'
+            : 'Merge guest study progress into your account?'
         }
         description={
           accountAdoptPrompt?.previousOwner
-            ? `This browser currently holds local progress from a previous session. Choose whether to merge it into ${accountAdoptPrompt.email} or replace local data with ${accountAdoptPrompt.email}'s cloud progress.`
-            : `You have local guest progress on this device. Choose whether to merge it into ${accountAdoptPrompt?.email ?? 'your account'} or start from your cloud progress instead.`
+            ? `This browser holds local progress from a previous session. Choose whether to merge it into ${accountAdoptPrompt.email}, replace local data with ${accountAdoptPrompt.email}'s cloud progress, or sign out and keep local data unchanged.`
+            : `You have local guest progress on this device. Choose whether to merge it into ${accountAdoptPrompt?.email ?? 'your account'}, replace it with your cloud progress, or sign out to stay local.`
         }
-        confirmLabel="Merge Local Progress & Sync"
-        cancelLabel="Discard Local & Load Cloud"
+        confirmLabel="Merge local progress"
+        alternateLabel="Discard local & load cloud"
+        alternateTone="secondary"
+        dismissLabel="Sign out & keep local"
         tone="primary"
         busy={adoptingAccount}
         onConfirm={() => void handleConfirmMergeLocalToAccount()}
-        onCancel={() => void handleStartFreshFromCloud()}
+        onAlternateAction={() => setDiscardLocalConfirmOpen(true)}
+        onDismiss={handleCloudSignOut}
         details={
           accountAdoptPrompt ? (
-            <div className="space-y-1 font-mono text-[var(--ink)]">
+            <div className="space-y-1 font-mono tabular-nums text-[var(--ink)]">
               <div>Reviewed FSRS cards: {accountAdoptPrompt.reviewedRecords}</div>
               <div>Saved 造句 entries: {accountAdoptPrompt.zaojuEntries}</div>
               <div>Quiz attempts: {accountAdoptPrompt.quizAttempts}</div>
             </div>
           ) : null
         }
+      />
+
+      {/* Secondary destructive confirmation required before discarding local progress */}
+      <ConfirmAction
+        open={Boolean(accountAdoptPrompt) && discardLocalConfirmOpen}
+        title="Discard local progress and load cloud?"
+        description={`This permanently clears the local study records on this device and replaces them with cloud progress for ${accountAdoptPrompt?.email ?? 'your account'}. This cannot be undone from this dialog.`}
+        confirmLabel="Discard local & load cloud"
+        cancelLabel="Go back"
+        tone="danger"
+        busy={adoptingAccount}
+        onConfirm={() => void handleStartFreshFromCloud()}
+        onDismiss={() => setDiscardLocalConfirmOpen(false)}
       />
     </Layout>
   );
