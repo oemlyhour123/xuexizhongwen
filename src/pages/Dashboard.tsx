@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { BookSeriesShelf, type BookShelfProgress } from '../components/BookSeriesShelf.tsx';
+import { LessonStudio } from '../components/LessonStudio.tsx';
 import type { NavTab } from '../components/Layout.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { getSyncPresentation } from '../components/shell/navConfig.ts';
@@ -81,6 +82,10 @@ interface DashboardProps {
   ) => void;
   onEnrollLesson: (lessonId: string) => void;
   onEnrollUnit: (unitNumber: number) => void;
+  /** Refresh local records after cross-book studio enrollment. */
+  onRefreshData?: () => void;
+  onOpenInHanziLab?: (char: string, lessonId: string) => void;
+  onOpenQuiz?: (lessonId: string) => void;
 }
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
@@ -189,6 +194,9 @@ export function Dashboard({
   onNavigate,
   onEnrollLesson,
   onEnrollUnit,
+  onRefreshData,
+  onOpenInHanziLab,
+  onOpenQuiz,
 }: DashboardProps) {
   const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
   const prereqMap = useMemo(
@@ -651,6 +659,15 @@ export function Dashboard({
     id: String(unit.number),
     label: `Unit ${unit.number}`,
   }));
+
+  const handleSeriesBookSelect = (b: ZhongwenBookNumber) => {
+    if (b === 5) {
+      setDashboardView('lessons');
+      scrollToElement('book5-curriculum');
+    } else {
+      onNavigate('quiz', { quizBook: b });
+    }
+  };
 
   return (
     <div className="space-y-8 pb-4">
@@ -1379,6 +1396,40 @@ export function Dashboard({
             </div>
           </StudySurface>
         </div>
+
+        {/* Books 1–5 Studio — token-unified quick practice for all 60 lessons */}
+        <div
+          id="books-1-5-studio"
+          className="pt-6 border-t border-[var(--divider)] space-y-4 scroll-mt-4"
+        >
+          <SectionHeader
+            title="Books 1–5 Studio"
+            description="Cover-card volume library plus quick Reader · Write · Listen · Quiz practice for all 60 lessons."
+            headingAs="h3"
+          />
+          <BookSeriesShelf
+            variant="cards"
+            selectedBook={5}
+            progressByBook={seriesProgress}
+            onSelectBook={handleSeriesBookSelect}
+            ariaLabel="Zhongwen Books 1 to 5 studio shelf"
+          />
+          <LessonStudio
+            settings={settings}
+            records={records}
+            onRefreshData={onRefreshData}
+            onOpenReader={(lessonId) => onNavigate('reader', { lessonId })}
+            onOpenInHanziLab={
+              onOpenInHanziLab ??
+              ((char, lessonId) =>
+                onNavigate('hanzi', { lessonId, char, hanziMode: 'lesson' }))
+            }
+            onOpenQuiz={
+              onOpenQuiz ??
+              ((lessonId) => onNavigate('quiz', { quizId: lessonId, lessonId }))
+            }
+          />
+        </div>
       </section>
 
       {/* Progress & Series Panel (kept mounted, hidden via CSS) */}
@@ -1543,14 +1594,7 @@ export function Dashboard({
             variant="cards"
             selectedBook={5}
             progressByBook={seriesProgress}
-            onSelectBook={(b) => {
-              if (b === 5) {
-                setDashboardView('lessons');
-                scrollToElement('book5-curriculum');
-              } else {
-                onNavigate('quiz', { quizBook: b });
-              }
-            }}
+            onSelectBook={handleSeriesBookSelect}
             ariaLabel="Zhongwen Books 1 to 5 series"
           />
 

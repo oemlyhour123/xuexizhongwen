@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  ChevronDown,
   Lightbulb,
   Pencil,
   PenTool,
@@ -15,7 +16,6 @@ import {
   Volume2,
 } from 'lucide-react';
 import {
-  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -30,6 +30,7 @@ import { SealStamp } from '../components/SealStamp.tsx';
 import { StrokeGuideOverlay } from '../components/StrokeGuideOverlay.tsx';
 import { resolveCanvasPalette } from '../components/StrokeQuizCanvas.tsx';
 import { CharacterRail } from '../components/study/CharacterRail.tsx';
+import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
 import { ToneColoredPinyin, ToneColoredWord } from '../components/ToneText.tsx';
 import {
   Button,
@@ -115,41 +116,6 @@ function formatRoleLabel(role: 'semantic' | 'phonetic' | 'structural'): string {
   if (role === 'semantic') return 'Semantic';
   if (role === 'phonetic') return 'Phonetic';
   return 'Structural';
-}
-
-function renderHighlightedContext(sentence: string, targetChar: string, tone: number) {
-  if (!targetChar || !sentence.includes(targetChar)) return sentence;
-  const parts = sentence.split(targetChar);
-  return parts.map((part, idx) => (
-    <Fragment key={idx}>
-      {part}
-      {idx < parts.length - 1 && (
-        <span className={`tone-${tone} font-semibold bg-[var(--surface-selected)] px-1 rounded-[4px]`}>
-          {targetChar}
-        </span>
-      )}
-    </Fragment>
-  ));
-}
-
-function renderHighlightedWord(
-  sentence: string,
-  word: string,
-  tones: ToneNum[],
-  toneColors: boolean
-) {
-  if (!word || !sentence.includes(word)) return sentence;
-  const parts = sentence.split(word);
-  return parts.map((part, idx) => (
-    <Fragment key={idx}>
-      {part}
-      {idx < parts.length - 1 && (
-        <span className="font-semibold bg-[var(--surface-selected)] px-1 rounded-[4px]">
-          <ToneColoredWord text={word} tones={tones} enabled={toneColors} />
-        </span>
-      )}
-    </Fragment>
-  ));
 }
 
 interface HanziLabPageProps {
@@ -242,6 +208,26 @@ export function HanziLabPage({
   const [workspaceTab, setWorkspaceTab] = useState<'write' | 'details' | 'preview'>('write');
   const [desktopRightTab, setDesktopRightTab] = useState<'preview' | 'details'>('preview');
   const [contrastView, setContrastView] = useState<'quiz' | 'reference'>('quiz');
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('zhongwen5-hanzi-rail-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleRailCollapsed = useCallback(() => {
+    setRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('zhongwen5-hanzi-rail-collapsed', next ? '1' : '0');
+      } catch {
+        /* ignore storage failures */
+      }
+      return next;
+    });
+  }, []);
+  const [savedZaojuExpanded, setSavedZaojuExpanded] = useState(false);
   const [previewWord, setPreviewWord] = useState<string>(() => {
     const lesson = getLessonById(initialLessonId);
     const seed =
@@ -475,6 +461,7 @@ export function HanziLabPage({
     setPreviewWord(activeItem.compounds[0]?.word ?? activeItem.char);
     setZaojuDraft('');
     setZaojuFeedback(null);
+    setSavedZaojuExpanded(false);
   }, [activeItem.char, lessonId]);
 
   useEffect(() => {
@@ -1056,7 +1043,16 @@ export function HanziLabPage({
     setLessonId(hit.lessonId);
     setSelectedChar(hit.char);
     setLabView('stroke');
+    setGuidedSteps(null);
     onStateChange?.({ lessonId: hit.lessonId, char: hit.char, mode: 'lesson' });
+  };
+
+  const openSentenceCharInLab = (char: string, targetLessonId?: string) => {
+    const hit =
+      (targetLessonId ? getHanziInLesson(targetLessonId, char) : undefined) ??
+      HANZI_BY_CHAR.get(char);
+    if (!hit) return;
+    jumpToCharCanvas(hit.char);
   };
 
   const renderPreviewPanel = () => (
@@ -1134,34 +1130,27 @@ export function HanziLabPage({
         {previewSentence ? (
           <div className="space-y-1.5 pt-2.5 border-t border-[var(--divider)]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[var(--ink-muted)]">Example sentence</span>
-              <button
-                type="button"
-                onClick={() => handlePlayWord(previewSentence.sentence)}
-                className="min-h-[44px] px-2.5 rounded-[10px] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 hover:bg-[var(--surface-selected)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-              >
-                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Hear sentence</span>
-              </button>
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
+                Example sentence · tap any word
+              </span>
             </div>
-            <p lang="zh-Hans" className="font-hanzi text-base leading-[var(--leading-chinese)] text-[var(--ink)]">
-              {renderHighlightedWord(
-                previewSentence.sentence,
-                previewSentence.word,
-                previewTones,
-                settings.toneColors
-              )}
-            </p>
-            {previewSentence.sentencePinyin && (
-              <p lang="zh-Latn" className="font-pinyin text-xs leading-relaxed text-[var(--ink-muted)]">
-                {previewSentence.sentencePinyin}
-              </p>
-            )}
-            {previewSentence.translation && (
-              <p className="text-xs text-[var(--ink-secondary-text)] leading-relaxed">
-                {previewSentence.translation}
-              </p>
-            )}
+            <InteractiveSentence
+              sentence={previewSentence.sentence}
+              targetWord={previewSentence.word}
+              preTokens={previewSentence.tokens}
+              lessonId={activeLesson.id}
+              scriptMode={settings.scriptMode}
+              toneColors={settings.toneColors}
+              voiceGender={settings.voiceGender}
+              records={records}
+              onRefreshData={onRefreshData}
+              popoverMode="floating"
+              showPinyin={Boolean(previewSentence.sentencePinyin)}
+              sentencePinyin={previewSentence.sentencePinyin}
+              translation={previewSentence.translation}
+              showAudioButton
+              onOpenInHanziLab={openSentenceCharInLab}
+            />
           </div>
         ) : (
           <p className="text-xs text-[var(--ink-muted)] pt-2 border-t border-[var(--divider)]">
@@ -1242,76 +1231,93 @@ export function HanziLabPage({
         )}
       </form>
 
-      {/* Saved 造句 entries for this character */}
+      {/* Saved 造句 entries for this character — collapsed by default to keep the pane unclipped */}
       {previewZaojuEntries.length > 0 && (
         <div className="pt-3.5 border-t border-[var(--divider)] space-y-2">
-          <div className="flex items-center justify-between text-xs">
+          <button
+            type="button"
+            onClick={() => setSavedZaojuExpanded((prev) => !prev)}
+            aria-expanded={savedZaojuExpanded}
+            aria-controls="hanzi-saved-zaoju-list"
+            className="w-full min-h-[44px] flex items-center justify-between gap-2 rounded-[10px] px-2 -mx-2 text-xs text-left hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          >
             <span className="font-semibold text-[var(--ink)]">
               Saved 造句 for {activeItem.char}
             </span>
-            <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[var(--ink-muted)]">
               {formatCount(previewZaojuEntries.length)}
+              <ChevronDown
+                aria-hidden="true"
+                className={`w-4 h-4 transition-[transform] duration-[var(--dur-fast)] ${
+                  savedZaojuExpanded ? 'rotate-180' : ''
+                }`}
+              />
             </span>
-          </div>
-          <ul className="divide-y divide-[var(--divider)] border-t border-[var(--divider)]">
-            {previewZaojuEntries.slice(0, 6).map((entry) => {
-              const entryErrors = (entry.lintIssues ?? []).filter((i) => i.severity === 'error');
-              return (
-                <li
-                  key={entry.id ?? entry.clientId ?? entry.createdAt}
-                  className="py-2.5 space-y-1.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-[6px] bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)] mr-2">
-                        {entry.targetWord}
-                      </span>
-                      <span lang="zh-Hans" className="font-hanzi text-sm text-[var(--ink)] break-words">
-                        {entry.input}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <IconButton
-                        label={`Hear saved sentence: ${entry.input}`}
-                        variant="quiet"
-                        onClick={() => handlePlayWord(entry.input)}
-                      >
-                        <Volume2 className="w-3.5 h-3.5" />
-                      </IconButton>
-                      <IconButton
-                        label={entry.pinnedToFsrs ? 'Unpin from FSRS' : 'Pin to FSRS'}
-                        variant="quiet"
-                        active={Boolean(entry.pinnedToFsrs)}
-                        onClick={() => void handleTogglePinPreviewZaoju(entry)}
-                      >
-                        {entry.pinnedToFsrs ? (
-                          <PinOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Pin className="w-3.5 h-3.5" />
-                        )}
-                      </IconButton>
-                      <IconButton
-                        label="Delete sentence"
-                        variant="quiet"
-                        onClick={() => void handleDeletePreviewZaoju(entry)}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </IconButton>
-                    </div>
-                  </div>
-                  <p
-                    className={`text-xs ${
-                      entryErrors.length > 0
-                        ? 'text-[var(--danger-text)]'
-                        : 'text-[var(--jade-text)]'
-                    }`}
+          </button>
+          {savedZaojuExpanded && (
+            <ul
+              id="hanzi-saved-zaoju-list"
+              className="divide-y divide-[var(--divider)] border-t border-[var(--divider)]"
+            >
+              {previewZaojuEntries.slice(0, 6).map((entry) => {
+                const entryErrors = (entry.lintIssues ?? []).filter((i) => i.severity === 'error');
+                return (
+                  <li
+                    key={entry.id ?? entry.clientId ?? entry.createdAt}
+                    className="py-2.5 space-y-1.5"
                   >
-                    {entryErrors.length > 0 ? entryErrors[0].message : 'Clean sentence'}
-                  </p>
-                </li>
-              );
-            })}
-          </ul>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-[6px] bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-muted)] mr-2">
+                          {entry.targetWord}
+                        </span>
+                        <span lang="zh-Hans" className="font-hanzi text-sm text-[var(--ink)] break-words">
+                          {entry.input}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <IconButton
+                          label={`Hear saved sentence: ${entry.input}`}
+                          variant="quiet"
+                          onClick={() => handlePlayWord(entry.input)}
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </IconButton>
+                        <IconButton
+                          label={entry.pinnedToFsrs ? 'Unpin from FSRS' : 'Pin to FSRS'}
+                          variant="quiet"
+                          active={Boolean(entry.pinnedToFsrs)}
+                          onClick={() => void handleTogglePinPreviewZaoju(entry)}
+                        >
+                          {entry.pinnedToFsrs ? (
+                            <PinOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Pin className="w-3.5 h-3.5" />
+                          )}
+                        </IconButton>
+                        <IconButton
+                          label="Delete sentence"
+                          variant="quiet"
+                          onClick={() => void handleDeletePreviewZaoju(entry)}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </IconButton>
+                      </div>
+                    </div>
+                    <p
+                      className={`text-xs ${
+                        entryErrors.length > 0
+                          ? 'text-[var(--danger-text)]'
+                          : 'text-[var(--jade-text)]'
+                      }`}
+                    >
+                      {entryErrors.length > 0 ? entryErrors[0].message : 'Clean sentence'}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       )}
     </StudySurface>
@@ -1336,6 +1342,7 @@ export function HanziLabPage({
         {/* Lesson picker & 3-way mode switcher */}
         <LessonPicker
           compact={labView === 'stroke'}
+          layout="bar"
           selectedLessonId={lessonId}
           onSelectLesson={(id) => {
             const l = getLessonById(id);
@@ -1869,13 +1876,18 @@ export function HanziLabPage({
                             className="flex-1"
                           >
                             <div className="space-y-1">
-                              <div lang="zh-Hans" className="font-hanzi text-sm text-[var(--ink)]">
-                                {renderHighlightedContext(
-                                  currentPolyQ.reading.contextSentence,
-                                  currentPolyQ.poly.char,
-                                  currentPolyQ.reading.tone
-                                )}
-                              </div>
+                              <InteractiveSentence
+                                sentence={currentPolyQ.reading.contextSentence}
+                                targetWord={currentPolyQ.poly.char}
+                                lessonId={activeLesson.id}
+                                scriptMode={settings.scriptMode}
+                                toneColors={settings.toneColors}
+                                voiceGender={settings.voiceGender}
+                                records={records}
+                                onRefreshData={onRefreshData}
+                                popoverMode="inline"
+                                onOpenInHanziLab={openSentenceCharInLab}
+                              />
                               <div className="text-xs text-[var(--ink-muted)]">
                                 {currentPolyQ.poly.summaryHint}
                               </div>
@@ -2003,11 +2015,19 @@ export function HanziLabPage({
                                   );
                                 })}
                               </div>
-                              <div
-                                lang="zh-Hans"
-                                className="text-xs font-hanzi text-[var(--ink-muted)] leading-relaxed"
-                              >
-                                “{renderHighlightedContext(r.contextSentence, poly.char, r.tone)}”{' '}
+                              <div className="space-y-1 text-[var(--ink-muted)]">
+                                <InteractiveSentence
+                                  sentence={r.contextSentence}
+                                  targetWord={poly.char}
+                                  lessonId={activeLesson.id}
+                                  scriptMode={settings.scriptMode}
+                                  toneColors={settings.toneColors}
+                                  voiceGender={settings.voiceGender}
+                                  records={records}
+                                  onRefreshData={onRefreshData}
+                                  popoverMode="inline"
+                                  onOpenInHanziLab={openSentenceCharInLab}
+                                />
                                 <span className="font-mono text-xs">({r.lessonRef})</span>
                               </div>
                             </div>
@@ -2296,7 +2316,7 @@ export function HanziLabPage({
         ) : (
           /* View 1: Stroke Lab (写一写) — Writing-First Calligraphy Desk */
           <div data-hanzi-workspace="true" className="@container/workspace">
-            <div className="@container space-y-3">
+            <div className="@container flex flex-col space-y-3 @[860px]/workspace:h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-11.25rem)] @[860px]/workspace:max-h-[960px] @[860px]/workspace:overflow-hidden">
               {/* Mobile-only compact horizontal mastery strip */}
               <div className="@[860px]:hidden">
                 <CharacterRail
@@ -2352,15 +2372,21 @@ export function HanziLabPage({
               </div>
 
               {/* Responsive 3-column calligraphy desk */}
-              <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-5 items-start">
+              <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-5 @[860px]/workspace:min-h-0 @[860px]/workspace:flex-1 @[860px]/workspace:grid-rows-1">
                 {/* Left Rail: Desktop sticky CharacterRail */}
                 <aside
-                  className={`hidden @[860px]:block @[860px]:col-span-3 @[1060px]:col-span-3 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
+                  className={`hidden @[860px]:block @[860px]/workspace:flex @[860px]/workspace:flex-col @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] @[860px]/workspace:min-h-0 @[860px]/workspace:overflow-hidden ${
+                    railCollapsed
+                      ? '@[860px]:col-span-1 @[1060px]:col-span-1'
+                      : '@[860px]:col-span-3 @[1060px]:col-span-3'
+                  } ${
                     writingHand === 'left' ? '@[860px]:order-3' : '@[860px]:order-1'
                   }`}
                 >
                   <CharacterRail
                     layout="desktop"
+                    collapsed={railCollapsed}
+                    onToggleCollapsed={toggleRailCollapsed}
                     lessonNumber={activeLesson.number}
                     mainHanzi={activeLesson.hanzi}
                     readingHanzi={activeLesson.readingHanzi}
@@ -2381,11 +2407,15 @@ export function HanziLabPage({
                 <section
                   className={`${
                     workspaceTab === 'write' ? '' : 'hidden @[860px]:block'
-                  } @[860px]:col-span-4 @[1060px]:col-span-5 @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] ${
+                  } ${
+                    railCollapsed
+                      ? '@[860px]:col-span-5 @[1060px]:col-span-6'
+                      : '@[860px]:col-span-4 @[1060px]:col-span-5'
+                  } @[860px]:sticky @[860px]:top-[calc(var(--safe-top)+1rem)] @[860px]/workspace:min-h-0 @[860px]/workspace:overflow-y-auto @[860px]/workspace:overscroll-contain ${
                     writingHand === 'left' ? '@[860px]:order-1' : '@[860px]:order-2'
                   }`}
                 >
-                  <StudySurface padding="md" elevated className="@container flex flex-col items-center space-y-4">
+                  <StudySurface padding="md" elevated className="@container flex flex-col items-center space-y-4 @[860px]/workspace:space-y-2">
                     {/* Compact active character header directly above canvas */}
                     <div className="w-full flex items-center justify-between gap-3">
                       <div className="flex items-baseline gap-2.5 min-w-0">
@@ -2406,6 +2436,28 @@ export function HanziLabPage({
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {writeStampVisible && <SealStamp label="写会" size="sm" animate />}
+                        <div className="hidden @[860px]/workspace:flex items-center gap-1 shrink-0">
+                          <IconButton
+                            label="Pencil Only"
+                            variant="secondary"
+                            active={penOnly}
+                            onClick={handleTogglePenOnly}
+                          >
+                            <PenTool className="w-4 h-4" aria-hidden="true" />
+                          </IconButton>
+                          <IconButton
+                            label={`Writing hand: ${
+                              writingHand === 'left' ? 'Left-Handed' : 'Right-Handed'
+                            }`}
+                            variant="secondary"
+                            active={writingHand === 'left'}
+                            onClick={handleToggleWritingHand}
+                          >
+                            <span className="text-xs font-semibold leading-none" aria-hidden="true">
+                              {writingHand === 'left' ? 'L' : 'R'}
+                            </span>
+                          </IconButton>
+                        </div>
                         <IconButton
                           label={`Hear ${activeItem.char}`}
                           variant="quiet"
@@ -2419,7 +2471,7 @@ export function HanziLabPage({
                     {/* Reserved square 米字格 drawing surface */}
                     <div
                       ref={canvasBoxRef}
-                      className="relative w-full max-w-[260px] xl:max-w-[340px] aspect-square rounded-[14px] border border-[var(--border-strong)]/45 bg-[var(--canvas-paper)] overflow-hidden flex items-center justify-center"
+                      className="relative w-[var(--canvas-desk-size)] max-w-full xl:max-w-[340px] aspect-square shrink-0 rounded-[14px] border border-[var(--border-strong)]/45 bg-[var(--canvas-paper)] overflow-hidden flex items-center justify-center"
                     >
                       <svg
                         viewBox="0 0 260 260"
@@ -2541,8 +2593,8 @@ export function HanziLabPage({
                       </button>
                     </div>
 
-                    {/* Quiet writing preferences */}
-                    <div className="grid grid-cols-1 @[860px]/workspace:grid-cols-2 gap-2 w-full">
+                    {/* Quiet writing preferences — compact text row on mobile; inline icon toggles in the desktop header */}
+                    <div className="grid grid-cols-1 @[860px]/workspace:grid-cols-2 gap-2 w-full @[860px]/workspace:hidden">
                       <button
                         type="button"
                         onClick={handleTogglePenOnly}
@@ -2588,7 +2640,11 @@ export function HanziLabPage({
 
                 {/* Right Pane: Words & 造句 vs Components & Pinyin */}
                 <div
-                  className={`@[860px]:col-span-5 @[1060px]:col-span-4 space-y-4 ${
+                  className={`${
+                    railCollapsed
+                      ? '@[860px]:col-span-6 @[1060px]:col-span-5'
+                      : '@[860px]:col-span-5 @[1060px]:col-span-4'
+                  } space-y-4 @[860px]/workspace:min-h-0 @[860px]/workspace:overflow-y-auto @[860px]/workspace:overscroll-contain @[860px]/workspace:pr-1 ${
                     writingHand === 'left' ? '@[860px]:order-2' : '@[860px]:order-3'
                   }`}
                 >
@@ -2596,7 +2652,7 @@ export function HanziLabPage({
                   <div
                     role="tablist"
                     aria-label="Character pane"
-                    className="hidden @[860px]:grid grid-cols-2 border-b border-[var(--divider)]"
+                    className="hidden @[860px]:grid grid-cols-2 border-b border-[var(--divider)] sticky top-0 z-[var(--z-sticky)] bg-[var(--bg)]"
                   >
                     {(
                       [

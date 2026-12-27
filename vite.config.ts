@@ -13,7 +13,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,webmanifest}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//, /^\/illustrations\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//, /^\/illustrations\//, /^\/covers\//],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         runtimeCaching: [
@@ -29,6 +29,18 @@ export default defineConfig({
               cacheName: 'illustrations-cache-v1',
               expiration: {
                 maxEntries: 80,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+          {
+            urlPattern: /\/covers\/.*\.(?:webp|png|jpg|jpeg)$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'covers-cache-v1',
+              expiration: {
+                maxEntries: 12,
                 maxAgeSeconds: 60 * 60 * 24 * 365,
               },
               cacheableResponse: { statuses: [0, 200] },

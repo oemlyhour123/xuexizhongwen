@@ -14,5 +14,6 @@ export {
   type SegmentedControlProps,
   type SegmentedOption,
 } from './SegmentedControl.tsx';
+export { Skeleton, type SkeletonProps } from './Skeleton.tsx';
 export { StatusLine, type StatusLineProps, type StatusTone } from './StatusLine.tsx';
 export { StudySurface, type StudySurfaceProps } from './StudySurface.tsx';

@@ -8,7 +8,7 @@ import {
   HANZI_BY_CHAR,
   VOCAB_BY_WORD,
 } from '../data/curriculum.ts';
-import type { LessonData, ToneNum } from '../types/curriculum.ts';
+import type { LessonData, TextToken, ToneNum } from '../types/curriculum.ts';
 import { splitMarkedSyllables } from './pinyinTools.ts';
 
 export type WordSentenceSource =
@@ -32,6 +32,8 @@ export interface WordExampleSentence {
   translation?: string;
   source: WordSentenceSource;
   lessonId?: string;
+  /** Pre-tokenized Reader tokens when this sentence came from a LessonData passage. */
+  tokens?: TextToken[];
 }
 
 export interface WordSentenceLookupOptions {
@@ -117,9 +119,10 @@ function makeResult(
   sentence: string,
   source: WordSentenceSource,
   lessonId?: string,
-  translation?: string
+  translation?: string,
+  tokens?: TextToken[]
 ): WordExampleSentence {
-  return {
+  const result: WordExampleSentence = {
     word,
     sentence,
     sentencePinyin: toSentencePinyin(sentence),
@@ -128,6 +131,8 @@ function makeResult(
     source,
     lessonId,
   };
+  if (tokens && tokens.length > 0) result.tokens = tokens;
+  return result;
 }
 
 function sentenceText(sentence: { tokens: Array<{ text: string }> }): string {
@@ -153,7 +158,14 @@ function findInLesson(
     for (const sentence of sentences) {
       const text = sentenceText(sentence);
       if (text.includes(word)) {
-        return makeResult(word, text, group.source, lesson.id, sentence.translation);
+        return makeResult(
+          word,
+          text,
+          group.source,
+          lesson.id,
+          sentence.translation,
+          sentence.tokens
+        );
       }
     }
   }

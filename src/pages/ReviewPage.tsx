@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SealStamp } from '../components/SealStamp.tsx';
+import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
 import { RatingDock } from '../components/study/RatingDock.tsx';
 import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
@@ -1371,26 +1372,22 @@ export function ReviewPage({
               )}
 
               {lexeme.exampleSentence && (
-                <div className="rounded-[14px] border border-[var(--divider)] bg-[var(--surface-muted)]/55 p-4 max-w-md mx-auto space-y-1 text-left">
-                  <div
-                    lang="zh-Hans"
-                    className="font-hanzi text-[1.0625rem] font-medium text-[var(--ink)] leading-[var(--leading-chinese)]"
-                  >
-                    {lexeme.exampleSentence}
-                  </div>
-                  {lexeme.examplePinyin && (
-                    <div
-                      lang="zh-Latn"
-                      className="font-pinyin text-xs sm:text-[0.8125rem] text-[var(--ink-secondary-text)]"
-                    >
-                      {lexeme.examplePinyin}
-                    </div>
-                  )}
-                  {lexeme.exampleEnglish && (
-                    <div className="text-xs sm:text-[0.8125rem] text-[var(--ink-muted)] leading-relaxed">
-                      {lexeme.exampleEnglish}
-                    </div>
-                  )}
+                <div className="rounded-[14px] border border-[var(--divider)] bg-[var(--surface-muted)]/55 p-4 max-w-md mx-auto text-left">
+                  <InteractiveSentence
+                    sentence={lexeme.exampleSentence}
+                    targetWord={lexeme.word}
+                    lessonId={lexeme.lessonId}
+                    scriptMode={settings.scriptMode}
+                    toneColors={settings.toneColors}
+                    voiceGender={settings.voiceGender}
+                    records={records}
+                    onRefreshData={onRefreshData}
+                    popoverMode="inline"
+                    showPinyin={Boolean(lexeme.examplePinyin)}
+                    sentencePinyin={lexeme.examplePinyin}
+                    translation={lexeme.exampleEnglish}
+                    showAudioButton
+                  />
                 </div>
               )}
 

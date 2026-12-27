@@ -62,6 +62,9 @@
   --study-dock-h: 0px;
   --notice-h: 0px;
   --workspace-top-h: 0px;
+  --workspace-bar-h: 52px;
+  --workspace-pane-gap: 1rem;
+  --canvas-desk-size: clamp(196px, calc(100dvh - 420px), 276px);
   --bottom-clearance: var(--mobile-nav-h);
 
   /* Z-index layer order */
@@ -199,6 +202,10 @@
     0 14px 44px rgb(23 36 51 / 0.14),
     0 2px 7px rgb(23 36 51 / 0.06);
   --shadow-raised: var(--shadow-popover);
+  --shadow-book-cover:
+    inset 3px 0 0 rgb(255 255 255 / 0.22),
+    0 6px 16px rgb(23 36 51 / 0.14),
+    0 1px 3px rgb(23 36 51 / 0.08);
 
   /* Typography */
   --font-ui:
@@ -424,6 +431,10 @@
     0 16px 48px rgb(0 0 0 / 0.38),
     0 2px 8px rgb(0 0 0 / 0.24);
   --shadow-raised: var(--shadow-popover);
+  --shadow-book-cover:
+    inset 3px 0 0 rgb(255 255 255 / 0.08),
+    0 8px 20px rgb(0 0 0 / 0.36),
+    0 2px 4px rgb(0 0 0 / 0.22);
 }
 
 html {
@@ -700,6 +711,81 @@ textarea {
   z-index: 1;
 }
 
+/* Shared clickable word token for interactive example sentences */
+.interactive-word-token {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  margin: 0 0.02em;
+  padding: 0.06em 0.14em;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background-color: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.interactive-word-token::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-inline-highlight);
+}
+
+.interactive-word-token::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
+  z-index: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .interactive-word-token:hover {
+    background-color: var(--surface-muted);
+    border-color: var(--border);
+  }
+}
+
+.interactive-word-token[data-target="true"] {
+  border-bottom-color: var(--accent);
+}
+
+.interactive-word-token[aria-pressed="true"],
+.interactive-word-token[data-selected="true"] {
+  background-color: var(--surface-selected);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+/* Calm skeleton loading shimmer (reduced-motion safe) */
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background-color: var(--surface-muted);
+  background-image: linear-gradient(
+    90deg,
+    var(--surface-muted) 0%,
+    color-mix(in srgb, var(--surface-muted) 55%, var(--surface)) 50%,
+    var(--surface-muted) 100%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.6s var(--ease-in-out) infinite;
+}
+
 /* Karaoke "running box" that follows the currently spoken word in the Reader */
 .reader-running-box {
   position: absolute;
@@ -952,6 +1038,13 @@ textarea {
   }
   .stroke-guide-dash {
     animation: none;
+  }
+  .skeleton-shimmer {
+    animation: none;
+    background-image: none;
+  }
+  .interactive-word-token {
+    transition: none;
   }
   .quiz-fade-in,
   .seal-stamp-animate,

@@ -19,6 +19,11 @@ export interface BookVolumeMeta {
   tier: 'foundation' | 'studio';
   tierLabel: string;
   hskBadge: string;
+  difficultyLabel: string;
+  coverSrc: string;
+  coverAlt: string;
+  coverWidth: number;
+  coverHeight: number;
   theme: string;
   quizSummary: string;
   lessonCount: 12;
@@ -60,6 +65,11 @@ export const ZHONGWEN_BOOK_VOLUMES: readonly BookVolumeMeta[] = [
     tier: 'foundation',
     tierLabel: 'Foundation',
     hskBadge: 'HSK 1',
+    difficultyLabel: 'Beginner · HSK 1',
+    coverSrc: '/covers/book-1.webp',
+    coverAlt: 'Zhongwen Book 1 Revised Edition textbook cover',
+    coverWidth: 420,
+    coverHeight: 588,
     theme: 'Basics, Numbers & Nature',
     quizSummary: '12 lesson quizzes · 4 unit reviews · 1 mastery test',
     lessonCount: 12,
@@ -81,6 +91,11 @@ export const ZHONGWEN_BOOK_VOLUMES: readonly BookVolumeMeta[] = [
     tier: 'foundation',
     tierLabel: 'Foundation',
     hskBadge: 'HSK 1-2',
+    difficultyLabel: 'Elementary · HSK 1-2',
+    coverSrc: '/covers/book-2.webp',
+    coverAlt: 'Zhongwen Book 2 Revised Edition textbook cover',
+    coverWidth: 420,
+    coverHeight: 588,
     theme: 'School, Seasons & Daily Life',
     quizSummary: '12 lesson quizzes · 4 unit reviews · 1 mastery test',
     lessonCount: 12,
@@ -102,6 +117,11 @@ export const ZHONGWEN_BOOK_VOLUMES: readonly BookVolumeMeta[] = [
     tier: 'foundation',
     tierLabel: 'Foundation',
     hskBadge: 'HSK 2',
+    difficultyLabel: 'Intermediate · HSK 2',
+    coverSrc: '/covers/book-3.webp',
+    coverAlt: 'Zhongwen Book 3 Revised Edition textbook cover',
+    coverWidth: 420,
+    coverHeight: 588,
     theme: 'Fables, Poetry & Discovery',
     quizSummary: '12 lesson quizzes · 4 unit reviews · 1 mastery test',
     lessonCount: 12,
@@ -123,6 +143,11 @@ export const ZHONGWEN_BOOK_VOLUMES: readonly BookVolumeMeta[] = [
     tier: 'foundation',
     tierLabel: 'Foundation',
     hskBadge: 'HSK 2-3',
+    difficultyLabel: 'Upper Intermediate · HSK 2-3',
+    coverSrc: '/covers/book-4.webp',
+    coverAlt: 'Zhongwen Book 4 Revised Edition textbook cover',
+    coverWidth: 420,
+    coverHeight: 588,
     theme: 'Culture, Idioms & Science',
     quizSummary: '12 lesson quizzes · 4 unit reviews · 1 mastery test',
     lessonCount: 12,
@@ -144,6 +169,11 @@ export const ZHONGWEN_BOOK_VOLUMES: readonly BookVolumeMeta[] = [
     tier: 'studio',
     tierLabel: 'Full Studio',
     hskBadge: 'Studio · HSK 3',
+    difficultyLabel: 'Studio · HSK 3',
+    coverSrc: '/covers/book-5.webp',
+    coverAlt: 'Zhongwen Book 5 Revised Edition textbook cover',
+    coverWidth: 420,
+    coverHeight: 588,
     theme: 'Reader, Hanzi Lab, 造句 & HSK',
     quizSummary: '12 lesson quizzes · 5 unit/final reviews · 5 HSK mock exams',
     lessonCount: 12,

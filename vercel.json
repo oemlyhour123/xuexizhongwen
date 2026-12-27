@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
-      "source": "/((?!assets/|hanzi-data/|audio/|api/|sw\\.js|workbox-.*|manifest\\.webmanifest|icon\\.svg|favicon\\.ico).*)",
+      "source": "/((?!assets/|hanzi-data/|audio/|api/|covers/|sw\\.js|workbox-.*|manifest\\.webmanifest|icon\\.svg|favicon\\.ico).*)",
       "destination": "/index.html"
     }
   ],
@@ -27,6 +27,12 @@
     },
     {
       "source": "/hanzi-data/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/covers/(.*)",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
       ]

@@ -1,3 +1,4 @@
+import { handleRovingTabKeyDown } from '../components/AccessibleTabs.tsx';
 import {
   ArrowRight,
   Check,
@@ -17,6 +18,7 @@ import { ReaderOptionsPanel } from '../components/ReaderOptionsPanel.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { ToneColoredPinyin, ToneColoredWord } from '../components/ToneText.tsx';
 import { AudioController, READER_SPEED_OPTIONS } from '../components/study/AudioController.tsx';
+import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
 import { ReaderToolbar, type RegisterTab } from '../components/study/ReaderToolbar.tsx';
 import {
   renderWordInspectorContent,
@@ -279,6 +281,7 @@ export function ReaderPage({
   const [selectedPoemId, setSelectedPoemId] = useState<PoemMeta['id']>('youziyin');
   const [activeSentenceId, setActiveSentenceId] = useState<string | null>(null);
   const [refTab, setRefTab] = useState<'hanzi' | 'vocab' | 'sentences' | 'bridge'>('hanzi');
+  const [quickRefTab, setQuickRefTab] = useState<'hanzi' | 'vocab'>('hanzi');
   const [isLessonRead, setIsLessonRead] = useState(false);
   const [justMarkedRead, setJustMarkedRead] = useState(false);
   const [enrollingLesson, setEnrollingLesson] = useState(false);
@@ -1190,6 +1193,10 @@ export function ReaderPage({
           onMarkKnown: (tok: TextToken, lid?: string) => void handleMarkKnown(tok, lid),
           onOpenInHanziLab,
           onClose: () => setSelectedToken(null),
+          records,
+          onRefreshData,
+          voiceGender: voice,
+          lessonId: lesson.id,
         }
       : null;
 
@@ -1509,9 +1516,10 @@ export function ReaderPage({
 
   return (
     <div className="space-y-4">
-      {/* Compact Lesson Picker */}
+      {/* Compact Lesson Picker workspace bar with direct Write / Quiz quick-links */}
       <LessonPicker
         compact
+        layout="bar"
         selectedLessonId={lessonId}
         onSelectLesson={(id) => {
           stopPlayback();
@@ -1520,6 +1528,22 @@ export function ReaderPage({
           setSelectedToken(null);
           onLessonChange?.(id);
         }}
+        rightSlot={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onOpenInHanziLab(lesson.hanzi[0]?.char ?? '超', lessonId)}
+            >
+              Write
+            </Button>
+            {onOpenQuiz && (
+              <Button variant="secondary" size="sm" onClick={() => onOpenQuiz(lessonId)}>
+                Quiz
+              </Button>
+            )}
+          </>
+        }
       />
 
       {/* Sticky Editorial Register Toolbar + Consolidated ReaderOptionsPanel */}
@@ -2729,47 +2753,25 @@ export function ReaderPage({
 
                       return (
                         <div key={ks.id} className="px-4 py-3.5 space-y-2">
-                          <div className="flex flex-wrap items-end gap-x-0.5 gap-y-1.5 font-editorial-zh text-lg leading-[1.95]">
-                            {ks.tokens.map((tok, idx) => {
-                              if (tok.source === 'punct') {
-                                return (
-                                  <span key={idx} className="text-[var(--ink-muted)]">
-                                    {formatScript(tok.text, scriptMode)}
-                                  </span>
-                                );
-                              }
-                              const showPy = shouldShowPinyin(
-                                settings.pinyinMode,
-                                tok,
-                                visibilityState
-                              );
-                              return (
-                                <span
-                                  key={idx}
-                                  className="inline-flex flex-col items-center leading-none px-[1px]"
-                                >
-                                  {showPy && (
-                                    <ToneColoredPinyin
-                                      pinyin={tok.pinyin}
-                                      tones={tok.tones}
-                                      text={tok.text}
-                                      enabled={settings.toneColors}
-                                      className={`text-[0.6875rem] leading-none mb-0.5 ${
-                                        settings.toneColors ? '' : 'text-[var(--ink-muted)]'
-                                      }`}
-                                    />
-                                  )}
-                                  <span className="leading-[1.35]">
-                                    <ToneColoredWord
-                                      text={formatScript(tok.text, scriptMode)}
-                                      tones={tok.tones}
-                                      enabled={hanziToneColorsEnabled}
-                                    />
-                                  </span>
-                                </span>
-                              );
-                            })}
-                          </div>
+                          <InteractiveSentence
+                            sentence={ks.tokens.map((t) => t.text).join('')}
+                            preTokens={ks.tokens}
+                            targetWord={lesson.hanzi[0]?.char}
+                            lessonId={lesson.id}
+                            scriptMode={scriptMode}
+                            toneColors={settings.toneColors}
+                            voiceGender={voice}
+                            records={records}
+                            onRefreshData={onRefreshData}
+                            popoverMode="inline"
+                            showPinyin={ks.tokens.some(
+                              (tok) =>
+                                tok.source !== 'punct' &&
+                                shouldShowPinyin(settings.pinyinMode, tok, visibilityState)
+                            )}
+                            translation={showTr ? ks.translation : undefined}
+                            onOpenInHanziLab={onOpenInHanziLab}
+                          />
 
                           <div className="flex flex-wrap items-center gap-1 text-xs text-[var(--ink-muted)]">
                             <button
@@ -2804,12 +2806,6 @@ export function ReaderPage({
                               <span>{showTr ? 'Hide English' : 'Translate'}</span>
                             </button>
                           </div>
-
-                          {showTr && (
-                            <p className="text-sm text-[var(--ink-secondary-text)] border-l-2 border-[var(--divider)] pl-3 leading-relaxed">
-                              {ks.translation}
-                            </p>
-                          )}
                         </div>
                       );
                     })}
@@ -2977,31 +2973,137 @@ export function ReaderPage({
             </div>
           ) : (
             <div className="border-l border-[var(--divider)] pl-6 space-y-4">
-              <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-semibold uppercase tracking-[0.05em] text-[var(--ink-muted)]">
-                  Word &amp; Hanzi
+                  Lesson Quick-Ref
                 </div>
-                <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-                  Select any word in the passage to see its reading, tone sandhi, earlier textbook
-                  origins, and character breakdown here.
-                </p>
+                <div
+                  role="tablist"
+                  aria-label="Lesson quick reference"
+                  className="inline-flex items-center gap-0.5 rounded-[10px] bg-[var(--surface-muted)] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={quickRefTab === 'hanzi'}
+                    tabIndex={quickRefTab === 'hanzi' ? 0 : -1}
+                    onKeyDown={(event) => handleRovingTabKeyDown(event, ['hanzi', 'vocab'], quickRefTab,
+                      (next) => setQuickRefTab(next === 'hanzi' ? 'hanzi' : 'vocab'))}
+                    onClick={() => setQuickRefTab('hanzi')}
+                    className={`min-h-[44px] px-3 rounded-[8px] text-xs font-medium cursor-pointer transition-colors ${
+                      quickRefTab === 'hanzi'
+                        ? 'bg-[var(--surface)] text-[var(--accent-text)] font-semibold shadow-[var(--shadow-subtle)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    生字
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={quickRefTab === 'vocab'}
+                    tabIndex={quickRefTab === 'vocab' ? 0 : -1}
+                    onKeyDown={(event) => handleRovingTabKeyDown(event, ['hanzi', 'vocab'], quickRefTab,
+                      (next) => setQuickRefTab(next === 'hanzi' ? 'hanzi' : 'vocab'))}
+                    onClick={() => setQuickRefTab('vocab')}
+                    className={`min-h-[44px] px-3 rounded-[8px] text-xs font-medium cursor-pointer transition-colors ${
+                      quickRefTab === 'vocab'
+                        ? 'bg-[var(--surface)] text-[var(--accent-text)] font-semibold shadow-[var(--shadow-subtle)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    词语
+                  </button>
+                </div>
               </div>
-              <dl className="space-y-2 text-xs text-[var(--ink-secondary-text)] border-t border-[var(--divider)] pt-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="text-[var(--ink-muted)]">New characters</dt>
-                  <dd className="font-mono tabular-nums font-medium">{lesson.hanzi.length} 生字</dd>
+              <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                Tap any word in the passage for its reading, tone sandhi, and character breakdown —
+                or scan this lesson&apos;s key vocabulary here.
+              </p>
+
+              {quickRefTab === 'hanzi' ? (
+                <div role="tabpanel" aria-label="Lesson 生字" className="border-t border-[var(--divider)] pt-2">
+                  {lesson.hanzi.length === 0 ? (
+                    <p className="text-xs text-[var(--ink-muted)] py-3">No new characters listed for this lesson.</p>
+                  ) : (
+                    <ul className="divide-y divide-[var(--divider)]">
+                      {lesson.hanzi.map((h) => (
+                        <li key={`quick-hanzi-${h.char}`}>
+                          <button
+                            type="button"
+                            onClick={() => onOpenInHanziLab(h.char, lesson.id)}
+                            aria-label={`Open ${h.char} in Hanzi Lab`}
+                            className="w-full min-h-[44px] flex items-center gap-2.5 py-1.5 text-left rounded-[8px] hover:bg-[var(--surface-muted)]/60 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                          >
+                            <span
+                              lang="zh-Hans"
+                              className="font-hanzi text-xl leading-none font-medium text-[var(--ink)] w-7 text-center shrink-0"
+                            >
+                              <ToneColoredWord
+                                text={formatScript(h.char, scriptMode)}
+                                tones={[h.tone]}
+                                enabled={hanziToneColorsEnabled}
+                              />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span lang="zh-Latn" className="font-pinyin text-xs text-[var(--accent-text)] block truncate">
+                                {h.pinyin}
+                              </span>
+                              <span className="text-xs text-[var(--ink-secondary-text)] block truncate">
+                                {h.gloss}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="text-[var(--ink-muted)]">Vocabulary</dt>
-                  <dd className="font-mono tabular-nums font-medium">{lesson.vocab.length} 词语</dd>
+              ) : (
+                <div role="tabpanel" aria-label="Lesson 词语" className="border-t border-[var(--divider)] pt-2">
+                  {lesson.vocab.length === 0 ? (
+                    <p className="text-xs text-[var(--ink-muted)] py-3">No vocabulary listed for this lesson.</p>
+                  ) : (
+                    <ul className="divide-y divide-[var(--divider)]">
+                      {lesson.vocab.map((v) => {
+                        const target = Array.from(v.word).map(ch => getHanziInLesson(lesson.id, ch)).find(Boolean);
+                        return (
+                        <li key={`quick-vocab-${v.id}`}>
+                          <button
+                            type="button"
+                            onClick={() => target
+                              ? onOpenInHanziLab(target.char, target.lessonId)
+                              : void playMandarinAudio({ text: v.word, voice, rate })}
+                            aria-label={target ? `Open ${target.char} from ${v.word} in Hanzi Lab` : `Listen to ${v.word}`}
+                            className="w-full min-h-[44px] flex items-center gap-2.5 py-1.5 text-left rounded-[8px] hover:bg-[var(--surface-muted)]/60 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                          >
+                            <span
+                              lang="zh-Hans"
+                              className="font-hanzi text-base leading-tight font-medium text-[var(--ink)] w-14 text-left shrink-0 break-all"
+                            >
+                              <ToneColoredWord
+                                text={formatScript(v.word, scriptMode)}
+                                tones={v.tones}
+                                enabled={hanziToneColorsEnabled}
+                              />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span lang="zh-Latn" className="font-pinyin text-xs text-[var(--accent-text)] block truncate">
+                                {v.pinyin}
+                              </span>
+                              <span className="text-xs text-[var(--ink-secondary-text)] block truncate">
+                                {v.gloss}
+                              </span>
+                            </span>
+                            {!target && <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                          </button>
+                        </li>
+                      )
+                      })}
+                    </ul>
+                  )}
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="text-[var(--ink-muted)]">Books 1–4 base</dt>
-                  <dd className="font-mono tabular-nums font-medium">
-                    {lessonBridge.b14SharePct}%
-                  </dd>
-                </div>
-              </dl>
+              )}
             </div>
           )}
         </aside>

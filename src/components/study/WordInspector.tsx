@@ -1,16 +1,20 @@
 import { AlertTriangle, ArrowRight, Check, Plus, Volume2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { LexemeEntry } from '../../data/curriculum.ts';
+import { lookupLexiconEntry } from '../../data/wordLexicon.ts';
 import type {
   getPolyphoneEvolution,
   getTokenProvenance,
   TokenProvenanceKind,
 } from '../../data/zhongwenBridge.ts';
+import type { VoiceGender } from '../../lib/audio.ts';
+import type { StudyRecord } from '../../lib/fsrs.ts';
 import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
 import type { HanziItem, TextToken } from '../../types/curriculum.ts';
 import { Sheet } from '../Sheet.tsx';
 import { ToneColoredWord } from '../ToneText.tsx';
 import { Button, IconButton } from '../ui/index.ts';
+import { InteractiveSentence } from './InteractiveSentence.tsx';
 
 export interface ReaderTokenSelection {
   token: TextToken;
@@ -39,6 +43,11 @@ export interface WordInspectorContentProps {
   onClose: () => void;
   /** Hide duplicate close button when wrapped inside Sheet with its own header. */
   showCloseButton?: boolean;
+  /** Optional hooks for the interactive example sentence's word definition popover. */
+  records?: StudyRecord[];
+  onRefreshData?: () => void;
+  voiceGender?: VoiceGender;
+  lessonId?: string;
 }
 
 function provenanceBadgeClass(kind: TokenProvenanceKind): string {
@@ -114,7 +123,25 @@ export function renderWordInspectorContent({
   onOpenInHanziLab,
   onClose,
   showCloseButton = true,
+  records,
+  onRefreshData,
+  voiceGender,
+  lessonId,
 }: WordInspectorContentProps) {
+  const lexiconEntry = lookupLexiconEntry(selected.token.text);
+  const posLabel = lexiconEntry?.pos?.trim();
+  const kmDefinition = lexiconEntry?.km?.trim();
+  const contextNote = lexiconEntry?.contextNote?.trim();
+  const contextualMeaning =
+    contextNote && contextNote !== selected.token.gloss && contextNote !== lexiconEntry?.en
+      ? contextNote
+      : undefined;
+  const exampleSentence = matchedLexeme?.exampleSentence;
+  const exampleTarget =
+    matchedLexeme?.word && exampleSentence?.includes(matchedLexeme.word)
+      ? matchedLexeme.word
+      : selected.token.text;
+
   return (
     <div className="space-y-4">
       {/* 1. Selected Hanzi + optional close */}
@@ -148,6 +175,11 @@ export function renderWordInspectorContent({
                 {selected.token.pinyin}
               </span>
             )}
+            {posLabel && (
+              <span className="px-2 py-0.5 rounded-[6px] bg-[var(--surface-muted)] text-xs font-medium text-[var(--ink-secondary-text)]">
+                {posLabel}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => onSpeak(selected.token.text)}
@@ -163,6 +195,21 @@ export function renderWordInspectorContent({
           <p className="text-[0.9375rem] font-medium text-[var(--ink)] leading-snug">
             {selected.token.gloss}
           </p>
+
+          {/* Optional Khmer definition — rendered only when a verified gloss exists */}
+          {kmDefinition && (
+            <p lang="km" className="text-sm text-[var(--ink-secondary-text)] leading-snug">
+              {kmDefinition}
+            </p>
+          )}
+
+          {/* Contextual meaning when it differs from the dictionary gloss */}
+          {contextualMeaning && (
+            <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+              <span className="font-semibold text-[var(--ink-secondary-text)]">In context: </span>
+              {contextualMeaning}
+            </p>
+          )}
         </div>
 
         {showCloseButton && (
@@ -350,15 +397,23 @@ export function renderWordInspectorContent({
           </div>
         )}
 
-        {/* Example sentence */}
-        {matchedLexeme?.exampleSentence && (
-          <div className="rounded-[10px] bg-[var(--bg)] border border-[var(--divider)] p-3 space-y-1">
-            <div className="font-hanzi text-sm text-[var(--ink)] leading-relaxed">
-              {formatScript(matchedLexeme.exampleSentence, scriptMode)}
-            </div>
-            <div className="text-xs text-[var(--ink-muted)] leading-snug">
-              {matchedLexeme.exampleEnglish}
-            </div>
+        {/* Example sentence — interactive word lookup */}
+        {exampleSentence && (
+          <div className="rounded-[10px] bg-[var(--bg)] border border-[var(--divider)] p-3 space-y-1.5">
+            <div className="text-xs font-medium text-[var(--ink-muted)]">Example sentence</div>
+            <InteractiveSentence
+              sentence={exampleSentence}
+              targetWord={exampleTarget}
+              lessonId={lessonId ?? matchedLexeme?.lessonId}
+              scriptMode={scriptMode}
+              toneColors={toneColors}
+              voiceGender={voiceGender}
+              records={records}
+              onRefreshData={onRefreshData}
+              popoverMode="inline"
+              translation={matchedLexeme?.exampleEnglish}
+              onOpenInHanziLab={onOpenInHanziLab}
+            />
           </div>
         )}
       </div>

@@ -1,6 +1,8 @@
+import { ArrowRight, Check } from 'lucide-react';
 import { type KeyboardEvent } from 'react';
 import { getBookVolumeMeta, type ZhongwenBookNumber } from '../data/bookCatalog.ts';
 import { handleRovingTabKeyDown } from './AccessibleTabs.tsx';
+import { BookCoverImage } from './BookCoverImage.tsx';
 
 export interface BookShelfProgress {
   completed: number;
@@ -59,17 +61,81 @@ export function BookSeriesShelf({
             progress && progress.total > 0
               ? Math.min(1, Math.max(0, progress.completed / progress.total))
               : 0;
+          const progressLabel = progress?.metricLabel || progress?.footnote || '';
+          const ctaLabel = (progress?.completed ?? 0) > 0 ? 'Continue Learning' : 'Start Learning';
+
+          if (isTabs) {
+            return (
+              <button
+                key={bookNum}
+                type="button"
+                role="tab"
+                data-tab-id={String(bookNum)}
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                onClick={() => onSelectBook(bookNum)}
+                onKeyDown={(e) => handleKeyDown(e, bookNum)}
+                style={
+                  active
+                    ? {
+                        borderColor: `var(${meta.accentVar})`,
+                        backgroundColor: `var(${meta.softVar})`,
+                      }
+                    : undefined
+                }
+                className={`book-volume-card group relative flex min-h-[60px] min-w-[168px] shrink-0 snap-start items-center gap-2.5 rounded-[12px] border px-2.5 py-2 text-left cursor-pointer ${cardMinWidthClass} ${
+                  active
+                    ? ''
+                    : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <div className="w-9 shrink-0">
+                  <BookCoverImage
+                    src={meta.coverSrc}
+                    alt={meta.coverAlt}
+                    titleZh={meta.titleZh}
+                    titleEn={meta.titleEn}
+                    hskBadge={meta.hskBadge}
+                    accentVar={meta.accentVar}
+                    softVar={meta.softVar}
+                    textVar={meta.textVar}
+                    size="thumb"
+                  />
+                </div>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      lang="zh-Hans"
+                      className="font-songti text-base font-semibold leading-tight shrink-0"
+                      style={{ color: active ? `var(${meta.textVar})` : 'var(--ink)' }}
+                    >
+                      {meta.shortZh}
+                    </span>
+                    <span className="truncate text-xs font-medium text-[var(--ink-secondary-text)]">
+                      {meta.titleEn}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block truncate text-xs text-[var(--ink-muted)]">
+                    {meta.hskBadge}
+                    {progressLabel ? ` · ${progressLabel}` : ''}
+                  </span>
+                </span>
+                {active && (
+                  <Check
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: `var(${meta.textVar})` }}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          }
 
           return (
             <button
               key={bookNum}
               type="button"
-              role={isTabs ? 'tab' : undefined}
-              data-tab-id={isTabs ? String(bookNum) : undefined}
-              aria-selected={isTabs ? active : undefined}
-              tabIndex={isTabs ? (active ? 0 : -1) : undefined}
               onClick={() => onSelectBook(bookNum)}
-              onKeyDown={(e) => handleKeyDown(e, bookNum)}
               style={
                 active
                   ? {
@@ -78,67 +144,93 @@ export function BookSeriesShelf({
                     }
                   : undefined
               }
-              className={`relative overflow-hidden text-left rounded-[12px] border min-w-[164px] shrink-0 snap-start ${cardMinWidthClass} min-h-[100px] pl-4 pr-3.5 py-3 flex flex-col justify-between gap-2.5 book-volume-card cursor-pointer ${
+              className={`book-volume-card group relative flex min-w-[228px] shrink-0 snap-start flex-col rounded-[16px] border p-3 text-left cursor-pointer ${cardMinWidthClass} ${
                 active
                   ? ''
-                  : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--border-strong)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]'
               }`}
             >
-              {/* Thin textbook spine */}
-              <span
-                aria-hidden="true"
-                className="absolute inset-y-0 left-0 w-1"
-                style={{
-                  backgroundColor: `var(${meta.accentVar})`,
-                  opacity: active ? 1 : 0.7,
-                }}
-              />
-
-              {/* Volume identity */}
-              <div className="space-y-0.5 min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    lang="zh-Hans"
-                    className="font-songti text-base font-semibold leading-snug"
-                    style={{ color: active ? `var(${meta.textVar})` : 'var(--ink)' }}
-                  >
-                    {meta.titleZh}
+              <div className="relative">
+                <BookCoverImage
+                  src={meta.coverSrc}
+                  alt={meta.coverAlt}
+                  titleZh={meta.titleZh}
+                  titleEn={meta.titleEn}
+                  hskBadge={meta.hskBadge}
+                  accentVar={meta.accentVar}
+                  softVar={meta.softVar}
+                  textVar={meta.textVar}
+                  size="card"
+                />
+                <span
+                  className="absolute left-2 top-2 inline-flex min-h-[24px] items-center rounded-[var(--radius-xs)] border px-1.5 py-0.5 text-xs font-semibold leading-none shadow-[var(--shadow-subtle)]"
+                  style={{
+                    borderColor: `var(${meta.accentVar})`,
+                    backgroundColor: 'var(--surface)',
+                    color: `var(${meta.textVar})`,
+                  }}
+                >
+                  {meta.hskBadge}
+                </span>
+                {active && (
+                  <span className="absolute right-2 top-2 inline-flex min-h-[24px] items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-fill)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--ink-on-fill)] shadow-[var(--shadow-subtle)]">
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    Current
                   </span>
-                  {active && (
-                    <span
-                      className="text-xs font-medium"
-                      style={{ color: `var(${meta.textVar})` }}
-                    >
-                      Current
-                    </span>
-                  )}
-                </div>
-                <div className="text-[0.8125rem] font-medium text-[var(--ink-secondary-text)] leading-snug">
-                  {meta.titleEn}
-                </div>
+                )}
               </div>
 
-              {/* Single progress metric + thin progress line */}
-              <div className="space-y-1.5">
-                <div
-                  role="progressbar"
-                  aria-label={`${meta.titleEn} progress`}
-                  aria-valuemin={0}
-                  aria-valuemax={progress?.total ?? 100}
-                  aria-valuenow={progress?.completed ?? 0}
-                  className="h-[3px] w-full rounded-full bg-[var(--divider)] overflow-hidden"
-                >
+              <div className="mt-3 flex min-w-0 flex-1 flex-col gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span
+                      lang="zh-Hans"
+                      className="font-songti text-lg font-semibold leading-snug"
+                      style={{ color: active ? `var(${meta.textVar})` : 'var(--ink)' }}
+                    >
+                      {meta.titleZh}
+                    </span>
+                    <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-[var(--ink-secondary-text)]">
+                      {meta.titleEn}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate text-xs font-medium text-[var(--ink-secondary-text)]">
+                    {meta.difficultyLabel}
+                  </div>
+                </div>
+
+                <div className="mt-auto space-y-1.5 pt-1">
                   <div
-                    className="h-full w-full origin-left rounded-full transition-transform duration-[var(--dur-progress)] ease-[var(--ease-out)] motion-reduce:transition-none"
-                    style={{
-                      transform: `scaleX(${ratio})`,
-                      backgroundColor: `var(${meta.accentVar})`,
-                    }}
-                  />
+                    role="progressbar"
+                    aria-label={`${meta.titleEn} progress`}
+                    aria-valuemin={0}
+                    aria-valuemax={progress?.total ?? 100}
+                    aria-valuenow={progress?.completed ?? 0}
+                    className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--divider)]"
+                  >
+                    <div
+                      className="h-full w-full origin-left rounded-full transition-transform duration-[var(--dur-progress)] ease-[var(--ease-out)] motion-reduce:transition-none"
+                      style={{
+                        transform: `scaleX(${ratio})`,
+                        backgroundColor: `var(${meta.accentVar})`,
+                      }}
+                    />
+                  </div>
+                  <div className="truncate text-xs font-mono tabular-nums text-[var(--ink-muted)]">
+                    {progressLabel || 'Not started yet'}
+                  </div>
                 </div>
-                <div className="text-xs font-mono tabular-nums text-[var(--ink-muted)] truncate">
-                  {progress?.metricLabel || progress?.footnote || ''}
-                </div>
+
+                <span
+                  className={`mt-1 inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[10px] border px-3 text-sm font-semibold transition-[background-color,border-color,color] duration-[var(--dur-fast)] ease-[var(--ease-out)] ${
+                    active
+                      ? 'border-transparent bg-[var(--accent-fill)] text-[var(--ink-on-fill)]'
+                      : 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--ink)] group-hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  {ctaLabel}
+                  <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </span>
               </div>
             </button>
           );

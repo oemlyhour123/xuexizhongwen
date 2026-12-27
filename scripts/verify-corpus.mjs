@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ALL_LESSONS,
   getHanziLexemeId,
+  LEXEME_MAP,
 } from '../src/data/curriculum.ts';
 import { PREREQS_BOOKS_1_TO_4 } from '../src/data/prereqsBooks1to4.ts';
 import {
@@ -11,6 +12,9 @@ import {
   BOOK5_POLYPHONES,
   BOOK5_REVIEWS,
 } from '../src/data/book5Reviews.ts';
+import { ZHONGWEN_BOOK_VOLUMES } from '../src/data/bookCatalog.ts';
+import { EXAMPLE_WORD_LEXICON } from '../src/data/exampleWordLexicon.ts';
+import { getWordLexicon } from '../src/data/wordLexicon.ts';
 import { splitMarkedSyllables } from '../src/lib/pinyinTools.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -188,6 +192,145 @@ for (const [lessonId, text, expectedPinyin] of POLYPHONE_LOCKS) {
   }
 }
 
+// 5. Verify authentic book cover assets (5 × 5:7 WebP, 420×588)
+function readWebpDimensions(buf) {
+  if (buf.length < 30) return null;
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null;
+  const chunk = buf.toString('ascii', 12, 16);
+  if (chunk === 'VP8 ') {
+    if (buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) return null;
+    return {
+      width: buf.readUInt16LE(26) & 0x3fff,
+      height: buf.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  if (chunk === 'VP8L') {
+    if (buf[20] !== 0x2f) return null;
+    const bits = buf.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >> 14) & 0x3fff) + 1,
+    };
+  }
+  if (chunk === 'VP8X') {
+    return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+  }
+  return null;
+}
+
+if (ZHONGWEN_BOOK_VOLUMES.length !== 5) {
+  errors.push(`Expected 5 ZHONGWEN_BOOK_VOLUMES entries, found ${ZHONGWEN_BOOK_VOLUMES.length}`);
+}
+
+let coverBytes = 0;
+const seenCoverSrcs = new Set();
+for (const vol of ZHONGWEN_BOOK_VOLUMES) {
+  if (seenCoverSrcs.has(vol.coverSrc)) {
+    errors.push(`Duplicate coverSrc "${vol.coverSrc}" for Book ${vol.book}`);
+  }
+  seenCoverSrcs.add(vol.coverSrc);
+
+  if (!Number.isInteger(vol.book) || vol.book < 1 || vol.book > 5 || vol.coverSrc !== `/covers/book-${vol.book}.webp`) {
+    errors.push(`Book ${vol.book} coverSrc must be /covers/book-${vol.book}.webp (got "${vol.coverSrc}")`);
+    continue;
+  }
+  if (!vol.coverAlt?.trim() || !vol.hskBadge?.trim() || !vol.difficultyLabel?.trim()) {
+    errors.push(`Book ${vol.book} is missing coverAlt / hskBadge / difficultyLabel metadata`);
+  }
+
+  const coverFile = path.join(rootDir, 'public', vol.coverSrc.replace(/^\//, ''));
+  if (!fs.existsSync(coverFile)) {
+    errors.push(`Missing book cover asset: public${vol.coverSrc}`);
+    continue;
+  }
+  const buf = fs.readFileSync(coverFile);
+  coverBytes += buf.length;
+  if (buf.length < 1024) {
+    errors.push(`Book cover ${vol.coverSrc} is unexpectedly small (${buf.length} bytes)`);
+  }
+  const dims = readWebpDimensions(buf);
+  if (!dims) {
+    errors.push(`Book cover ${vol.coverSrc} is not a valid RIFF/WEBP image`);
+  } else if (dims.width !== 420 || dims.height !== 588 || vol.coverWidth !== 420 || vol.coverHeight !== 588) {
+    errors.push(
+      `Book cover ${vol.coverSrc} must be 420×588 (5:7); got ${dims.width}×${dims.height}, metadata ${vol.coverWidth}×${vol.coverHeight}`
+    );
+  }
+}
+
+// 6. Verify structured word lexicon schema & LEXEME_MAP integrity
+const HAN_ONLY_RE = /^\p{Script=Han}+$/u;
+const TONE_RE = /^[a-zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\s'·-]+$/i;
+const KHMER_SCRIPT_RE = /[\u1780-\u17FF]/;
+
+let seedWithExplicitPinyin = 0;
+for (const seed of EXAMPLE_WORD_LEXICON) {
+  if (!seed.word || !HAN_ONLY_RE.test(seed.word)) {
+    errors.push(`Example lexicon seed has invalid Han word: "${seed.word}"`);
+  }
+  if (!seed.pos?.trim()) {
+    errors.push(`Example lexicon seed "${seed.word}" is missing pos`);
+  }
+  if (!seed.en?.trim()) {
+    errors.push(`Example lexicon seed "${seed.word}" is missing en definition`);
+  }
+  if (seed.pinyin !== undefined) {
+    seedWithExplicitPinyin += 1;
+    if (!TONE_RE.test(seed.pinyin.trim())) {
+      errors.push(`Example lexicon seed "${seed.word}" has invalid pinyin "${seed.pinyin}"`);
+    }
+  }
+  if (seed.tones !== undefined) {
+    // Erhua words such as 一点儿 / 干活儿 may carry fewer tones than characters.
+    if (seed.tones.length < 1 || seed.tones.some((t) => !Number.isInteger(t) || t < 1 || t > 5)) {
+      errors.push(`Example lexicon seed "${seed.word}" has invalid tones [${seed.tones}]`);
+    }
+  }
+  if (seed.km !== undefined && !seed.km.trim()) {
+    errors.push(`Example lexicon seed "${seed.word}" has an empty km translation`);
+  }
+  if (seed.lexemeId && !LEXEME_MAP.has(seed.lexemeId)) {
+    errors.push(`Example lexicon seed "${seed.word}" references unknown lexemeId "${seed.lexemeId}"`);
+  }
+}
+
+const lexicon = getWordLexicon();
+let lexiconKmCount = 0;
+let lexiconLexemeLinked = 0;
+for (const [key, entry] of lexicon.entries) {
+  if (entry.word !== key) {
+    errors.push(`Lexicon entry key "${key}" does not match entry.word "${entry.word}"`);
+  }
+  if (!entry.pinyin?.trim() || !entry.pos?.trim() || !entry.en?.trim()) {
+    errors.push(`Lexicon entry "${key}" is missing pinyin / pos / en`);
+  }
+  if (!Array.isArray(entry.tones) || entry.tones.length < 1) {
+    errors.push(`Lexicon entry "${key}" is missing tones`);
+  } else if (entry.tones.some((t) => !Number.isInteger(t) || t < 1 || t > 5)) {
+    errors.push(`Lexicon entry "${key}" has out-of-range tones [${entry.tones}]`);
+  }
+  if (MOJIBAKE_RE.test(entry.pinyin)) {
+    errors.push(`Lexicon entry "${key}" has mojibake pinyin "${entry.pinyin}"`);
+  }
+  // Khmer is strictly optional: must be a non-empty verified string when present, never blank.
+  if (entry.km !== undefined) {
+    lexiconKmCount += 1;
+    if (typeof entry.km !== 'string' || !entry.km.trim() || !KHMER_SCRIPT_RE.test(entry.km)) {
+      errors.push(`Lexicon entry "${key}" has invalid km translation (must be verified Khmer text)`);
+    }
+  }
+  if (entry.lexemeId !== undefined) {
+    if (!LEXEME_MAP.has(entry.lexemeId)) {
+      errors.push(`Lexicon entry "${key}" references orphan lexemeId "${entry.lexemeId}"`);
+    } else {
+      lexiconLexemeLinked += 1;
+    }
+  }
+}
+if (lexicon.maxWordLength < 2) {
+  errors.push(`Lexicon maxWordLength should cover multi-character words (got ${lexicon.maxWordLength})`);
+}
+
 if (errors.length > 0) {
   console.error('CORPUS VERIFICATION FAILED:');
   for (const e of errors) console.error('  -', e);
@@ -201,3 +344,9 @@ console.log(`  - Tokens verified: ${totalTokens} (${hanziTokens} Hanzi tokens)`)
 console.log(`  - Book 5 reviews: ${BOOK5_REVIEWS.length}, 比一比 pairs: ${BOOK5_LOOK_ALIKES.length}, 多音字: ${BOOK5_POLYPHONES.length}`);
 console.log(`  - Critical polyphone locks verified: ${POLYPHONE_LOCKS.length}/13`);
 console.log(`  - Local hanzi-data files verified for all 生字, 比一比, and 多音字`);
+console.log(
+  `  - Book covers verified: ${ZHONGWEN_BOOK_VOLUMES.length} WebP assets (${(coverBytes / 1024).toFixed(1)} KiB total, 420×588)`
+);
+console.log(
+  `  - Word lexicon verified: ${lexicon.entries.size} entries (${EXAMPLE_WORD_LEXICON.length} curated seeds, ${seedWithExplicitPinyin} pinned pinyin, ${lexiconLexemeLinked} LEXEME_MAP-linked, ${lexiconKmCount} Khmer glosses)`
+);

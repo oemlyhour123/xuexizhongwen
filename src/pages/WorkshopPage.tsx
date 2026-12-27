@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LessonPicker } from '../components/LessonPicker.tsx';
+import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
 import { SpeakingWorkshop } from '../components/SpeakingWorkshop.tsx';
 import {
   Button,
@@ -49,8 +50,8 @@ import {
   type AppSettings,
   type ZaojuEntry,
 } from '../lib/db.ts';
-import { createInitialRecord } from '../lib/fsrs.ts';
-import { alignExampleRuby, buildPatternRuby } from '../lib/grammarHighlight.ts';
+import { createInitialRecord, type StudyRecord } from '../lib/fsrs.ts';
+import { buildPatternRuby } from '../lib/grammarHighlight.ts';
 import { isAnswerCorrect, responseSimilarity } from '../lib/quizEngine.ts';
 import {
   attachZaojuAiFeedback,
@@ -136,6 +137,7 @@ interface WorkshopPageProps {
   initialSubTab?: WorkshopTab;
   initialReviewId?: UnitReviewData['id'];
   settings: AppSettings;
+  records?: StudyRecord[];
   zaojuEntries: ZaojuEntry[];
   onRefreshData: () => void;
   onOpenQuiz?: (reviewId: UnitReviewData['id']) => void;
@@ -174,6 +176,7 @@ export function WorkshopPage({
   initialSubTab = 'zaoju',
   initialReviewId = 'review-1',
   settings,
+  records,
   zaojuEntries,
   onRefreshData,
   onOpenQuiz,
@@ -768,69 +771,26 @@ export function WorkshopPage({
           </div>
         </div>
 
-        {/* Example sentences with generous spacing & aligned indigo ruby */}
+        {/* Example sentences — interactive tokens with dictionary popover & safe FSRS save */}
         <div className="divide-y divide-[var(--divider)]">
-          {g.examples.map((ex, i) => {
-            const rubyTokens = alignExampleRuby(ex.zh, ex.pinyin, g.id, g.pattern);
-            return (
-              <div
-                key={i}
-                className="py-5 first:pt-1 last:pb-2 flex items-start justify-between gap-4"
-              >
-                <div className="min-w-0 flex-1 space-y-2.5">
-                  <div className="flex flex-wrap items-end gap-x-0.5 gap-y-2.5">
-                    {rubyTokens.map((tok, tIdx) =>
-                      tok.isPunct ? (
-                        <span
-                          key={tIdx}
-                          className="font-songti text-2xl sm:text-[1.75rem] leading-snug text-[var(--ink-muted)] pb-0.5"
-                        >
-                          {tok.text}
-                        </span>
-                      ) : (
-                        <span key={tIdx} className="inline-flex flex-col items-center px-0.5">
-                          {showGrammarPinyin && (
-                            <span
-                              lang="zh-Latn"
-                              className={`font-pinyin text-xs leading-none mb-1 ${
-                                tok.highlight
-                                  ? 'text-[var(--accent-text)] font-semibold'
-                                  : 'text-[var(--ink-muted)]'
-                              }`}
-                            >
-                              {tok.pinyin || '\u00a0'}
-                            </span>
-                          )}
-                          <span
-                            lang="zh-Hans"
-                            className={`font-songti text-2xl sm:text-[1.75rem] leading-snug ${
-                              tok.highlight
-                                ? 'text-[var(--accent-text)] font-semibold'
-                                : 'text-[var(--ink)]'
-                            }`}
-                          >
-                            {tok.text}
-                          </span>
-                        </span>
-                      )
-                    )}
-                  </div>
-                  <p className="text-sm sm:text-base text-[var(--ink-secondary-text)] leading-relaxed">
-                    {ex.en}
-                  </p>
-                </div>
-
-                <IconButton
-                  label={`Play ${ex.zh}`}
-                  variant="secondary"
-                  className="rounded-full mt-1"
-                  onClick={() => playMandarinAudio({ text: ex.zh, voice: settings.voiceGender })}
-                >
-                  <Volume2 className="w-4 h-4" />
-                </IconButton>
-              </div>
-            );
-          })}
+          {g.examples.map((ex, i) => (
+            <div key={i} className="py-5 first:pt-1 last:pb-2">
+              <InteractiveSentence
+                sentence={ex.zh}
+                lessonId={lesson.id}
+                scriptMode={settings.scriptMode}
+                toneColors={settings.toneColors}
+                voiceGender={settings.voiceGender}
+                records={records}
+                onRefreshData={onRefreshData}
+                popoverMode="inline"
+                showPinyin={showGrammarPinyin}
+                sentencePinyin={ex.pinyin}
+                translation={ex.en}
+                showAudioButton
+              />
+            </div>
+          ))}
         </div>
 
         {/* Supporting explanation */}

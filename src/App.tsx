@@ -1,4 +1,3 @@
-import {LessonStudio} from './components/LessonStudio'
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
@@ -833,7 +832,6 @@ export function App() {
       <AppErrorBoundary resetKey={`${activeTab}:${lessonId}:${quizId ?? ''}`} onReturnHome={handleReturnHome}>
         <Suspense fallback={<PageLoadingFallback />}>
           {activeTab === 'dashboard' && (
-            <><LessonStudio theme={settings.theme}/>
             <Dashboard
               records={records}
               prereqs={prereqs}
@@ -844,13 +842,16 @@ export function App() {
               onNavigate={handleNavigate}
               onEnrollLesson={handleEnrollLesson}
               onEnrollUnit={handleEnrollUnit}
+              onRefreshData={refreshData}
+              onOpenInHanziLab={handleOpenInHanziLab}
+              onOpenQuiz={handleOpenLessonQuiz}
               storagePersisted={storagePersisted}
               cloudEmail={cloudEmail}
               cloudLastSynced={syncState.lastSyncedAt}
               cloudSyncing={syncState.status === 'syncing'}
               cloudError={syncState.lastError}
               syncStatus={syncState.status}
-            /></>
+            />
           )}
 
           {activeTab === 'reader' && (
@@ -917,6 +918,7 @@ export function App() {
               initialLessonId={lessonId}
               initialSubTab={workshopTab}
               initialReviewId={reviewId}
+              records={records}
               settings={settings}
               zaojuEntries={zaojuEntries}
               onRefreshData={refreshData}
