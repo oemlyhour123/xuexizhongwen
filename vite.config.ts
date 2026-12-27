@@ -11,12 +11,17 @@ export default defineConfig({
       registerType: 'prompt',
       manifest: false,
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}'],
+        globPatterns: ['**/*.{js,mjs,css,html,svg,png,webmanifest}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//, /^\/illustrations\//],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         runtimeCaching: [
+          {
+            urlPattern: /\/mandarin\/\d+\.mp3$/,
+            handler: 'CacheFirst',
+            options: { cacheName: 'mandarin-v1', rangeRequests: true, cacheableResponse: { statuses: [200] } },
+          },
           {
             urlPattern: /\/illustrations\/.*\.(?:webp|png|jpg|jpeg)$/i,
             handler: 'CacheFirst',

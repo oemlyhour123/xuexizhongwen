@@ -23,6 +23,7 @@ export interface AudioProgressInfo {
 export interface PlayMandarinAudioOptions {
   text: string;
   audioKey?: string;
+  lessonCharacter?: boolean;
   voice?: VoiceGender;
   rate?: number;
   /** Suppress not-allowed/timeout feedback for auto-started playback (no user gesture yet). */
@@ -655,21 +656,23 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     onProgress({ charIndex, fraction: clamped, timingSource: 'estimate' });
   };
 
-  if (audioKey && typeof window !== 'undefined') {
-    const baseUrl = resolveAudioBaseUrl();
-    const src = audioClipUrl(voice, audioKey, baseUrl);
+  const character = options.lessonCharacter && /^\p{Script=Han}$/u.test(text);
+  const clipKey = character ? String(text.codePointAt(0)) : audioKey;
+  if (clipKey && typeof window !== 'undefined') {
+    const baseUrl = character ? "/mandarin" : resolveAudioBaseUrl();
+    const src = character ? "/mandarin/" + clipKey + ".mp3" : audioClipUrl(voice, clipKey, baseUrl);
     if (
-      shouldAttemptClipForBase(
-        audioKey,
+      (character || shouldAttemptClipForBase(
+        clipKey,
         baseUrl,
         hasExplicitAudioBase(),
         localAudioAvailable,
         unavailableAudioBases.has(baseUrl)
-      ) &&
+      )) &&
       shouldAttemptRemoteClip(src)
     ) {
       let timingManifest: KaraokeTimingManifest | null = null;
-      void loadTimingManifest(voice, audioKey, baseUrl).then((m) => {
+      if (!character) void loadTimingManifest(voice, clipKey, baseUrl).then((m) => {
         timingManifest = m;
       });
       const reportAtTime = (el: HTMLAudioElement, progress: number) => {

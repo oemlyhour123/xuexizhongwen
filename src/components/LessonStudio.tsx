@@ -1,3 +1,4 @@
+import { OriginalReading } from "./OriginalReading";
 ﻿import { useEffect, useState } from "react";
 import {
   BookOpen,
@@ -162,6 +163,7 @@ function Practice({
     status("");
     void playMandarinAudio({
       text,
+      lessonCharacter: words.some(word => word.char === text),
       rate,
       onStart: () => listen(true),
       onError: (code, s) => {
@@ -175,6 +177,7 @@ function Practice({
     <div className="ls-body">
       {m === 0 && (
         <>
+          {b < 5 && <OriginalReading book={b} lesson={n} />}
           <div className="ls-row">
             <small>
               {b === 5
