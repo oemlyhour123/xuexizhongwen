@@ -1,5 +1,12 @@
 export type ToneNum = 1 | 2 | 3 | 4 | 5;
 
+/** Textbook volume number across the 5-book Zhongwen series. */
+export type BookNumber = 1 | 2 | 3 | 4 | 5;
+/** Canonical URL / registry book id. */
+export type BookId = 'b1' | 'b2' | 'b3' | 'b4' | 'b5';
+/** Editorial genre of a lesson (drives Reader layout, e.g. primer or poetry). */
+export type LessonGenre = 'primer' | 'prose' | 'dialogue' | 'fable' | 'poetry' | 'biography';
+
 export type TokenSource =
   | 'book1-4'
   | 'book5-new'
@@ -279,8 +286,42 @@ export interface DiscussionQuestion {
   en: string;
 }
 
+/** Auto-gradable listening check shown in the dedicated Listen workspace. */
+export interface LessonListeningDrill {
+  id: string;
+  kind: 'gist' | 'detail' | 'tone-pair' | 'dictation';
+  audioText: string;
+  audioKey?: string;
+  prompt: string;
+  options?: string[];
+  answer: string;
+  pinyin: string;
+  explanation: string;
+  lexemeId?: string;
+}
+
+/** Book-agnostic unit metadata returned by the multi-book registry. */
+export interface BookUnitMeta {
+  /** 'unit-1'..'unit-4' (b5) | 'b1-unit-1'..'b4-unit-4' (b1-b4) */
+  id: string;
+  bookNumber: BookNumber;
+  number: 1 | 2 | 3 | 4;
+  title: string;
+  titleZh: string;
+  subtitle: string;
+  /** 'review-1' (b5) | 'b1-review-1' (b1-b4) */
+  reviewQuizId: string;
+  lessons: LessonData[];
+}
+
 export interface LessonData {
   id: string;
+  /** Textbook volume (defaults to 5 for legacy Book 5 records). */
+  bookNumber?: BookNumber;
+  /** Canonical book id (defaults to 'b5'). */
+  bookId?: BookId;
+  /** Editorial genre; 'primer' selects the large-type character-card Reader layout. */
+  genre?: LessonGenre;
   number: number;
   title: string;
   titlePinyin: string;
@@ -301,4 +342,6 @@ export interface LessonData {
   grammar: GrammarPoint[];
   zaojuPrompts: ZaojuPrompt[];
   discussionQuestions: DiscussionQuestion[];
+  /** Optional targeted listening checks for Listen mode. */
+  listeningDrills?: LessonListeningDrill[];
 }

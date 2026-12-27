@@ -413,14 +413,14 @@ const B4_TYPO_FIX: McqExerciseSpec[] = [
   { id: 'b4-tp-6', unit: 1, skill: 'Typo Fix · 改错别字', prompt: 'Which character fixes the typo in quotes? (zw4 综合练习一 p. 32)', detail: '大“听”的画和里面的是一样的。', options: ['厅', '听', '庭', '亭'], answer: '厅', explanation: '大厅 (dàtīng, great hall) uses 厅, not 听 (listen).' },
 ];
 
-interface ScrambleSpec {
+export interface ScrambleSpec {
   chunks: string[];
   answer: string;
   en: string;
   sourceRef?: string;
 }
 
-const LESSON_SCRAMBLES: Record<string, ScrambleSpec> = {
+export const LESSON_SCRAMBLES: Record<string, ScrambleSpec> = {
   // Book 1 (L7-L12)
   '1-7': { chunks: ['我', '是', '小学生'], answer: '我是小学生。', en: 'I am a primary school student.' },
   '1-8': { chunks: ['我', '去', '学校'], answer: '我去学校。', en: 'I go to school.' },
@@ -469,7 +469,7 @@ const LESSON_SCRAMBLES: Record<string, ScrambleSpec> = {
   '4-12': { chunks: ['一九六九年七月二十日，', '他们', '登上了', '月球'], answer: '一九六九年七月二十日，他们登上了月球。', en: 'On July 20, 1969, they landed on the moon.' },
 };
 
-const BOOK_EXTRA_SCRAMBLES: Record<Book14, ScrambleSpec[]> = {
+export const BOOK_EXTRA_SCRAMBLES: Record<Book14, ScrambleSpec[]> = {
   1: [
     LESSON_SCRAMBLES['1-7'],
     LESSON_SCRAMBLES['1-10'],

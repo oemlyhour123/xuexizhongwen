@@ -1,0 +1,157 @@
+.ls {
+  --ink: #282823;
+  --paper: #fbf7ed;
+  --seal: #a33826;
+  --rule: #dcd6ca;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  padding: clamp(12px, 2vw, 26px);
+  margin: 0 auto 24px;
+  max-width: 1120px;
+}
+.dark .ls {
+  --paper: #252622;
+  --ink: #fff6e8;
+  --rule: #52514b;
+  --seal: #ac402d;
+}
+.ls-top,
+.ls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ls-top strong {
+  font:
+    600 clamp(19px, 2vw, 26px) Georgia,
+    serif;
+}
+.ls small {
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+.ls-books,
+.ls-tabs,
+.ls-options,
+.ls-words {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 16px 0;
+}
+.ls-tabs {
+  grid-template-columns: repeat(4, 1fr);
+  margin-bottom: 0;
+}
+.ls-books button,
+.ls-tabs button,
+.ls-body > button,
+.ls-row button,
+.ls-options button,
+.ls-words button,
+.ls select {
+  border-radius: 9px;
+  border: 1px solid var(--rule);
+  padding: 9px 5px;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.ls button:hover {
+  border-color: var(--seal);
+}
+.ls button[aria-pressed="true"] {
+  background: var(--seal);
+  color: white;
+  border-color: transparent;
+}
+.ls select {
+  width: 100%;
+  background: var(--paper);
+  font-weight: 600;
+  padding-inline: 12px;
+}
+.ls-books span,
+.ls-body > span,
+.ls-words span,
+.ls-line span {
+  display: block;
+  font:
+    500 32px/1.5 Georgia,
+    "KaiTi",
+    serif;
+}
+.ls-books span {
+  font-size: clamp(14px, 2vw, 22px);
+}
+.ls-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.ls-body {
+  text-align: center;
+  border-top: 1px solid var(--rule);
+  margin-top: 18px;
+  padding-top: 16px;
+}
+.ls-body p {
+  margin: 14px auto;
+}
+.ls-body > .ls-row button,
+.ls-body > button {
+  padding-inline: 14px;
+}
+.ls-body .ls-line {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-top: 10px;
+  padding: 14px;
+}
+.ls-line svg {
+  float: right;
+}
+.ls-line span {
+  font-size: 23px;
+  margin: 5px 0;
+}
+.ls-words {
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+}
+.ls-options {
+  grid-template-columns: 1fr 1fr;
+}
+.ls-options button {
+  font-size: 19px;
+  min-height: 64px;
+}
+.ls-options button:disabled {
+  cursor: default;
+}
+.ls a {
+  text-decoration: underline;
+}
+@media (max-width: 600px) {
+  .ls-tabs button {
+    flex-direction: column;
+  }
+  .ls-books button,
+  .ls-tabs button {
+    font-size: 12px;
+    padding-inline: 1px;
+  }
+  .ls-books {
+    gap: 3px;
+  }
+  .ls-top small {
+    font-size: 10px;
+  }
+}

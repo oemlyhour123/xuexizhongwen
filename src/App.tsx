@@ -1,3 +1,4 @@
+import {LessonStudio} from './components/LessonStudio'
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
@@ -832,6 +833,7 @@ export function App() {
       <AppErrorBoundary resetKey={`${activeTab}:${lessonId}:${quizId ?? ''}`} onReturnHome={handleReturnHome}>
         <Suspense fallback={<PageLoadingFallback />}>
           {activeTab === 'dashboard' && (
+            <><LessonStudio theme={settings.theme}/>
             <Dashboard
               records={records}
               prereqs={prereqs}
@@ -848,7 +850,7 @@ export function App() {
               cloudSyncing={syncState.status === 'syncing'}
               cloudError={syncState.lastError}
               syncStatus={syncState.status}
-            />
+            /></>
           )}
 
           {activeTab === 'reader' && (

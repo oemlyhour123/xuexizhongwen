@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import {
   ALL_LESSONS,
+  PREREQS_CATALOG,
   BOOK5_UNITS,
   getHanziLexemeId,
   LEXEME_MAP,
@@ -592,15 +593,19 @@ export async function markLexemeKnown(
 }
 
 export async function enrollLessonIntoFsrs(lessonId: string): Promise<number> {
+  const foundation = /^b([1-4])-lesson-([1-9]|1[0-2])$/.exec(lessonId);
   const lesson = ALL_LESSONS.find((l) => l.id === lessonId);
-  if (!lesson) return 0;
-
-  const ids = Array.from(
-    new Set([
-      ...lesson.hanzi.map((h) => getHanziLexemeId(h)),
-      ...lesson.vocab.map((v) => v.id),
-    ])
-  ).filter((id) => LEXEME_MAP.has(id));
+  const candidates = foundation
+    ? PREREQS_CATALOG
+        .filter((item) => item.book === Number(foundation[1]) && item.lesson === Number(foundation[2]))
+        .map((item) => resolveCharacterLexemeId(item.char))
+    : lesson
+      ? [...lesson.hanzi.map(getHanziLexemeId), ...lesson.vocab.map((v) => v.id)]
+      : [];
+  const ids = [...new Set(candidates)].filter(
+    (id): id is string => !!id && LEXEME_MAP.has(id)
+  );
+  if (!ids.length) return 0;
 
   return db.transaction('rw', db.studyRecords, async () => {
     const existing = await db.studyRecords.bulkGet(ids);
