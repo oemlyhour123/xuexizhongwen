@@ -82,7 +82,7 @@ export function ReaderToolbar({
                 }`}
               >
                 <span className="font-hanzi">{zhLabel}</span>
-                <span className="hidden lg:inline text-xs font-sans opacity-80">{tab.suffix}</span>
+                <span className="hidden lg:inline text-xs font-sans">{tab.suffix}</span>
               </button>
             );
           })}

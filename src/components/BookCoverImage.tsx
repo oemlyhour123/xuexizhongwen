@@ -12,6 +12,8 @@ export interface BookCoverImageProps {
   textVar: string;
   size?: 'card' | 'thumb';
   priority?: boolean;
+  /** Surround the cover with the 线装书 thread-bound frame. Defaults to card covers only. */
+  stitched?: boolean;
   className?: string;
 }
 
@@ -30,18 +32,22 @@ function CoverContent({
   textVar,
   size = 'card',
   priority = false,
+  stitched,
   className = '',
 }: BookCoverImageProps) {
   const [failed, setFailed] = useState(!src);
   const [loaded, setLoaded] = useState(false);
 
   const showFallback = !src || failed;
+  const useStitchedFrame = stitched ?? size === 'card';
 
-  return (
+  const cover = (
     <div
-      className={`relative aspect-[5/7] w-full overflow-hidden rounded-[10px] border border-[var(--border)] bg-[var(--surface-muted)] ${
+      className={`relative aspect-[5/7] w-full overflow-hidden border border-[var(--border)] bg-[var(--surface-muted)] ${
+        useStitchedFrame ? 'rounded-[5px]' : 'rounded-[10px]'
+      } ${
         size === 'card' ? 'shadow-[var(--shadow-book-cover)]' : 'shadow-[var(--shadow-subtle)]'
-      } ${className}`}
+      } ${useStitchedFrame ? '' : className}`}
     >
       {showFallback ? (
         <div
@@ -114,6 +120,14 @@ function CoverContent({
           />
         </>
       )}
+    </div>
+  );
+
+  if (!useStitchedFrame) return cover;
+
+  return (
+    <div className={`book-frame-stitched w-full ${className}`}>
+      {cover}
     </div>
   );
 }

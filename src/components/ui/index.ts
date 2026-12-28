@@ -16,4 +16,12 @@ export {
 } from './SegmentedControl.tsx';
 export { Skeleton, type SkeletonProps } from './Skeleton.tsx';
 export { StatusLine, type StatusLineProps, type StatusTone } from './StatusLine.tsx';
+export { StudyExpression, type StudyExpressionProps } from './StudyExpression.tsx';
 export { StudySurface, type StudySurfaceProps } from './StudySurface.tsx';
+export {
+  UnitMotif,
+  UNIT_MOTIF_META,
+  type UnitMotifMeta,
+  type UnitMotifNumber,
+  type UnitMotifProps,
+} from './UnitMotif.tsx';

@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ArrowRight,
   Award,
   BookmarkCheck,
   BookOpen,
@@ -21,8 +22,18 @@ import {
   type QuizQuestion,
   type QuizResult,
 } from '../../lib/quizEngine.ts';
+import { getBookIdFromNumber } from '../../data/bookCatalog.ts';
 import type { ItemFlagRecord } from '../../lib/db.ts';
-import type { UnitReviewData } from '../../types/curriculum.ts';
+import type { ScriptMode } from '../../lib/scriptConverter.ts';
+import {
+  getFinalReviewQuizId,
+  getMasteryQuizId,
+  getUnitReviewQuizId,
+  isFoundationBook,
+  parseCanonicalLessonId,
+  type StudyUnitNumber,
+} from '../../lib/studyContext.ts';
+import type { BookId, UnitReviewData } from '../../types/curriculum.ts';
 import { SealStamp } from '../SealStamp.tsx';
 import {
   Button,
@@ -64,7 +75,10 @@ export interface AssessmentScorecardProps {
   onAddSingleMissedToFsrs: (lexemeId: string) => void;
   onFlagQuestion: (question: QuizQuestion) => void;
   onOpenReader?: (lessonId: string) => void;
+  onOpenLesson?: (bookId: BookId, lessonNumber: number) => void;
+  onOpenQuiz?: (quizId: string) => void;
   onOpenReview?: (reviewId: UnitReviewData['id']) => void;
+  scriptMode?: ScriptMode;
   formatDuration: (sec: number) => string;
   formatCount: (n: number) => string;
   scoreTone: (pct: number) => { color: string; label: string };
@@ -106,7 +120,10 @@ export function AssessmentScorecard({
   onAddSingleMissedToFsrs,
   onFlagQuestion,
   onOpenReader,
+  onOpenLesson,
+  onOpenQuiz,
   onOpenReview,
+  scriptMode,
   formatDuration,
   formatCount,
   scoreTone,
@@ -116,9 +133,27 @@ export function AssessmentScorecard({
 }: AssessmentScorecardProps) {
   const tone = scoreTone(result.scorePct);
   const reviewQuestions = reviewScope === 'all' ? quiz.questions : missedQuestions;
+  const quizBookId = getBookIdFromNumber(quiz.bookNumber ?? 5);
+  const parsedLesson =
+    quiz.kind === 'lesson' && quiz.lessonId
+      ? parseCanonicalLessonId(quiz.lessonId, quizBookId)
+      : null;
+  const lessonNumber = parsedLesson?.lessonNumber ?? null;
+  const lessonUnitNumber =
+    lessonNumber !== null
+      ? ((Math.floor((lessonNumber - 1) / 3) + 1) as StudyUnitNumber)
+      : null;
+  const isFoundationLesson = parsedLesson !== null && isFoundationBook(parsedLesson.bookId);
   const isBook5Lesson =
     quiz.kind === 'lesson' && (quiz.bookNumber === undefined || quiz.bookNumber === 5);
   const isBooks1To4Mastery = quiz.kind === 'hsk-mock' && !isHskMock;
+  const isFinalQuiz = quiz.id === 'final-review' || quiz.id.endsWith('-final-test');
+  const isUnitReviewQuiz =
+    quiz.kind === 'review' &&
+    !isFinalQuiz &&
+    quiz.unitNumber !== undefined &&
+    quiz.unitNumber >= 1 &&
+    quiz.unitNumber <= 4;
 
   const stampLabel = isHskMock && hskBreakdown
     ? hskBreakdown.total300 >= 270
@@ -133,6 +168,51 @@ export function AssessmentScorecard({
         : isBooks1To4Mastery && result.scorePct >= 65
           ? '掌握'
           : '完成';
+
+  const stampAriaLabel =
+    stampLabel === '满分'
+      ? 'Perfect score'
+      : stampLabel === '优秀'
+        ? 'Distinction score'
+        : stampLabel === '通过'
+          ? 'HSK practice threshold passed'
+          : stampLabel === '掌握'
+            ? 'Mastery threshold reached'
+            : 'Assessment completed';
+
+  const openLessonForCurrentBook = (bookId: BookId, targetLessonNumber: number) => {
+    if (isFoundationBook(bookId)) {
+      onOpenLesson?.(bookId, targetLessonNumber);
+    } else if (onOpenReader) {
+      onOpenReader(`lesson-${targetLessonNumber}`);
+    } else if (onOpenLesson) {
+      onOpenLesson('b5', targetLessonNumber);
+    }
+  };
+
+  const canOpenCurrentBookLesson = isFoundationBook(quizBookId)
+    ? Boolean(onOpenLesson)
+    : Boolean(onOpenReader || onOpenLesson);
+
+  const unitReviewTargetId =
+    parsedLesson &&
+    lessonUnitNumber !== null &&
+    (lessonNumber === 3 || lessonNumber === 6 || lessonNumber === 9)
+      ? getUnitReviewQuizId(parsedLesson.bookId, lessonUnitNumber)
+      : null;
+  const finalReviewTargetId =
+    parsedLesson && lessonNumber === 12
+      ? getFinalReviewQuizId(parsedLesson.bookId)
+      : null;
+  const masteryTargetId = getMasteryQuizId(quizBookId);
+  const nextLessonTarget =
+    parsedLesson && lessonNumber !== null && lessonNumber < 12 && lessonNumber % 3 !== 0
+      ? lessonNumber + 1
+      : null;
+  const reviewNextLessonTarget =
+    isUnitReviewQuiz && quiz.unitNumber !== undefined && quiz.unitNumber < 4
+      ? quiz.unitNumber * 3 + 1
+      : null;
 
   const scrollToReview = () => {
     onReviewScopeChange('missed');
@@ -164,6 +244,16 @@ export function AssessmentScorecard({
               onClick={() => onOpenReader(quiz.lessonId!)}
             >
               Open Reader 课文
+            </Button>
+          )}
+          {isFoundationLesson && onOpenLesson && parsedLesson && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<BookOpen className="w-4 h-4" />}
+              onClick={() => onOpenLesson(parsedLesson.bookId, parsedLesson.lessonNumber)}
+            >
+              Open Lesson {parsedLesson.lessonNumber}
             </Button>
           )}
           {quiz.kind === 'review' && onOpenReview && quiz.reviewId && (
@@ -198,6 +288,8 @@ export function AssessmentScorecard({
                     ? 'solid'
                     : 'outline'
                 }
+                scriptMode={scriptMode}
+                ariaLabel={stampAriaLabel}
                 animate
               />
               <span
@@ -449,6 +541,159 @@ export function AssessmentScorecard({
           </div>
         </StudySurface>
       )}
+
+      {/* Calm Post-Assessment Continuation Strip (scorecard only, never during active quiz/exam) */}
+      <StudySurface padding="md" className="space-y-3" data-scorecard-next-steps="true">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-[var(--ink)]">Suggested next step</h2>
+            <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+              {missedQuestions.length > 0
+                ? 'Review missed explanations first and queue weak words for spaced repetition before advancing.'
+                : lessonNumber === 12
+                  ? isFoundationBook(quizBookId)
+                    ? `Lesson 12 complete — move on to the Book ${quiz.bookNumber ?? 5} Mastery Test.`
+                    : 'Lesson 12 complete — continue to the Final Review or full HSK Capstone.'
+                  : unitReviewTargetId
+                    ? `Lesson ${lessonNumber} complete — consolidate with the Unit ${lessonUnitNumber} Review.`
+                    : 'Keep your momentum going with the next study step below.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {missedQuestions.length > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<ListChecks className="w-4 h-4" />}
+              onClick={scrollToReview}
+            >
+              Review {formatCount(missedQuestions.length)} missed
+            </Button>
+          )}
+
+          {missedLexemeIds.length > 0 && fsrsAdded === null && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<Target className="w-4 h-4" />}
+              onClick={onAddMissedToFsrs}
+            >
+              Add missed to Review
+            </Button>
+          )}
+
+          {parsedLesson && isBook5Lesson && onOpenReader && quiz.lessonId && (
+            <Button
+              variant="quiet"
+              size="sm"
+              leadingIcon={<BookOpen className="w-4 h-4" />}
+              onClick={() => onOpenReader(quiz.lessonId!)}
+            >
+              Return to Lesson {parsedLesson.lessonNumber}
+            </Button>
+          )}
+
+          {parsedLesson && isFoundationLesson && onOpenLesson && (
+            <Button
+              variant="quiet"
+              size="sm"
+              leadingIcon={<BookOpen className="w-4 h-4" />}
+              onClick={() => onOpenLesson(parsedLesson.bookId, parsedLesson.lessonNumber)}
+            >
+              Return to Lesson {parsedLesson.lessonNumber}
+            </Button>
+          )}
+
+          {unitReviewTargetId && onOpenQuiz && (
+            <Button
+              variant={missedQuestions.length === 0 ? 'primary' : 'secondary'}
+              size="sm"
+              trailingIcon={<ArrowRight className="w-4 h-4" />}
+              onClick={() => onOpenQuiz(unitReviewTargetId)}
+            >
+              Unit {lessonUnitNumber} Review
+            </Button>
+          )}
+
+          {lessonNumber === 12 && finalReviewTargetId && onOpenQuiz && (
+            <Button
+              variant={missedQuestions.length === 0 ? 'primary' : 'secondary'}
+              size="sm"
+              trailingIcon={<ArrowRight className="w-4 h-4" />}
+              onClick={() => onOpenQuiz(finalReviewTargetId)}
+            >
+              {isFoundationBook(quizBookId)
+                ? `Book ${quiz.bookNumber} Mastery Test`
+                : 'Final Review'}
+            </Button>
+          )}
+
+          {lessonNumber === 12 &&
+            !isFoundationBook(quizBookId) &&
+            masteryTargetId !== finalReviewTargetId &&
+            onOpenQuiz && (
+              <Button
+                variant="secondary"
+                size="sm"
+                trailingIcon={<Award className="w-4 h-4" />}
+                onClick={() => onOpenQuiz(masteryTargetId)}
+              >
+                HSK Capstone
+              </Button>
+            )}
+
+          {nextLessonTarget !== null && canOpenCurrentBookLesson && (
+            <Button
+              variant={missedQuestions.length === 0 ? 'primary' : 'secondary'}
+              size="sm"
+              trailingIcon={<ArrowRight className="w-4 h-4" />}
+              onClick={() => openLessonForCurrentBook(quizBookId, nextLessonTarget)}
+            >
+              Next: Lesson {nextLessonTarget}
+            </Button>
+          )}
+
+          {reviewNextLessonTarget !== null && canOpenCurrentBookLesson && (
+            <Button
+              variant={missedQuestions.length === 0 ? 'primary' : 'secondary'}
+              size="sm"
+              trailingIcon={<ArrowRight className="w-4 h-4" />}
+              onClick={() => openLessonForCurrentBook(quizBookId, reviewNextLessonTarget)}
+            >
+              Next: Lesson {reviewNextLessonTarget}
+            </Button>
+          )}
+
+          {isUnitReviewQuiz &&
+            quiz.unitNumber === 4 &&
+            masteryTargetId !== quiz.id &&
+            onOpenQuiz && (
+              <Button
+                variant={missedQuestions.length === 0 ? 'primary' : 'secondary'}
+                size="sm"
+                trailingIcon={<Award className="w-4 h-4" />}
+                onClick={() => onOpenQuiz(masteryTargetId)}
+              >
+                {isFoundationBook(quizBookId)
+                  ? `Book ${quiz.bookNumber} Mastery Test`
+                  : 'HSK Capstone'}
+              </Button>
+            )}
+
+          {quiz.id === 'final-review' && masteryTargetId !== quiz.id && onOpenQuiz && (
+            <Button
+              variant={missedQuestions.length === 0 ? 'primary' : 'secondary'}
+              size="sm"
+              trailingIcon={<Award className="w-4 h-4" />}
+              onClick={() => onOpenQuiz(masteryTargetId)}
+            >
+              HSK Capstone
+            </Button>
+          )}
+        </div>
+      </StudySurface>
 
       {/* Answer Review & Remediation */}
       <section id="assessment-review-section" className="space-y-4 scroll-mt-24">

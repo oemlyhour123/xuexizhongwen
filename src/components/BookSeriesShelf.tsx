@@ -1,4 +1,4 @@
-import { ArrowRight, Check } from 'lucide-react';
+import { ArrowRight, Check, Sparkles } from 'lucide-react';
 import { type KeyboardEvent } from 'react';
 import { getBookVolumeMeta, type ZhongwenBookNumber } from '../data/bookCatalog.ts';
 import { handleRovingTabKeyDown } from './AccessibleTabs.tsx';
@@ -18,6 +18,12 @@ interface BookSeriesShelfProps {
   books?: readonly ZhongwenBookNumber[];
   variant?: 'tabs' | 'cards';
   ariaLabel?: string;
+  /** 'generic' keeps the shared Start/Continue Learning CTA; 'volume' names the book. */
+  ctaMode?: 'generic' | 'volume';
+  /** Calm recommendation badge for the suggested volume without selecting it. */
+  suggestedBook?: ZhongwenBookNumber;
+  /** Show tier + theme capability info on card covers (defaults to true for cards). */
+  showCapabilityBadge?: boolean;
 }
 
 const DEFAULT_BOOKS: readonly ZhongwenBookNumber[] = [1, 2, 3, 4, 5];
@@ -29,6 +35,9 @@ export function BookSeriesShelf({
   books = DEFAULT_BOOKS,
   variant = 'tabs',
   ariaLabel = 'Zhongwen textbook volumes',
+  ctaMode = 'generic',
+  suggestedBook,
+  showCapabilityBadge,
 }: BookSeriesShelfProps) {
   const isTabs = variant === 'tabs';
   const bookTabIds = books.map((b) => String(b));
@@ -57,12 +66,20 @@ export function BookSeriesShelf({
           const meta = getBookVolumeMeta(bookNum);
           const progress = progressByBook[bookNum];
           const active = selectedBook === bookNum;
+          const isSuggested = suggestedBook === bookNum;
+          const showCapabilities = showCapabilityBadge ?? true;
           const ratio =
             progress && progress.total > 0
               ? Math.min(1, Math.max(0, progress.completed / progress.total))
               : 0;
           const progressLabel = progress?.metricLabel || progress?.footnote || '';
           const ctaLabel = (progress?.completed ?? 0) > 0 ? 'Continue Learning' : 'Start Learning';
+          const buttonLabel =
+            ctaMode === 'volume'
+              ? (progress?.completed ?? 0) > 0
+                ? `Continue ${meta.titleEn}`
+                : `Start ${meta.titleEn}`
+              : ctaLabel;
 
           if (isTabs) {
             return (
@@ -135,6 +152,7 @@ export function BookSeriesShelf({
             <button
               key={bookNum}
               type="button"
+              aria-pressed={active}
               onClick={() => onSelectBook(bookNum)}
               style={
                 active
@@ -163,7 +181,7 @@ export function BookSeriesShelf({
                   size="card"
                 />
                 <span
-                  className="absolute left-2 top-2 inline-flex min-h-[24px] items-center rounded-[var(--radius-xs)] border px-1.5 py-0.5 text-xs font-semibold leading-none shadow-[var(--shadow-subtle)]"
+                  className="absolute left-4 top-2 inline-flex min-h-[24px] items-center rounded-[var(--radius-xs)] border px-1.5 py-0.5 text-xs font-semibold leading-none shadow-[var(--shadow-subtle)]"
                   style={{
                     borderColor: `var(${meta.accentVar})`,
                     backgroundColor: 'var(--surface)',
@@ -172,11 +190,21 @@ export function BookSeriesShelf({
                 >
                   {meta.hskBadge}
                 </span>
-                {active && (
-                  <span className="absolute right-2 top-2 inline-flex min-h-[24px] items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-fill)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--ink-on-fill)] shadow-[var(--shadow-subtle)]">
-                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    Current
-                  </span>
+                {(isSuggested || active) && (
+                  <div className="absolute right-2 top-2 flex flex-col items-end gap-1">
+                    {isSuggested && (
+                      <span className="inline-flex min-h-[24px] items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--border-strong)] bg-[var(--surface)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--ink-secondary-text)] shadow-[var(--shadow-subtle)]">
+                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                        Suggested
+                      </span>
+                    )}
+                    {active && (
+                      <span className="inline-flex min-h-[24px] items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-fill)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--ink-on-fill)] shadow-[var(--shadow-subtle)]">
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        Current
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -197,6 +225,16 @@ export function BookSeriesShelf({
                   <div className="mt-0.5 truncate text-xs font-medium text-[var(--ink-secondary-text)]">
                     {meta.difficultyLabel}
                   </div>
+                  {showCapabilities && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      <span className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-semibold leading-snug text-[var(--ink-secondary-text)]">
+                        {meta.tierLabel}
+                      </span>
+                      <span className="text-xs leading-snug text-[var(--ink-muted)]">
+                        {meta.theme}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-auto space-y-1.5 pt-1">
@@ -228,7 +266,7 @@ export function BookSeriesShelf({
                       : 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--ink)] group-hover:border-[var(--border-strong)]'
                   }`}
                 >
-                  {ctaLabel}
+                  {buttonLabel}
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </span>
               </div>

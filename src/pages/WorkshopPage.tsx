@@ -140,7 +140,8 @@ interface WorkshopPageProps {
   records?: StudyRecord[];
   zaojuEntries: ZaojuEntry[];
   onRefreshData: () => void;
-  onOpenQuiz?: (reviewId: UnitReviewData['id']) => void;
+  onOpenQuiz?: (quizId: string) => void;
+  onOpenReviewQueue?: () => void;
   onStateChange?: (next: {
     lessonId?: string;
     subTab?: WorkshopTab;
@@ -180,6 +181,7 @@ export function WorkshopPage({
   zaojuEntries,
   onRefreshData,
   onOpenQuiz,
+  onOpenReviewQueue,
   onStateChange,
 }: WorkshopPageProps) {
   const [subTab, setSubTab] = useState<WorkshopTab>(initialSubTab);
@@ -1915,6 +1917,35 @@ export function WorkshopPage({
           settings={settings}
           onRefreshData={onRefreshData}
         />
+      )}
+
+      {/* Post-activity continuation strip for Lesson practice tabs */}
+      {subTab !== 'reviews' && (onOpenQuiz || onOpenReviewQueue) && (
+        <div
+          data-workshop-continuation="true"
+          className="border-t border-[var(--divider)] pt-5 flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="text-xs text-[var(--ink-muted)]">
+            Ready for the next step after practicing Lesson {lesson.number}?
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenQuiz && (
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={<ListChecks className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => onOpenQuiz(lesson.number === 12 ? 'final-review' : lesson.id)}
+              >
+                {lesson.number === 12 ? 'Final Review' : `Take Lesson ${lesson.number} Quiz`}
+              </Button>
+            )}
+            {onOpenReviewQueue && (
+              <Button variant="quiet" size="sm" onClick={onOpenReviewQueue}>
+                Open Review
+              </Button>
+            )}
+          </div>
+        </div>
       )}
 
       {/* TAB 4: UNIT REVIEWS (综合练习) */}

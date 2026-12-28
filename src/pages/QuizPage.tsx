@@ -40,6 +40,8 @@ import {
   StudySurface,
 } from '../components/ui/index.ts';
 import {
+  getBookIdFromNumber,
+  getBookNumberFromId,
   getBookVolumeMeta,
   ZHONGWEN_BOOK_VOLUMES,
   type ZhongwenBookNumber,
@@ -101,14 +103,17 @@ import {
   type QuizQuestion,
   type QuizResult,
 } from '../lib/quizEngine.ts';
-import type { UnitReviewData } from '../types/curriculum.ts';
+import { parseCanonicalLessonId } from '../lib/studyContext.ts';
+import type { BookId, UnitReviewData } from '../types/curriculum.ts';
 
 interface QuizPageProps {
   initialQuizId?: string;
   initialBook?: ZhongwenBookNumber;
+  activeBookId?: BookId;
   settings: AppSettings;
   onRefreshData: () => void;
   onOpenReader?: (lessonId: string) => void;
+  onOpenLesson?: (bookId: BookId, lessonNumber: number) => void;
   onOpenReview?: (reviewId: UnitReviewData['id']) => void;
   onQuizChange?: (quizId?: string) => void;
   onBookChange?: (book: ZhongwenBookNumber) => void;
@@ -278,9 +283,11 @@ function scrollToTop() {
 export function QuizPage({
   initialQuizId,
   initialBook,
+  activeBookId,
   settings,
   onRefreshData,
   onOpenReader,
+  onOpenLesson,
   onOpenReview,
   onQuizChange,
   onBookChange,
@@ -288,11 +295,13 @@ export function QuizPage({
 }: QuizPageProps) {
   const initialValidQuiz = findQuiz(initialQuizId);
   const initialValidQuizId = initialValidQuiz?.id ?? null;
+  const resolvedInitialBook: BookTab | undefined =
+    initialBook ?? (activeBookId ? (getBookNumberFromId(activeBookId) as BookTab) : undefined);
   const [screen, setScreen] = useState<'list' | 'quiz' | 'results'>(
     initialValidQuizId ? 'quiz' : 'list'
   );
   const [selectedBook, setSelectedBook] = useState<BookTab>(
-    () => (initialValidQuiz?.bookNumber as BookTab | undefined) ?? initialBook ?? 5
+    () => (initialValidQuiz?.bookNumber as BookTab | undefined) ?? resolvedInitialBook ?? 5
   );
   const [activeQuizId, setActiveQuizId] = useState<string | null>(initialValidQuizId);
   const [activeVariant, setActiveVariant] = useState(0);
@@ -473,11 +482,11 @@ export function QuizPage({
   }, [initialQuizId, startQuiz, resetSession, stopAudio]);
 
   useEffect(() => {
-    if (screen === 'list' && initialQuizId === undefined && initialBook !== undefined) {
-      setSelectedBook(initialBook);
+    if (screen === 'list' && initialQuizId === undefined && resolvedInitialBook !== undefined) {
+      setSelectedBook(resolvedInitialBook);
       setFilter('all');
     }
-  }, [initialBook, initialQuizId, screen]);
+  }, [resolvedInitialBook, initialQuizId, screen]);
 
   // Clear pending inline confirmations & audio error when navigating to another question.
   useEffect(() => {
@@ -1086,6 +1095,23 @@ export function QuizPage({
                 <span>Reader</span>
               </button>
             )}
+            {!isBook5Row && isLesson && onOpenLesson && quiz.lessonId && (
+              <button
+                type="button"
+                onClick={() => {
+                  const parsed = parseCanonicalLessonId(
+                    quiz.lessonId!,
+                    getBookIdFromNumber(quiz.bookNumber ?? selectedBook)
+                  );
+                  onOpenLesson(parsed.bookId, parsed.lessonNumber);
+                }}
+                aria-label={`Open Lesson for ${quiz.title}`}
+                className="min-h-[44px] px-2.5 rounded-[10px] text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors duration-[var(--dur-fast)]"
+              >
+                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Lesson</span>
+              </button>
+            )}
             {isBook5Row && !isLesson && onOpenReview && quiz.reviewId && (
               <button
                 type="button"
@@ -1553,7 +1579,10 @@ export function QuizPage({
         onAddSingleMissedToFsrs={(lexemeId) => void handleAddSingleMissedToFsrs(lexemeId)}
         onFlagQuestion={(q) => void handleFlagQuestion(q)}
         onOpenReader={onOpenReader}
+        onOpenLesson={onOpenLesson}
+        onOpenQuiz={(quizId) => startQuiz(quizId)}
         onOpenReview={onOpenReview}
+        scriptMode={settings.scriptMode}
         formatDuration={formatDuration}
         formatCount={formatCount}
         scoreTone={scoreTone}

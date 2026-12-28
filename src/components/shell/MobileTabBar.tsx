@@ -1,11 +1,14 @@
 import { MoreHorizontal } from 'lucide-react';
 import type { MouseEvent, RefObject } from 'react';
 import { buildAppPath, type AppTab } from '../../lib/router.ts';
+import type { BookId } from '../../types/curriculum.ts';
 import { PRIMARY_MOBILE_TABS } from './navConfig.ts';
 
 export interface MobileTabBarProps {
   navRef: RefObject<HTMLElement | null>;
   activeTab: AppTab;
+  activeBookId: BookId;
+  activeLessonId?: string;
   dueCount: number;
   moreOpen: boolean;
   isMoreActive: boolean;
@@ -17,6 +20,8 @@ export interface MobileTabBarProps {
 export function MobileTabBar({
   navRef,
   activeTab,
+  activeBookId,
+  activeLessonId,
   dueCount,
   moreOpen,
   isMoreActive,
@@ -40,7 +45,13 @@ export function MobileTabBar({
         return (
           <a
             key={item.tab}
-            href={buildAppPath({ tab: item.tab, bookId: 'b5' })}
+            href={buildAppPath({
+              tab: item.tab,
+              bookId: activeBookId,
+              ...(activeLessonId && (item.tab === 'reader' || item.tab === 'hanzi')
+                ? { lessonId: activeLessonId }
+                : {}),
+            })}
             onClick={(e) => {
               onCloseMore();
               onNavClick(item.tab)(e);

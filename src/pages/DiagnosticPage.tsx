@@ -37,11 +37,16 @@ import {
   ProgressLine,
   SectionHeader,
   SegmentedControl,
+  StudyExpression,
   StudySurface,
   TextInput,
   type SegmentedOption,
 } from '../components/ui/index.ts';
-import { ZHONGWEN_BOOK_VOLUMES, type ZhongwenBookNumber } from '../data/bookCatalog.ts';
+import {
+  getBookIdFromNumber,
+  ZHONGWEN_BOOK_VOLUMES,
+  type ZhongwenBookNumber,
+} from '../data/bookCatalog.ts';
 import {
   ALL_LESSONS,
   PREREQS_CATALOG,
@@ -49,7 +54,9 @@ import {
 } from '../data/curriculum.ts';
 import {
   getBook1To4Lesson,
+  getLessonBridgeStats,
   LESSON_CURRICULUM_BRIDGES,
+  type PrereqStatus,
 } from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
 import {
@@ -60,6 +67,7 @@ import {
   type PrereqKnowledgeStatus,
   type PrereqStatusRecord,
 } from '../lib/db.ts';
+import { computePlacementRecommendation } from '../lib/placementRecommendation.ts';
 import {
   buildPlacementTest,
   buildPlacementUpdates,
@@ -69,6 +77,11 @@ import {
 } from '../lib/placementTest.ts';
 import { getPrereqContext } from '../lib/prereqContext.ts';
 import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
+import {
+  isFoundationBook,
+  parseCanonicalLessonId,
+} from '../lib/studyContext.ts';
+import type { BookId, BookNumber, PrereqChar } from '../types/curriculum.ts';
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
@@ -89,9 +102,70 @@ type DiagnosticMode = 'placement' | 'flash' | 'grid';
 
 type BrushMode = 'click' | 'known' | 'review';
 
-const HANZI_RE = /[\u3400-\u4dbf\u4e00-\u9fff]/g;
 const UNSURE_ANSWER = '__unsure__';
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
+const EMPTY_PREREQ_MAP = new Map<string, PrereqStatus>();
+const FOUNDATION_LESSON_ID_RE = /^b([1-4])-lesson-(\d+)$/i;
+const BOOK5_LESSON_ID_RE = /^lesson-(\d+)$/i;
+
+interface ScopedLessonFilter {
+  kind: 'foundation' | 'book5';
+  bookId: BookId;
+  bookNumber: BookNumber;
+  lessonNumber: number;
+  canonicalLessonId: string;
+}
+
+function parseScopedLessonFilter(
+  rawFilter: string | undefined,
+  activeBookId?: BookId
+): ScopedLessonFilter | null {
+  if (!rawFilter || rawFilter === 'all') return null;
+  const trimmed = rawFilter.trim();
+  if (FOUNDATION_LESSON_ID_RE.test(trimmed)) {
+    const parsed = parseCanonicalLessonId(trimmed);
+    return {
+      kind: 'foundation',
+      bookId: parsed.bookId,
+      bookNumber: parsed.bookNumber,
+      lessonNumber: parsed.lessonNumber,
+      canonicalLessonId: parsed.canonicalLessonId,
+    };
+  }
+  if (BOOK5_LESSON_ID_RE.test(trimmed)) {
+    if (activeBookId && isFoundationBook(activeBookId)) {
+      const parsed = parseCanonicalLessonId(trimmed, activeBookId);
+      return {
+        kind: 'foundation',
+        bookId: parsed.bookId,
+        bookNumber: parsed.bookNumber,
+        lessonNumber: parsed.lessonNumber,
+        canonicalLessonId: parsed.canonicalLessonId,
+      };
+    }
+    const parsed = parseCanonicalLessonId(trimmed, 'b5');
+    return {
+      kind: 'book5',
+      bookId: 'b5',
+      bookNumber: 5,
+      lessonNumber: parsed.lessonNumber,
+      canonicalLessonId: parsed.canonicalLessonId,
+    };
+  }
+  return null;
+}
+
+function getFoundationLessonEntries(bookNumber: 1 | 2 | 3 | 4, lessonNumber: number): PrereqChar[] {
+  const seen = new Set<string>();
+  const out: PrereqChar[] = [];
+  for (const item of PREREQS_CATALOG) {
+    if (item.book !== bookNumber || item.lesson !== lessonNumber) continue;
+    if (seen.has(item.char)) continue;
+    seen.add(item.char);
+    out.push(item);
+  }
+  return out;
+}
 
 const MODE_OPTIONS: readonly SegmentedOption<DiagnosticMode>[] = [
   { id: 'placement', label: 'Placement', ariaLabel: 'Placement diagnostic' },
@@ -111,41 +185,49 @@ const BRUSH_MODES: Array<{
 
 const BOOK_CHARS: Record<number, string[]> = (() => {
   const map: Record<number, string[]> = { 1: [], 2: [], 3: [], 4: [] };
-  for (const item of UNIQUE_PREREQ_CATALOG) {
+  const seen: Record<number, Set<string>> = {
+    1: new Set(),
+    2: new Set(),
+    3: new Set(),
+    4: new Set(),
+  };
+  for (const item of PREREQS_CATALOG) {
+    if (seen[item.book].has(item.char)) continue;
+    seen[item.book].add(item.char);
     map[item.book].push(item.char);
+  }
+  return map;
+})();
+
+const BOOK_ENTRIES: Record<1 | 2 | 3 | 4, PrereqChar[]> = (() => {
+  const map: Record<1 | 2 | 3 | 4, PrereqChar[]> = { 1: [], 2: [], 3: [], 4: [] };
+  const seen: Record<1 | 2 | 3 | 4, Set<string>> = {
+    1: new Set(),
+    2: new Set(),
+    3: new Set(),
+    4: new Set(),
+  };
+  for (const item of PREREQS_CATALOG) {
+    const book = item.book as 1 | 2 | 3 | 4;
+    if (seen[book].has(item.char)) continue;
+    seen[book].add(item.char);
+    map[book].push(item);
   }
   return map;
 })();
 
 const PREREQ_BY_CHAR = new Map(UNIQUE_PREREQ_CATALOG.map((item) => [item.char, item]));
 
-/** Hanzi characters that appear in each Book 5 lesson's texts. */
+/** Canonical Book 5 bridge prerequisite characters unified with Dashboard (getLessonBridgeStats). */
 const LESSON_CHAR_SETS: Array<{
   id: string;
   label: string;
   chars: Set<string>;
-}> = ALL_LESSONS.map((lesson) => {
-  const chars = new Set<string>();
-  const sentenceGroups = [
-    lesson.mainText,
-    lesson.dialogue,
-    lesson.readingText,
-    lesson.adultDialogue,
-    lesson.keySentences,
-  ];
-  for (const sentences of sentenceGroups) {
-    for (const sentence of sentences ?? []) {
-      for (const token of sentence.tokens ?? []) {
-        for (const ch of token.text.match(HANZI_RE) ?? []) chars.add(ch);
-      }
-    }
-  }
-  return {
-    id: lesson.id,
-    label: `L${lesson.number} · ${lesson.title}`,
-    chars,
-  };
-});
+}> = ALL_LESSONS.map((lesson) => ({
+  id: lesson.id,
+  label: `L${lesson.number} · ${lesson.title}`,
+  chars: new Set(getLessonBridgeStats(lesson.id, EMPTY_PREREQ_MAP).uniqueB14Chars),
+}));
 
 interface UndoBulkState {
   label: string;
@@ -166,9 +248,12 @@ interface DiagnosticPageProps {
   prereqs: PrereqStatusRecord[];
   settings: AppSettings;
   onRefreshData: () => void;
+  activeBookId?: BookId;
   initialLessonFilter?: string;
   returnToLessonId?: string;
+  onSelectBook?: (bookId: BookId, lessonNumber?: number) => void;
   onReturnToLesson?: (lessonId: string) => void;
+  onReturnToBookLesson?: (bookId: BookId, lessonNumber: number) => void;
   onOpenQuiz?: (quizId: string) => void;
   onOpenQuizBook?: (book: 1 | 2 | 3 | 4) => void;
 }
@@ -177,18 +262,28 @@ export function DiagnosticPage({
   prereqs,
   settings,
   onRefreshData,
+  activeBookId,
   initialLessonFilter,
   returnToLessonId,
+  onSelectBook,
   onReturnToLesson,
+  onReturnToBookLesson,
   onOpenQuiz,
   onOpenQuizBook,
 }: DiagnosticPageProps) {
   // ---------------- shared ----------------
+  const initialScoped = parseScopedLessonFilter(initialLessonFilter, activeBookId);
   const [viewMode, setViewMode] = useState<DiagnosticMode>(
-    initialLessonFilter ? 'grid' : 'placement'
+    initialScoped ? 'grid' : 'placement'
   );
-  const [filter, setFilter] = useState<FilterMode>('book5');
-  const [lessonFilter, setLessonFilter] = useState<string>(initialLessonFilter || 'all');
+  const [filter, setFilter] = useState<FilterMode>(
+    initialScoped?.kind === 'foundation'
+      ? (`book${initialScoped.bookNumber}` as FilterMode)
+      : 'book5'
+  );
+  const [lessonFilter, setLessonFilter] = useState<string>(
+    initialScoped ? initialScoped.canonicalLessonId : 'all'
+  );
   const [undoState, setUndoState] = useState<UndoBulkState | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -211,12 +306,17 @@ export function DiagnosticPage({
 
   // ---------------- catalog grid ----------------
   useEffect(() => {
-    if (initialLessonFilter) {
+    const scoped = parseScopedLessonFilter(initialLessonFilter, activeBookId);
+    if (scoped) {
       setViewMode('grid');
-      setFilter('book5');
-      setLessonFilter(initialLessonFilter);
+      setFilter(
+        scoped.kind === 'foundation'
+          ? (`book${scoped.bookNumber}` as FilterMode)
+          : 'book5'
+      );
+      setLessonFilter(scoped.canonicalLessonId);
     }
-  }, [initialLessonFilter]);
+  }, [initialLessonFilter, activeBookId]);
 
   const [brushMode, setBrushMode] = useState<BrushMode>('click');
   const [draftChars, setDraftChars] = useState<Set<string>>(() => new Set());
@@ -235,27 +335,52 @@ export function DiagnosticPage({
     [prereqs]
   );
 
-  // Shared filtered list used by BOTH Grid and Flash-Check (including lessonFilter!)
+  const activeScopedLesson = useMemo(
+    () => parseScopedLessonFilter(lessonFilter, activeBookId),
+    [lessonFilter, activeBookId]
+  );
+
+  // Shared filtered list used by BOTH Grid and Flash-Check (including Book 5 & Foundation lessonFilter!)
   const filteredChars = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const lessonSet =
-      lessonFilter !== 'all'
-        ? LESSON_CHAR_SETS.find((l) => l.id === lessonFilter)?.chars
+
+    let source: PrereqChar[];
+    if (activeScopedLesson?.kind === 'foundation') {
+      source = getFoundationLessonEntries(
+        activeScopedLesson.bookNumber as 1 | 2 | 3 | 4,
+        activeScopedLesson.lessonNumber
+      );
+    } else if (
+      lessonFilter === 'all' &&
+      (filter === 'book1' || filter === 'book2' || filter === 'book3' || filter === 'book4')
+    ) {
+      source = BOOK_ENTRIES[Number(filter.slice(4)) as 1 | 2 | 3 | 4];
+    } else {
+      source = UNIQUE_PREREQ_CATALOG;
+    }
+
+    const book5LessonSet =
+      activeScopedLesson?.kind === 'book5'
+        ? LESSON_CHAR_SETS.find((l) => l.id === activeScopedLesson.canonicalLessonId)?.chars
         : undefined;
 
-    return UNIQUE_PREREQ_CATALOG.filter((item) => {
+    return source.filter((item) => {
       const st = statusMap.get(item.char) ?? 'unknown';
-      if (filter === 'book5' && !item.inBook5) return false;
-      if (filter === 'unit1' && !item.inUnits?.includes(1)) return false;
-      if (filter === 'unit2' && !item.inUnits?.includes(2)) return false;
-      if (filter === 'unit3' && !item.inUnits?.includes(3)) return false;
-      if (filter === 'unit4' && !item.inUnits?.includes(4)) return false;
-      if (filter === 'book1' && item.book !== 1) return false;
-      if (filter === 'book2' && item.book !== 2) return false;
-      if (filter === 'book3' && item.book !== 3) return false;
-      if (filter === 'book4' && item.book !== 4) return false;
-      if (filter === 'flagged' && st !== 'needs-review') return false;
-      if (lessonSet && !lessonSet.has(item.char)) return false;
+      if (activeScopedLesson?.kind === 'foundation') {
+        if (filter === 'flagged' && st !== 'needs-review') return false;
+      } else {
+        if (filter === 'book5' && !item.inBook5) return false;
+        if (filter === 'unit1' && !item.inUnits?.includes(1)) return false;
+        if (filter === 'unit2' && !item.inUnits?.includes(2)) return false;
+        if (filter === 'unit3' && !item.inUnits?.includes(3)) return false;
+        if (filter === 'unit4' && !item.inUnits?.includes(4)) return false;
+        if (filter === 'book1' && item.book !== 1) return false;
+        if (filter === 'book2' && item.book !== 2) return false;
+        if (filter === 'book3' && item.book !== 3) return false;
+        if (filter === 'book4' && item.book !== 4) return false;
+        if (filter === 'flagged' && st !== 'needs-review') return false;
+        if (book5LessonSet && !book5LessonSet.has(item.char)) return false;
+      }
       if (q) {
         const hit =
           item.char.includes(q) ||
@@ -266,7 +391,7 @@ export function DiagnosticPage({
       }
       return true;
     });
-  }, [filter, lessonFilter, search, statusMap]);
+  }, [activeScopedLesson, filter, lessonFilter, search, statusMap]);
 
   const gridChars = filteredChars;
 
@@ -422,6 +547,11 @@ export function DiagnosticPage({
   const placementResult = useMemo(
     () => scorePlacementTest(placementItems, placementAnswers),
     [placementItems, placementAnswers]
+  );
+
+  const placementRecommendation = useMemo(
+    () => computePlacementRecommendation(placementResult),
+    [placementResult]
   );
 
   const placementPassedChars = useMemo(() => {
@@ -715,12 +845,54 @@ export function DiagnosticPage({
       : getPrereqContext(activePlacementItem.char).compounds
     : [];
 
-  const returnLessonMeta = returnToLessonId
-    ? ALL_LESSONS.find((l) => l.id === returnToLessonId)
-    : undefined;
+  const returnScoped = useMemo(
+    () => parseScopedLessonFilter(returnToLessonId, activeBookId),
+    [returnToLessonId, activeBookId]
+  );
+
+  const returnLessonMeta =
+    returnScoped?.kind === 'book5'
+      ? ALL_LESSONS.find((l) => l.id === returnScoped.canonicalLessonId)
+      : undefined;
+
+  const canReturnToLesson =
+    (returnScoped?.kind === 'foundation' && Boolean(onReturnToBookLesson)) ||
+    (returnScoped?.kind === 'book5' && Boolean(returnLessonMeta && onReturnToLesson));
+
+  const returnButtonLabel =
+    returnScoped?.kind === 'foundation'
+      ? `Return to Book ${returnScoped.bookNumber} Lesson ${returnScoped.lessonNumber}`
+      : returnLessonMeta
+        ? `Return to Lesson ${returnLessonMeta.number}`
+        : 'Return to lesson';
+
+  const handleReturnNavigation = () => {
+    if (returnScoped?.kind === 'foundation' && onReturnToBookLesson) {
+      onReturnToBookLesson(returnScoped.bookId, returnScoped.lessonNumber);
+    } else if (returnLessonMeta && onReturnToLesson) {
+      onReturnToLesson(returnLessonMeta.id);
+    }
+  };
 
   const activeLessonMeta =
-    lessonFilter !== 'all' ? ALL_LESSONS.find((l) => l.id === lessonFilter) : undefined;
+    activeScopedLesson?.kind === 'book5'
+      ? ALL_LESSONS.find((l) => l.id === activeScopedLesson.canonicalLessonId)
+      : undefined;
+
+  const activeFoundationLessonMeta =
+    activeScopedLesson?.kind === 'foundation'
+      ? getBook1To4Lesson(
+          activeScopedLesson.bookNumber as 1 | 2 | 3 | 4,
+          activeScopedLesson.lessonNumber
+        )
+      : undefined;
+
+  const foundationDropdownBook: (1 | 2 | 3 | 4) | null =
+    activeScopedLesson?.kind === 'foundation'
+      ? (activeScopedLesson.bookNumber as 1 | 2 | 3 | 4)
+      : activeBookId && isFoundationBook(activeBookId)
+        ? (Number(activeBookId.slice(1)) as 1 | 2 | 3 | 4)
+        : null;
 
   const filterOptions: ReadonlyArray<{ id: FilterMode; label: string }> = [
     { id: 'book5', label: `Book 5 Prereqs (${formatCount(book5Total)})` },
@@ -738,8 +910,36 @@ export function DiagnosticPage({
 
   const handleShelfSelect = (book: ZhongwenBookNumber) => {
     setFilter(`book${book}` as FilterMode);
+    if (
+      activeScopedLesson?.kind === 'foundation' &&
+      activeScopedLesson.bookNumber !== book
+    ) {
+      setLessonFilter('all');
+    } else if (activeScopedLesson?.kind === 'book5') {
+      setLessonFilter('all');
+    }
     if (viewMode === 'placement') setViewMode('grid');
   };
+
+  const handleLessonFilterChange = (nextValue: string) => {
+    setLessonFilter(nextValue);
+    const parsed = parseScopedLessonFilter(nextValue, activeBookId);
+    if (parsed?.kind === 'foundation') {
+      setFilter(`book${parsed.bookNumber}` as FilterMode);
+    } else if (parsed?.kind === 'book5') {
+      setFilter('book5');
+    }
+  };
+
+  const handleScopeFilterClick = (nextFilter: FilterMode) => {
+    setFilter(nextFilter);
+    if (activeScopedLesson?.kind === 'foundation' && nextFilter !== 'flagged') {
+      setLessonFilter('all');
+    }
+  };
+
+  const hideStudyExpressionDuringPlacement =
+    viewMode === 'placement' && !placementDone;
 
   return (
     <div className="space-y-6">
@@ -755,26 +955,34 @@ export function DiagnosticPage({
           </>
         }
         meta={
-          <span className="font-mono tabular-nums">
-            <strong className="text-[var(--jade-text)]">
-              {formatCount(book5Cleared)}/{formatCount(book5Total)}
-            </strong>{' '}
-            Book 5 ready · {formatCount(knownCount)} known ·{' '}
-            <span className={reviewCount > 0 ? 'text-[var(--amber-text)] font-medium' : ''}>
-              {formatCount(reviewCount)} flagged
-            </span>{' '}
-            · {formatCount(PREREQS_CATALOG.length)} entries
-          </span>
+          <div className="space-y-1.5">
+            <span className="font-mono tabular-nums block">
+              <strong className="text-[var(--jade-text)]">
+                {formatCount(book5Cleared)}/{formatCount(book5Total)}
+              </strong>{' '}
+              Book 5 ready · {formatCount(knownCount)} known ·{' '}
+              <span className={reviewCount > 0 ? 'text-[var(--amber-text)] font-medium' : ''}>
+                {formatCount(reviewCount)} flagged
+              </span>{' '}
+              · {formatCount(PREREQS_CATALOG.length)} entries
+            </span>
+            {!hideStudyExpressionDuringPlacement && (
+              <StudyExpression
+                context="readiness-review"
+                scriptMode={settings.scriptMode}
+              />
+            )}
+          </div>
         }
         action={
-          returnLessonMeta && onReturnToLesson ? (
+          canReturnToLesson ? (
             <Button
               variant="secondary"
               size="sm"
               leadingIcon={<ArrowLeft className="w-4 h-4" />}
-              onClick={() => onReturnToLesson(returnLessonMeta.id)}
+              onClick={handleReturnNavigation}
             >
-              Return to Lesson {returnLessonMeta.number}
+              {returnButtonLabel}
             </Button>
           ) : undefined
         }
@@ -906,35 +1114,69 @@ export function DiagnosticPage({
 
       {/* Shared Lesson Filter Banner (when active in Flash-Check or Catalog) */}
       {viewMode !== 'placement' && lessonFilter !== 'all' && (() => {
-        const preds = LESSON_CURRICULUM_BRIDGES[lessonFilter]?.predecessors ?? [];
+        const preds =
+          activeScopedLesson?.kind === 'book5'
+            ? LESSON_CURRICULUM_BRIDGES[activeScopedLesson.canonicalLessonId]?.predecessors ?? []
+            : [];
         const predSummary = preds
           .map((p) => {
             const meta = getBook1To4Lesson(p.book, p.lesson);
             return `B${p.book}·L${p.lesson}${meta ? ` 《${meta.title}》` : ''}`;
           })
           .join(' · ');
+        const canBannerReturnFoundation =
+          activeScopedLesson?.kind === 'foundation' && Boolean(onReturnToBookLesson);
         return (
           <InlineNotice
             tone="info"
             action={
               <div className="flex flex-wrap items-center gap-2">
-                {returnLessonMeta && onReturnToLesson && (
+                {canReturnToLesson ? (
                   <Button
                     variant="secondary"
                     size="sm"
                     leadingIcon={<ArrowLeft className="w-3.5 h-3.5" />}
-                    onClick={() => onReturnToLesson(returnLessonMeta.id)}
+                    onClick={handleReturnNavigation}
                   >
-                    Lesson {returnLessonMeta.number}
+                    {returnScoped?.kind === 'foundation'
+                      ? `B${returnScoped.bookNumber} Lesson ${returnScoped.lessonNumber}`
+                      : returnLessonMeta
+                        ? `Lesson ${returnLessonMeta.number}`
+                        : 'Return'}
                   </Button>
-                )}
+                ) : canBannerReturnFoundation && activeScopedLesson ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<ArrowLeft className="w-3.5 h-3.5" />}
+                    onClick={() =>
+                      onReturnToBookLesson?.(
+                        activeScopedLesson.bookId,
+                        activeScopedLesson.lessonNumber
+                      )
+                    }
+                  >
+                    B{activeScopedLesson.bookNumber} Lesson {activeScopedLesson.lessonNumber}
+                  </Button>
+                ) : null}
                 <Button variant="quiet" size="sm" onClick={() => setLessonFilter('all')}>
                   Clear lesson filter
                 </Button>
               </div>
             }
           >
-            {activeLessonMeta ? (
+            {activeFoundationLessonMeta && activeScopedLesson?.kind === 'foundation' ? (
+              <>
+                Filtered to Book {activeScopedLesson.bookNumber} Lesson{' '}
+                {activeScopedLesson.lessonNumber}{' '}
+                <span lang="zh-Hans" className="font-hanzi font-medium">
+                  《{activeFoundationLessonMeta.title}》
+                </span>
+                {' · '}
+                {formatCount(filteredChars.length)} exact lesson character
+                {filteredChars.length === 1 ? '' : 's'}
+              </>
+            ) : activeLessonMeta ? (
               <>
                 Filtered to Lesson {activeLessonMeta.number}{' '}
                 <span lang="zh-Hans" className="font-hanzi font-medium">
@@ -962,7 +1204,14 @@ export function DiagnosticPage({
                 action={
                   <div className="flex items-center gap-2">
                     {placementApplied && (
-                      <SealStamp label="已应用" size="md" variant="solid" animate />
+                      <SealStamp
+                        label="已应用"
+                        size="md"
+                        variant="solid"
+                        scriptMode={settings.scriptMode}
+                        ariaLabel="Placement profile applied"
+                        animate
+                      />
                     )}
                     <Button
                       variant="secondary"
@@ -975,6 +1224,63 @@ export function DiagnosticPage({
                   </div>
                 }
               />
+
+              {/* Transparent Starting-Volume Recommendation Card */}
+              <div
+                data-placement-recommendation={placementRecommendation.suggestedBookId}
+                className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-muted)]/60 p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs font-semibold text-[var(--seal-text)]">
+                      Suggested starting volume
+                    </div>
+                    <h3 className="text-base sm:text-lg font-semibold text-[var(--ink)] leading-snug">
+                      {placementRecommendation.headline}
+                    </h3>
+                    <p className="text-sm text-[var(--ink-secondary-text)] leading-relaxed">
+                      {placementRecommendation.rationale}
+                    </p>
+                  </div>
+                  {onSelectBook && (
+                    <Button
+                      variant="primary"
+                      size="md"
+                      data-start-suggested-book={placementRecommendation.suggestedBookId}
+                      onClick={() => onSelectBook(placementRecommendation.suggestedBookId, 1)}
+                      className="shrink-0"
+                    >
+                      Start suggested Book {placementRecommendation.suggestedBook}
+                    </Button>
+                  )}
+                </div>
+
+                <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                  {placementRecommendation.caveat}
+                </p>
+
+                {onSelectBook && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--divider)]">
+                    <span className="text-xs text-[var(--ink-muted)] mr-1">
+                      Or choose another volume:
+                    </span>
+                    {([1, 2, 3, 4, 5] as const).map((bookNum) => {
+                      const targetId = getBookIdFromNumber(bookNum);
+                      const isSuggested = bookNum === placementRecommendation.suggestedBook;
+                      return (
+                        <Button
+                          key={bookNum}
+                          variant={isSuggested ? 'secondary' : 'quiet'}
+                          size="sm"
+                          onClick={() => onSelectBook(targetId, 1)}
+                        >
+                          Book {bookNum}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {/* Four readiness rows */}
               <div className="divide-y divide-[var(--divider)] border-y border-[var(--divider)]">
@@ -1278,19 +1584,36 @@ export function DiagnosticPage({
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <label className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
-                <span className="font-semibold whitespace-nowrap">Book 5 lesson</span>
+                <span className="font-semibold whitespace-nowrap">Lesson filter</span>
                 <select
                   aria-label="Flash-Check lesson filter"
                   value={lessonFilter}
-                  onChange={(e) => setLessonFilter(e.target.value)}
+                  onChange={(e) => handleLessonFilterChange(e.target.value)}
                   className="px-3 py-2 min-h-[44px] rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-sm font-medium text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                 >
                   <option value="all">All Lessons</option>
-                  {LESSON_CHAR_SETS.map((lesson) => (
-                    <option key={lesson.id} value={lesson.id}>
-                      {lesson.label}
-                    </option>
-                  ))}
+                  {foundationDropdownBook !== null && (
+                    <optgroup label={`Book ${foundationDropdownBook} Lessons`}>
+                      {Array.from({ length: 12 }, (_, idx) => {
+                        const lessonNum = idx + 1;
+                        const id = `b${foundationDropdownBook}-lesson-${lessonNum}`;
+                        const meta = getBook1To4Lesson(foundationDropdownBook, lessonNum);
+                        return (
+                          <option key={id} value={id}>
+                            B{foundationDropdownBook}·L{lessonNum}
+                            {meta ? ` · ${meta.title}` : ''}
+                          </option>
+                        );
+                      })}
+                    </optgroup>
+                  )}
+                  <optgroup label="Book 5 Lessons">
+                    {LESSON_CHAR_SETS.map((lesson) => (
+                      <option key={lesson.id} value={lesson.id}>
+                        {lesson.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </label>
 
@@ -1310,7 +1633,7 @@ export function DiagnosticPage({
                     key={f.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setFilter(f.id)}
+                    onClick={() => handleScopeFilterClick(f.id)}
                     className={`min-h-[44px] px-3 rounded-[10px] text-xs font-semibold border cursor-pointer transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
                       active
                         ? 'bg-[var(--seal-fill)] text-[var(--ink-on-fill)] border-[var(--seal-fill)]'
@@ -1328,7 +1651,14 @@ export function DiagnosticPage({
             <div className="max-w-lg mx-auto">
               <StudySurface elevated padding="lg" className="text-center space-y-5">
                 <div className="flex justify-center">
-                  <SealStamp label="完成" size="md" variant="solid" animate />
+                  <SealStamp
+                    label="完成"
+                    size="md"
+                    variant="solid"
+                    scriptMode={settings.scriptMode}
+                    ariaLabel="Flash-Check complete"
+                    animate
+                  />
                 </div>
                 <div className="space-y-2">
                   <h2 className="text-xl font-semibold text-[var(--ink)]">
@@ -1638,20 +1968,37 @@ export function DiagnosticPage({
             </div>
 
             <label className="flex items-center gap-2 text-xs text-[var(--ink-muted)] shrink-0">
-              <span className="font-semibold whitespace-nowrap">Book 5 lesson</span>
+              <span className="font-semibold whitespace-nowrap">Lesson filter</span>
               <select
                 data-lesson-filter
-                aria-label="Book 5 Lesson Prereq Filter"
+                aria-label="Lesson prerequisite filter"
                 value={lessonFilter}
-                onChange={(e) => setLessonFilter(e.target.value)}
+                onChange={(e) => handleLessonFilterChange(e.target.value)}
                 className="px-3 py-2 min-h-[44px] rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-sm font-medium text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
               >
                 <option value="all">All Lessons</option>
-                {LESSON_CHAR_SETS.map((lesson) => (
-                  <option key={lesson.id} value={lesson.id}>
-                    {lesson.label}
-                  </option>
-                ))}
+                {foundationDropdownBook !== null && (
+                  <optgroup label={`Book ${foundationDropdownBook} Lessons`}>
+                    {Array.from({ length: 12 }, (_, idx) => {
+                      const lessonNum = idx + 1;
+                      const id = `b${foundationDropdownBook}-lesson-${lessonNum}`;
+                      const meta = getBook1To4Lesson(foundationDropdownBook, lessonNum);
+                      return (
+                        <option key={id} value={id}>
+                          B{foundationDropdownBook}·L{lessonNum}
+                          {meta ? ` · ${meta.title}` : ''}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                )}
+                <optgroup label="Book 5 Lessons">
+                  {LESSON_CHAR_SETS.map((lesson) => (
+                    <option key={lesson.id} value={lesson.id}>
+                      {lesson.label}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </label>
           </div>
@@ -1665,7 +2012,7 @@ export function DiagnosticPage({
                   key={f.id}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setFilter(f.id)}
+                  onClick={() => handleScopeFilterClick(f.id)}
                   className={`min-h-[44px] px-3 rounded-[10px] text-xs font-semibold border cursor-pointer transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
                     active
                       ? 'bg-[var(--seal-fill)] text-[var(--ink-on-fill)] border-[var(--seal-fill)]'
@@ -1778,22 +2125,28 @@ export function DiagnosticPage({
                 disabled={gridChars.length === 0}
                 leadingIcon={<CheckCheck className="w-3.5 h-3.5" />}
                 aria-label={
-                  activeLessonMeta
-                    ? `Mark ${formatCount(gridChars.length)} Lesson ${activeLessonMeta.number} prerequisite characters known`
-                    : `Mark ${formatCount(gridChars.length)} filtered characters known`
+                  activeFoundationLessonMeta && activeScopedLesson?.kind === 'foundation'
+                    ? `Mark ${formatCount(gridChars.length)} Book ${activeScopedLesson.bookNumber} Lesson ${activeScopedLesson.lessonNumber} characters known`
+                    : activeLessonMeta
+                      ? `Mark ${formatCount(gridChars.length)} Lesson ${activeLessonMeta.number} prerequisite characters known`
+                      : `Mark ${formatCount(gridChars.length)} filtered characters known`
                 }
                 onClick={() =>
                   void handleBulkKnownChars(
                     gridChars.map((c) => c.char),
-                    activeLessonMeta
-                      ? `Lesson ${activeLessonMeta.number} prereqs (${formatCount(gridChars.length)}) Known`
-                      : `Filtered (${formatCount(gridChars.length)}) Known`
+                    activeFoundationLessonMeta && activeScopedLesson?.kind === 'foundation'
+                      ? `B${activeScopedLesson.bookNumber} L${activeScopedLesson.lessonNumber} (${formatCount(gridChars.length)}) Known`
+                      : activeLessonMeta
+                        ? `Lesson ${activeLessonMeta.number} prereqs (${formatCount(gridChars.length)}) Known`
+                        : `Filtered (${formatCount(gridChars.length)}) Known`
                   )
                 }
               >
-                {activeLessonMeta
-                  ? `Lesson ${activeLessonMeta.number} prereqs (${formatCount(gridChars.length)})`
-                  : `Filtered (${formatCount(gridChars.length)})`}
+                {activeFoundationLessonMeta && activeScopedLesson?.kind === 'foundation'
+                  ? `B${activeScopedLesson.bookNumber} L${activeScopedLesson.lessonNumber} (${formatCount(gridChars.length)})`
+                  : activeLessonMeta
+                    ? `Lesson ${activeLessonMeta.number} prereqs (${formatCount(gridChars.length)})`
+                    : `Filtered (${formatCount(gridChars.length)})`}
               </Button>
             </div>
           </div>

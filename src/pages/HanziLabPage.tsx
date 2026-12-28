@@ -38,6 +38,7 @@ import {
   IconButton,
   InlineNotice,
   StatusLine,
+  StudyExpression,
   StudySurface,
 } from '../components/ui/index.ts';
 import { BOOK5_LOOK_ALIKES, BOOK5_POLYPHONES } from '../data/book5Reviews.ts';
@@ -129,6 +130,8 @@ interface HanziLabPageProps {
   zaojuEntries?: ZaojuEntry[];
   onRefreshData: () => void;
   onFocusModeChange?: (focused: boolean) => void;
+  onOpenWorkshop?: (lessonId: string) => void;
+  onOpenQuiz?: (quizId: string) => void;
   onStateChange?: (next: {
     lessonId?: string;
     char?: string;
@@ -148,6 +151,8 @@ export function HanziLabPage({
   zaojuEntries,
   onRefreshData,
   onFocusModeChange,
+  onOpenWorkshop,
+  onOpenQuiz,
   onStateChange,
 }: HanziLabPageProps) {
   const [labView, setLabView] = useState<LabView>(
@@ -306,11 +311,9 @@ export function HanziLabPage({
   const lessonMasteryCount = useMemo(
     () =>
       allLessonHanzi.filter(
-        (h) =>
-          computeHanziMastery(recordMap.get(getHanziLexemeId(h)), drillStagesDone[h.char])
-            .tier === 'mastered'
+        (h) => computeHanziMastery(recordMap.get(getHanziLexemeId(h))).tier === 'mastered'
       ).length,
-    [allLessonHanzi, recordMap, drillStagesDone]
+    [allLessonHanzi, recordMap]
   );
   const prereqStatusMap = useMemo(
     () => new Map((prereqs ?? []).map((p) => [p.char, p.status])),
@@ -323,6 +326,10 @@ export function HanziLabPage({
   );
   const activeLexemeId = getHanziLexemeId(activeItem);
   const activeRecord = recordMap.get(activeLexemeId);
+  const activeDurableMastery = computeHanziMastery(activeRecord);
+  const isActiveDurableMastered = activeDurableMastery.tier === 'mastered';
+  const hasActiveDurableWritingPractice =
+    (activeRecord?.writingFsrsCard?.reps ?? 0) > 0 || Boolean(activeRecord?.lastWrittenAt);
   const activeCharIndex = allLessonHanzi.findIndex((h) => h.char === activeItem.char);
   const activeStages = drillStagesDone[activeItem.char] ?? {};
   const isDark =
@@ -2062,8 +2069,7 @@ export function HanziLabPage({
                   const lexId = getHanziLexemeId(h);
                   const isReading = Boolean(h.isReadingOnly);
                   const mastered =
-                    computeHanziMastery(recordMap.get(lexId), drillStagesDone[h.char]).tier ===
-                    'mastered';
+                    computeHanziMastery(recordMap.get(lexId)).tier === 'mastered';
                   return (
                     <button
                       key={isReading ? `web-read-${h.char}` : `web-${lexId}`}
@@ -2435,7 +2441,22 @@ export function HanziLabPage({
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {writeStampVisible && <SealStamp label="写会" size="sm" animate />}
+                        {isActiveDurableMastered ? (
+                          <SealStamp
+                            label="写会"
+                            scriptMode={settings.scriptMode}
+                            ariaLabel="Stroke mastery earned"
+                            size="sm"
+                            animate={writeStampVisible}
+                          />
+                        ) : hasActiveDurableWritingPractice ? (
+                          <SealStamp
+                            label="已练"
+                            scriptMode={settings.scriptMode}
+                            ariaLabel="Writing practice saved"
+                            size="sm"
+                          />
+                        ) : null}
                         <div className="hidden @[860px]/workspace:flex items-center gap-1 shrink-0">
                           <IconButton
                             label="Pencil Only"
@@ -2875,6 +2896,39 @@ export function HanziLabPage({
                     }`}
                   >
                     {renderPreviewPanel()}
+                  </div>
+
+                  {/* Quiet writing expression + optional continuation links inside the scrollable right pane */}
+                  <div className="border-t border-[var(--divider)] pt-3 pb-1 flex flex-wrap items-center justify-between gap-2">
+                    <StudyExpression
+                      context="writing"
+                      scriptMode={settings.scriptMode}
+                      compact
+                    />
+                    {(onOpenWorkshop || onOpenQuiz) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {onOpenWorkshop && (
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            onClick={() => onOpenWorkshop(activeLesson.id)}
+                          >
+                            Workshop
+                          </Button>
+                        )}
+                        {onOpenQuiz && (
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            onClick={() =>
+                              onOpenQuiz(activeLesson.number === 12 ? 'final-review' : activeLesson.id)
+                            }
+                          >
+                            {activeLesson.number === 12 ? 'Final Review' : 'Lesson Quiz'}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

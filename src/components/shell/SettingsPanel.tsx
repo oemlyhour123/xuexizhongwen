@@ -72,7 +72,7 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
   {
     key: 'ai',
     label: 'AI Coach',
-    description: 'Optional external 造句 feedback endpoint',
+    description: 'Optional external endpoint for writing feedback',
     anchorId: 'settings-section-ai',
   },
   {
@@ -489,7 +489,8 @@ export function SettingsPanel({
                 )}
               </div>
               <p className="text-[0.8125rem] text-[var(--ink-muted)] leading-relaxed">
-                Pre-cache Book 5 stroke data and textbook illustrations for offline study.
+                Pre-cache Hanzi stroke data and lesson illustrations for offline study across your
+                books.
               </p>
               <Button
                 variant="secondary"
@@ -541,9 +542,9 @@ export function SettingsPanel({
         return (
           <div id="settings-section-ai" className="space-y-4 scroll-mt-4">
             <p className="text-[0.8125rem] text-[var(--ink-muted)] leading-relaxed">
-              Optional OpenAI-compatible endpoint for Tier-2 <span lang="zh-Hans">造句</span>{' '}
-              feedback. Leave blank to use only the built-in offline linter. Credentials stay on
-              this device and are excluded from backups.
+              Optional OpenAI-compatible endpoint for extended writing feedback. Leave blank to use
+              only the built-in offline linter. Credentials stay on this device and are excluded
+              from backups.
             </p>
             <Field id="settings-ai-endpoint" label="AI Endpoint">
               <TextInput
@@ -685,8 +686,8 @@ export function SettingsPanel({
             ) : (
               <div className="space-y-4">
                 <p className="text-[0.8125rem] text-[var(--ink-muted)] leading-relaxed">
-                  Sign in optionally to sync FSRS cards, quiz attempts, and{' '}
-                  <span lang="zh-Hans">造句</span> notes across devices.
+                  Sign in optionally to sync FSRS cards, quiz attempts, and study records across
+                  devices.
                 </p>
                 <form onSubmit={onMagicLink} className="flex flex-col sm:flex-row gap-2">
                   <label htmlFor="settings-magic-link-email" className="sr-only">
@@ -930,7 +931,7 @@ export function SettingsPanel({
                   {storagePersisted ? 'Persistent local storage granted' : 'Browser-managed storage'}
                 </div>
                 <p className="text-[0.8125rem] text-[var(--ink-muted)] leading-snug">
-                  Study progress, FSRS history, and compositions are stored in IndexedDB on this
+                  Study progress, FSRS history, and study records are stored in IndexedDB on this
                   device.
                 </p>
               </div>

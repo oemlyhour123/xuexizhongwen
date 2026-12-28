@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeftRight,
   Bookmark,
   Check,
   CheckCircle2,
@@ -32,12 +33,14 @@ import {
   InlineNotice,
   ProgressLine,
   SegmentedControl,
+  StudyExpression,
   StudySurface,
   TextInput,
   type SegmentedOption,
 } from '../components/ui/index.ts';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
-import { BOOK5_UNITS, getHanziLexemeId, LEXEME_MAP } from '../data/curriculum.ts';
+import { getBookNumberFromId, getBookVolumeMeta } from '../data/bookCatalog.ts';
+import { LEXEME_MAP } from '../data/curriculum.ts';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import {
   db,
@@ -73,17 +76,31 @@ import {
   type ReviewSessionState,
   type SessionMode,
 } from '../lib/reviewSession.ts';
+import {
+  buildGlobalReviewSummary,
+  getActiveBookEnrollmentSummary,
+  normalizeEnrollmentOutcome,
+  type EnrollmentOutcome,
+  type GlobalReviewSummary,
+} from '../lib/reviewSummary.ts';
 import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
 import { extractHanziChars } from '../lib/strokeGrading.ts';
+import type { BookId } from '../types/curriculum.ts';
 
 interface ReviewPageProps {
   queueInfo: DailyQueueResult;
   records: StudyRecord[];
   zaojuEntries?: ZaojuEntry[];
   settings: AppSettings;
+  activeBookId?: BookId;
+  reviewSummary?: GlobalReviewSummary;
+  onOpenBookChooser?: () => void;
   onRefreshData: () => void;
-  onEnrollLesson: (lessonId: string) => void;
-  onEnrollUnit?: (unitNumber: number) => void;
+  onEnrollLesson: (lessonId: string) => Promise<EnrollmentOutcome | number | void> | void;
+  onEnrollUnit?: (
+    unitNumber: number,
+    bookId?: BookId
+  ) => Promise<EnrollmentOutcome | number | void> | void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onFocusModeChange?: (focused: boolean) => void;
 }
@@ -155,6 +172,9 @@ export function ReviewPage({
   records,
   zaojuEntries = [],
   settings,
+  activeBookId = 'b5',
+  reviewSummary,
+  onOpenBookChooser,
   onRefreshData,
   onEnrollLesson,
   onEnrollUnit,
@@ -180,6 +200,11 @@ export function ReviewPage({
   const [clockNowMs, setClockNowMs] = useState(() => Date.now());
   const [isGrading, setIsGrading] = useState(false);
   const [gradeError, setGradeError] = useState<string | null>(null);
+  const [enrollBusyKey, setEnrollBusyKey] = useState<string | null>(null);
+  const [enrollFeedback, setEnrollFeedback] = useState<{
+    tone: 'success' | 'info' | 'danger';
+    message: string;
+  } | null>(null);
   const isXlViewport = useXlViewport();
   const cardStartRef = useRef<number>(Date.now());
   const gradingRef = useRef(false);
@@ -260,6 +285,18 @@ export function ReviewPage({
     });
   }, [clockNowMs, records, recordMap, queueConfig, sessionMode, isWritableLexeme]);
 
+  const effectiveSummary = useMemo<GlobalReviewSummary>(() => {
+    if (reviewSummary) return reviewSummary;
+    return buildGlobalReviewSummary({
+      records,
+      logs: [],
+      config: queueConfig,
+      now: new Date(clockNowMs),
+      isPlayable: isPlayableLexeme,
+      isWritable: isWritableLexeme,
+    });
+  }, [reviewSummary, records, queueConfig, clockNowMs, isWritableLexeme]);
+
   // Wake up automatically when a same-day Learning/Relearning card becomes due, on tab visibility, or midnight
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -277,10 +314,12 @@ export function ReviewPage({
       0,
       2
     ).getTime();
-    const wakeAt =
-      session.nextDueAt !== null
-        ? Math.min(nextMidnight, session.nextDueAt + 350)
-        : nextMidnight;
+    const nextCandidates = [nextMidnight];
+    if (session.nextDueAt !== null) nextCandidates.push(session.nextDueAt + 350);
+    if (effectiveSummary.futureNextDueAt !== null) {
+      nextCandidates.push(effectiveSummary.futureNextDueAt + 350);
+    }
+    const wakeAt = Math.min(...nextCandidates);
     const delay = Math.max(1000, Math.min(wakeAt - Date.now(), 6 * 60 * 60 * 1000));
     const timer = window.setTimeout(() => setClockNowMs(Date.now()), delay);
 
@@ -288,7 +327,7 @@ export function ReviewPage({
       document.removeEventListener('visibilitychange', onVis);
       window.clearTimeout(timer);
     };
-  }, [session.nextDueAt, clockNowMs]);
+  }, [session.nextDueAt, effectiveSummary.futureNextDueAt, clockNowMs]);
 
   // Live overview of both queues for mode-switch buttons when caught up
   const liveUnified = useMemo(
@@ -301,6 +340,111 @@ export function ReviewPage({
         isPlayableLexeme
       ),
     [records, queueConfig, clockNowMs, isWritableLexeme]
+  );
+
+  const activeBookMeta = getBookVolumeMeta(getBookNumberFromId(activeBookId));
+  const bookEnrollment = useMemo(
+    () => getActiveBookEnrollmentSummary(activeBookId, records),
+    [activeBookId, records]
+  );
+
+  const handleEnrollLessonClick = useCallback(
+    async (lessonId: string, label: string) => {
+      if (enrollBusyKey !== null) return;
+      setEnrollBusyKey(lessonId);
+      setEnrollFeedback(null);
+      try {
+        const result = await onEnrollLesson(lessonId);
+        const outcome = normalizeEnrollmentOutcome(
+          result,
+          `No enrollable cards are available for ${label} yet.`
+        );
+        if (outcome.status === 'error') {
+          setEnrollFeedback({
+            tone: 'danger',
+            message: outcome.error || `Could not enroll ${label}. Please try again.`,
+          });
+        } else if (outcome.status === 'added') {
+          setEnrollFeedback({
+            tone: 'success',
+            message: `Added ${formatCount(outcome.added)} ${outcome.added === 1 ? 'card' : 'cards'} from ${label} to your review queue.`,
+          });
+        } else if (outcome.status === 'unavailable') {
+          setEnrollFeedback({
+            tone: 'info',
+            message: outcome.error || `No enrollable cards found in ${label}.`,
+          });
+        } else {
+          setEnrollFeedback({
+            tone: 'info',
+            message: `${label} is already enrolled in your review queue.`,
+          });
+        }
+      } catch (err) {
+        setEnrollFeedback({
+          tone: 'danger',
+          message:
+            err instanceof Error
+              ? `Could not enroll ${label}: ${err.message}`
+              : `Could not enroll ${label}. Please try again.`,
+        });
+      } finally {
+        setEnrollBusyKey(null);
+      }
+    },
+    [enrollBusyKey, onEnrollLesson]
+  );
+
+  const handleEnrollUnitClick = useCallback(
+    async (unitNumber: number) => {
+      if (!onEnrollUnit || enrollBusyKey !== null) return;
+      const busyKey = `${activeBookId}-unit-${unitNumber}`;
+      setEnrollBusyKey(busyKey);
+      setEnrollFeedback(null);
+      try {
+        const result = await onEnrollUnit(unitNumber, activeBookId);
+        const outcome = normalizeEnrollmentOutcome(
+          result,
+          `No enrollable cards are available for ${activeBookMeta.titleEn} Unit ${unitNumber}.`
+        );
+        if (outcome.status === 'error') {
+          setEnrollFeedback({
+            tone: 'danger',
+            message:
+              outcome.error ||
+              `Could not enroll ${activeBookMeta.titleEn} Unit ${unitNumber}. Please try again.`,
+          });
+        } else if (outcome.status === 'added') {
+          setEnrollFeedback({
+            tone: 'success',
+            message: `Added ${formatCount(outcome.added)} ${outcome.added === 1 ? 'card' : 'cards'} from ${activeBookMeta.titleEn} Unit ${unitNumber} to your review queue.`,
+          });
+        } else if (outcome.status === 'unavailable') {
+          setEnrollFeedback({
+            tone: 'info',
+            message:
+              outcome.error ||
+              `No enrollable cards found in ${activeBookMeta.titleEn} Unit ${unitNumber}.`,
+          });
+        } else {
+          setEnrollFeedback({
+            tone: 'info',
+            message: `${activeBookMeta.titleEn} Unit ${unitNumber} is already enrolled.`,
+          });
+        }
+      } catch (err) {
+        setEnrollFeedback({
+          tone: 'danger',
+          message:
+            err instanceof Error
+              ? `Could not enroll ${activeBookMeta.titleEn} Unit ${unitNumber}: ${err.message}`
+              : `Could not enroll ${activeBookMeta.titleEn} Unit ${unitNumber}. Please try again.`,
+        });
+      } finally {
+        setEnrollBusyKey(null);
+      }
+    },
+    [activeBookId, activeBookMeta.titleEn, enrollBusyKey, onEnrollUnit]
   );
 
   const currentEntry = useMemo(
@@ -588,74 +732,151 @@ export function ReviewPage({
     revealAnswer(true, true);
   };
 
-  // Shared enrollment block for empty & caught-up states
+  // Shared active-book enrollment block for empty & caught-up states
   const renderEnrollmentSection = (defaultOpen: boolean) => {
-    const enrolledIds = new Set(records.map((r) => r.lexemeId));
-    const unenrolledUnits = BOOK5_UNITS.map((unit) => {
-      const unenrolledLessons = unit.lessons.filter((l) =>
-        [...l.hanzi.map((h) => getHanziLexemeId(h)), ...l.vocab.map((v) => v.id)].some(
-          (id) => !enrolledIds.has(id)
-        )
-      );
-      return { unit, unenrolledLessons };
-    }).filter((u) => u.unenrolledLessons.length > 0);
+    const { unenrolledUnits } = bookEnrollment;
+    const hasUnenrolled = unenrolledUnits.length > 0;
 
-    if (unenrolledUnits.length === 0) return null;
+    if (!hasUnenrolled && !onOpenBookChooser) return null;
 
     return (
-      <div className="pt-5 border-t border-[var(--divider)] text-left">
-        <DisclosureRow
-          title="Enroll Book 5 Units & Lessons"
-          subtitle="Add new recognition and writing cards to your FSRS queue"
-          defaultOpen={defaultOpen}
-          className="border-b-0"
-        >
-          <div className="divide-y divide-[var(--divider)]">
-            {unenrolledUnits.map(({ unit, unenrolledLessons }) => (
-              <div key={unit.id} className="py-4 first:pt-2 last:pb-1 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[var(--ink)]">{unit.title}</div>
-                    <div className="text-xs text-[var(--ink-muted)]">{unit.subtitle}</div>
+      <div className="pt-5 border-t border-[var(--divider)] text-left space-y-3">
+        {enrollFeedback && (
+          <InlineNotice
+            tone={enrollFeedback.tone}
+            role={enrollFeedback.tone === 'danger' ? 'alert' : 'status'}
+            action={
+              <Button variant="quiet" size="sm" onClick={() => setEnrollFeedback(null)}>
+                Dismiss
+              </Button>
+            }
+          >
+            {enrollFeedback.message}
+          </InlineNotice>
+        )}
+
+        {hasUnenrolled ? (
+          <DisclosureRow
+            title={`Enroll ${activeBookMeta.titleEn} Units & Lessons`}
+            subtitle="Add new recognition and writing cards to your FSRS queue"
+            defaultOpen={defaultOpen}
+            className="border-b-0"
+          >
+            <div className="divide-y divide-[var(--divider)]">
+              {unenrolledUnits.map((unit) => {
+                const unitBusyKey = `${activeBookId}-unit-${unit.unitNumber}`;
+                return (
+                  <div key={unit.unitNumber} className="py-4 first:pt-2 last:pb-1 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[var(--ink)]">
+                          {activeBookId !== 'b5' && `Unit ${unit.unitNumber} · `}
+                          <span lang={activeBookId === 'b5' ? 'en' : 'zh-Hans'} className="font-songti">
+                            {unit.title}
+                          </span>
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+                          {formatCount(unit.enrolledCount)} / {formatCount(unit.totalCount)} enrolled
+                        </div>
+                      </div>
+                      {onEnrollUnit && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={enrollBusyKey !== null}
+                          leadingIcon={<Plus className="w-3.5 h-3.5" />}
+                          onClick={() => void handleEnrollUnitClick(unit.unitNumber)}
+                        >
+                          {enrollBusyKey === unitBusyKey
+                            ? 'Enrolling…'
+                            : `Enroll Unit ${unit.unitNumber}`}
+                        </Button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {unit.unenrolledLessons.map((lessonItem) => {
+                        const l = lessonItem.context;
+                        const label = `${activeBookMeta.titleEn} Lesson ${l.lessonNumber}`;
+                        const busy = enrollBusyKey === l.canonicalLessonId;
+                        return (
+                          <button
+                            key={l.canonicalLessonId}
+                            type="button"
+                            disabled={enrollBusyKey !== null}
+                            onClick={() =>
+                              void handleEnrollLessonClick(l.canonicalLessonId, label)
+                            }
+                            className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] disabled:opacity-60 disabled:cursor-not-allowed transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                          >
+                            <Plus
+                              className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {busy ? (
+                                `Adding L${l.lessonNumber}…`
+                              ) : (
+                                <>
+                                  L{l.lessonNumber}
+                                  {l.titleZh ? (
+                                    <>
+                                      {' '}
+                                      · <span lang="zh-Hans">{l.titleZh}</span>
+                                    </>
+                                  ) : (
+                                    ` · ${l.titleEn}`
+                                  )}
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  {onEnrollUnit && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      leadingIcon={<Plus className="w-3.5 h-3.5" />}
-                      onClick={() => onEnrollUnit(unit.number)}
-                    >
-                      Enroll Unit {unit.number}
-                    </Button>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {unenrolledLessons.map((l) => (
-                    <button
-                      key={l.id}
-                      type="button"
-                      onClick={() => onEnrollLesson(l.id)}
-                      className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-                    >
-                      <Plus className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-                      <span>
-                        L{l.number} · <span lang="zh-Hans">{l.title}</span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
+                );
+              })}
+            </div>
+          </DisclosureRow>
+        ) : (
+          <p className="text-xs text-[var(--ink-muted)]">
+            All cards in {activeBookMeta.titleEn} are already enrolled.
+          </p>
+        )}
+
+        {onOpenBookChooser && (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-xs text-[var(--ink-muted)]">
+              Want to enroll lessons from another volume?
+            </span>
+            <button
+              type="button"
+              onClick={onOpenBookChooser}
+              className="min-h-[44px] px-2.5 inline-flex items-center gap-1.5 rounded-[8px] text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--surface-muted)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Switch book</span>
+            </button>
           </div>
-        </DisclosureRow>
+        )}
       </div>
     );
   };
 
   if (!currentRecord || !lexeme) {
-    // 1. Same-day Learning/Relearning card waiting for its short step timer
-    if (progress.waitingCount > 0 && progress.nextDueAt !== null) {
-      const waitLabel = formatIntervalShort(new Date(progress.nextDueAt), new Date(clockNowMs));
+    const waitingTimestamps = [progress.nextDueAt, effectiveSummary.futureNextDueAt].filter(
+      (ts): ts is number => ts !== null && Number.isFinite(ts) && ts > clockNowMs
+    );
+    const earliestWaitMs =
+      waitingTimestamps.length > 0 ? Math.min(...waitingTimestamps) : null;
+    const isWaiting =
+      (progress.waitingCount > 0 && progress.nextDueAt !== null) ||
+      (effectiveSummary.isWaitingForNextStep && earliestWaitMs !== null);
+
+    // 1. Same-day Learning/Relearning card waiting for its short step timer across either track
+    if (isWaiting && earliestWaitMs !== null) {
+      const waitLabel = formatIntervalShort(new Date(earliestWaitMs), new Date(clockNowMs));
+      const waitingCount = Math.max(progress.waitingCount, 1);
       return (
         <div className="max-w-[600px] mx-auto pt-4">
           <StudySurface elevated padding="lg" className="text-center space-y-5">
@@ -664,30 +885,62 @@ export function ReviewPage({
             </div>
             <div className="space-y-2">
               <h1 className="text-2xl font-semibold text-[var(--ink)]">
-                {formatCount(progress.waitingCount)} Learning{' '}
-                {progress.waitingCount === 1 ? 'Card' : 'Cards'} Coming Back
+                {progress.waitingCount > 0
+                  ? `${formatCount(waitingCount)} Learning ${waitingCount === 1 ? 'Card' : 'Cards'} Coming Back`
+                  : 'Next Learning Step Scheduled'}
               </h1>
               <p className="text-sm text-[var(--ink-muted)] leading-relaxed max-w-md mx-auto">
-                Your lapsed card is scheduled for a short relearning step in{' '}
+                Your next short relearning step is scheduled in{' '}
                 <strong className="text-[var(--ink)] font-mono tabular-nums">{waitLabel}</strong>.
                 This study stage will resume automatically when it becomes due.
               </p>
+              <div className="pt-1 flex justify-center">
+                <StudyExpression
+                  context="readiness-review"
+                  scriptMode={settings.scriptMode}
+                  compact
+                />
+              </div>
             </div>
+
+            <div className="grid grid-cols-3 gap-3 max-w-sm mx-auto py-3 border-y border-[var(--divider)]">
+              <div className="space-y-0.5">
+                <div className="text-lg font-semibold font-mono tabular-nums text-[var(--ink)]">
+                  {formatCount(effectiveSummary.totalDueNow)}
+                </div>
+                <div className="text-xs text-[var(--ink-muted)]">Available now</div>
+              </div>
+              <div className="space-y-0.5">
+                <div className="text-lg font-semibold font-mono tabular-nums text-[var(--ink)]">
+                  {formatCount(effectiveSummary.newAvailableCount)}
+                </div>
+                <div className="text-xs text-[var(--ink-muted)]">New cards</div>
+              </div>
+              <div className="space-y-0.5">
+                <div className="text-lg font-semibold font-mono tabular-nums text-[var(--amber-text)]">
+                  {waitLabel}
+                </div>
+                <div className="text-xs text-[var(--ink-muted)]">Scheduled later</div>
+              </div>
+            </div>
+
             <div className="flex flex-wrap justify-center gap-2.5 pt-1">
-              <Button
-                variant="primary"
-                size="md"
-                onClick={() => {
-                  setSession((prev) => ({
-                    ...prev,
-                    items: [...prev.requeued.map((r) => r.item), ...prev.items],
-                    requeued: [],
-                    nextDueAt: null,
-                  }));
-                }}
-              >
-                Review Learning Card Now
-              </Button>
+              {progress.waitingCount > 0 && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={() => {
+                    setSession((prev) => ({
+                      ...prev,
+                      items: [...prev.requeued.map((r) => r.item), ...prev.items],
+                      requeued: [],
+                      nextDueAt: null,
+                    }));
+                  }}
+                >
+                  Review Learning Card Now
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="md"
@@ -709,55 +962,120 @@ export function ReviewPage({
             <EmptyState
               chineseMark="始"
               title="Begin Your Review Deck"
-              description="Enroll a Book 5 lesson or unit below to schedule independent recognition and writing reviews with FSRS."
+              description={`Enroll a ${activeBookMeta.titleEn} lesson or unit below to schedule independent recognition and writing reviews with FSRS.`}
               className="py-4"
             />
+            <div className="flex justify-center">
+              <StudyExpression
+                context="readiness-review"
+                scriptMode={settings.scriptMode}
+              />
+            </div>
             {renderEnrollmentSection(true)}
           </StudySurface>
         </div>
       );
     }
 
-    // 3. Session Complete / All Caught Up
+    // 3. Track Exhausted / Session Complete / All Caught Up
     const hasRecognizeLeft =
       sessionMode !== 'recognize' && liveUnified.recognitionQueue.queue.length > 0;
     const hasWritingLeft =
       sessionMode !== 'writing' && liveUnified.writingQueue.queue.length > 0;
+    const hasOtherTrackRemaining = hasRecognizeLeft || hasWritingLeft;
+    const showCompleteSeal =
+      !hasOtherTrackRemaining && effectiveSummary.canShowTodayCompleteSeal;
+    const scheduledLaterLabel =
+      effectiveSummary.futureNextDueAt !== null
+        ? formatIntervalShort(
+            new Date(effectiveSummary.futureNextDueAt),
+            new Date(clockNowMs)
+          )
+        : '0';
 
     return (
       <div className="max-w-[640px] mx-auto pt-4">
         <StudySurface elevated padding="lg" className="text-center space-y-6">
           <div className="space-y-3">
-            <div className="flex justify-center">
-              <SealStamp label="今日完成" size="md" animate />
-            </div>
-            <h1 className="text-2xl font-semibold text-[var(--ink)]">All Caught Up for Today</h1>
+            {showCompleteSeal && (
+              <div className="flex justify-center">
+                <SealStamp
+                  label="今日完成"
+                  size="md"
+                  animate
+                  scriptMode={settings.scriptMode}
+                  ariaLabel="Today's reviews completed"
+                />
+              </div>
+            )}
+            <h1 className="text-2xl font-semibold text-[var(--ink)]">
+              {hasOtherTrackRemaining
+                ? sessionMode === 'recognize'
+                  ? 'Recognition Queue Clear'
+                  : sessionMode === 'writing'
+                    ? 'Writing Queue Clear'
+                    : 'Current Queue Clear'
+                : showCompleteSeal
+                  ? 'All Caught Up for Today'
+                  : 'Nothing Due Right Now'}
+            </h1>
             <p className="text-sm text-[var(--ink-muted)] leading-relaxed max-w-md mx-auto">
-              FSRS spaced your recognition and writing intervals independently so today’s work stays
-              light and durable.
+              {hasOtherTrackRemaining
+                ? 'Cards are still waiting in your other track. Switch tracks below to finish today’s session.'
+                : showCompleteSeal
+                  ? 'FSRS spaced your recognition and writing intervals independently so today’s work stays light and durable.'
+                  : 'Enroll a lesson below or return when your next spaced-repetition interval comes due.'}
             </p>
+            <div className="flex justify-center pt-1">
+              <StudyExpression
+                context="readiness-review"
+                scriptMode={settings.scriptMode}
+                compact
+              />
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 max-w-xs mx-auto py-3 border-y border-[var(--divider)]">
+          <div className="grid grid-cols-3 gap-3 max-w-sm mx-auto py-3 border-y border-[var(--divider)]">
             <div className="space-y-0.5">
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[var(--ink)]">
+              <div className="text-xl font-semibold font-mono tabular-nums text-[var(--ink)]">
+                {formatCount(effectiveSummary.totalDueNow)}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)]">Available now</div>
+            </div>
+            <div className="space-y-0.5">
+              <div className="text-xl font-semibold font-mono tabular-nums text-[var(--ink)]">
+                {formatCount(effectiveSummary.newAvailableCount)}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)]">New cards</div>
+            </div>
+            <div className="space-y-0.5">
+              <div className="text-xl font-semibold font-mono tabular-nums text-[var(--ink)]">
+                {scheduledLaterLabel}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)]">Scheduled later</div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-xs text-[var(--ink-muted)] tabular-nums">
+            <span>
+              Recognition today:{' '}
+              <strong className="text-[var(--ink)] font-semibold">
                 {formatCount(queueInfo.reviewedTodayCount)}
-              </div>
-              <div className="text-xs text-[var(--ink-muted)]">Recognition today</div>
-            </div>
-            <div className="space-y-0.5">
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[var(--ink)]">
+              </strong>
+            </span>
+            <span>
+              Writing today:{' '}
+              <strong className="text-[var(--ink)] font-semibold">
                 {formatCount(liveUnified.writingQueue.reviewedTodayCount)}
-              </div>
-              <div className="text-xs text-[var(--ink-muted)]">Writing today</div>
-            </div>
+              </strong>
+            </span>
           </div>
 
-          {(hasRecognizeLeft || hasWritingLeft) && (
+          {hasOtherTrackRemaining && (
             <div className="flex flex-wrap justify-center gap-2.5">
               {hasRecognizeLeft && (
                 <Button
-                  variant="secondary"
+                  variant={hasWritingLeft ? 'secondary' : 'primary'}
                   size="md"
                   onClick={() => handleSessionMode('recognize')}
                 >

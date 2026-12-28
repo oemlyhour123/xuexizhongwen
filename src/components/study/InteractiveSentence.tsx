@@ -11,7 +11,7 @@ import { segmentSentence, type SegmentedWord } from '../../lib/chineseSegmenter.
 import { playMandarinAudio, type VoiceGender } from '../../lib/audio.ts';
 import type { StudyRecord } from '../../lib/fsrs.ts';
 import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
-import type { TextToken } from '../../types/curriculum.ts';
+import type { BookId, TextToken } from '../../types/curriculum.ts';
 import { ToneColoredWord } from '../ToneText.tsx';
 import { IconButton } from '../ui/index.ts';
 import { WordDefinitionPopover } from './WordDefinitionPopover.tsx';
@@ -32,6 +32,8 @@ export interface InteractiveSentenceProps {
   translation?: string;
   showAudioButton?: boolean;
   onOpenInHanziLab?: (char: string, lessonId: string) => void;
+  activeBookId?: BookId;
+  currentLessonId?: string;
   className?: string;
 }
 
@@ -91,6 +93,8 @@ export function InteractiveSentence({
   translation,
   showAudioButton = false,
   onOpenInHanziLab,
+  activeBookId,
+  currentLessonId,
   className = '',
 }: InteractiveSentenceProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -298,6 +302,8 @@ export function InteractiveSentence({
           anchorEl={active.anchorEl}
           onRefreshData={onRefreshData}
           onOpenInHanziLab={onOpenInHanziLab}
+          activeBookId={activeBookId}
+          currentLessonId={currentLessonId ?? lessonId}
           onClose={closePopover}
         />
       )}

@@ -189,6 +189,11 @@
   --canvas-phonetic: #264F86;
   --canvas-dimmed: #D0D2CD;
 
+  /* Xuan-paper (宣纸) grain: static inline SVG data URI (no animation, no network request).
+     Painted only on the outer canvas beneath opaque reading/stroke/assessment surfaces. */
+  --xuan-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='x'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.22 0 0 0 0 0.19 0 0 0 0 0.14 0.5 0.5 0.5 0 0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23x)'/%3E%3C/svg%3E");
+  --xuan-grain-opacity: 0.02;
+
   /* Layer 3: Materials & shadows */
   --glass-bg: rgb(255 254 250 / 0.86);
   --glass-bg-strong: rgb(255 254 250 / 0.96);
@@ -419,6 +424,10 @@
   --canvas-phonetic: #98C7FF;
   --canvas-dimmed: #34414C;
 
+  /* Ink theme: lighter warm grain at <1.5% effective opacity. */
+  --xuan-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='x'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.9 0 0 0 0 0.86 0 0 0 0 0.78 0.5 0.5 0.5 0 0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23x)'/%3E%3C/svg%3E");
+  --xuan-grain-opacity: 0.012;
+
   --glass-bg: rgb(24 34 44 / 0.88);
   --glass-bg-strong: rgb(24 34 44 / 0.97);
   --glass-edge: rgb(255 255 255 / 0.09);
@@ -577,9 +586,88 @@ html.theme-transitioning nav {
   box-shadow: var(--shadow-card);
 }
 
+/* Outer canvas grain: sits above the shell's own background (isolated stacking
+   context, z-index: -1) and beneath all in-flow content, so opaque --surface
+   reading sheets, Chinese passages, stroke grids, and assessments stay clean. */
 .app-shell {
-  min-height: 100vh;
-  min-height: 100dvh;
+  position: relative;
+  isolation: isolate;
+}
+
+.app-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--xuan-grain);
+  background-size: 160px 160px;
+  background-repeat: repeat;
+  opacity: var(--xuan-grain-opacity);
+}
+
+/* Opt-in grain utility for explicit outer-canvas wrappers outside .app-shell. */
+.study-canvas-grain {
+  position: relative;
+  isolation: isolate;
+}
+
+.study-canvas-grain::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-image: var(--xuan-grain);
+  background-size: 160px 160px;
+  background-repeat: repeat;
+  opacity: var(--xuan-grain-opacity);
+}
+
+/* Clean, opaque surfaces that must never carry texture. */
+.study-surface-clean {
+  background-color: var(--surface);
+  background-image: none;
+}
+
+/* 线装书 (thread-bound book) cover wrapper: narrow left spine rule + four
+   understated stitch marks in a reserved binding gutter. Purely flat CSS
+   backgrounds — no 3D stacks, no gold corners, no heavy shadows, and the
+   gutter never overlaps the cover artwork. */
+.book-frame-stitched {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  padding-left: 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background-color: var(--surface);
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0 calc(12.5% - 1px),
+      color-mix(in srgb, var(--border-strong) 70%, transparent) calc(12.5% - 1px)
+        calc(12.5% + 1px),
+      transparent calc(12.5% + 1px) 25%
+    ),
+    linear-gradient(
+      to right,
+      var(--divider) 0 1px,
+      transparent 1px 9px,
+      var(--border) 9px 10px
+    );
+  background-size: 6px 100%, 10px 100%;
+  background-position: 2px 0, 0 0;
+  background-repeat: no-repeat;
+  overflow: hidden;
+  vertical-align: top;
+}
+
+.book-frame-stitched > img,
+.book-frame-stitched > picture,
+.book-frame-stitched > svg {
+  display: block;
 }
 
 .font-kaiti {

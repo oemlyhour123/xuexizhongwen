@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   BookMarked,
   ChevronRight,
   Cloud,
@@ -12,8 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import type { MouseEvent } from 'react';
+import { getBookNumberFromId, getBookVolumeMeta } from '../../data/bookCatalog.ts';
 import type { AppSettings } from '../../lib/db.ts';
 import { buildAppPath, type AppTab } from '../../lib/router.ts';
+import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
+import type { BookId } from '../../types/curriculum.ts';
 import { Sheet } from '../Sheet.tsx';
 import type { SyncPresentation } from './navConfig.ts';
 
@@ -27,11 +31,15 @@ export interface MoreSheetProps {
   open: boolean;
   onClose: () => void;
   activeTab: AppTab;
+  activeBookId: BookId;
+  activeLessonId?: string;
+  scriptMode?: ScriptMode;
   settings: AppSettings;
   isDark: boolean;
   cloudEmail: string | null;
   storagePersisted: boolean;
   syncPres: SyncPresentation;
+  onOpenBookChooser: () => void;
   onLinkClick: (tab: AppTab, opts?: MoreNavOpts) => (e: MouseEvent<HTMLAnchorElement>) => void;
   onOpenSettingsAt: (sectionId: string) => void;
 }
@@ -40,16 +48,25 @@ export function MoreSheet({
   open,
   onClose,
   activeTab,
+  activeBookId,
+  activeLessonId,
+  scriptMode = 'simplified',
   settings,
   isDark,
   cloudEmail,
   storagePersisted,
   syncPres,
+  onOpenBookChooser,
   onLinkClick,
   onOpenSettingsAt,
 }: MoreSheetProps) {
   const rowBase =
     'w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60 cursor-pointer';
+  const bookNumber = getBookNumberFromId(activeBookId);
+  const volumeMeta = getBookVolumeMeta(bookNumber);
+  const isFoundation = activeBookId !== 'b5';
+  const zhLang = scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans';
+  const volumeTitleZh = formatScript(volumeMeta.titleZh, scriptMode);
 
   return (
     <Sheet
@@ -79,12 +96,56 @@ export function MoreSheet({
     >
       <div className="pl-[var(--safe-left)] pr-[var(--safe-right)] pt-4 pb-[calc(1.5rem+var(--safe-bottom))] space-y-6">
         <div className="px-4 space-y-6">
+          {/* Active Textbook */}
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-[var(--ink-muted)] px-1">Active Textbook</div>
+            <div className="bg-[var(--surface)] rounded-[14px] border border-[var(--border)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenBookChooser();
+                }}
+                className={rowBase}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-8 rounded-full shrink-0"
+                    style={{ backgroundColor: `var(${volumeMeta.accentVar})` }}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <span
+                        lang={zhLang}
+                        className="font-songti text-base font-semibold"
+                        style={{ color: `var(${volumeMeta.textVar})` }}
+                      >
+                        {volumeTitleZh}
+                      </span>
+                      <span className="text-sm font-medium text-[var(--ink)] truncate">
+                        {volumeMeta.titleEn}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[var(--ink-muted)] truncate">
+                      {volumeMeta.tierLabel} · Switch textbook
+                    </div>
+                  </div>
+                </div>
+                <ArrowLeftRight
+                  className="w-4 h-4 text-[var(--ink-muted)] shrink-0"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          </div>
+
           {/* Study Tools */}
           <div className="space-y-2">
             <div className="text-xs font-medium text-[var(--ink-muted)] px-1">Study Tools</div>
             <div className="bg-[var(--surface)] rounded-[14px] border border-[var(--border)] divide-y divide-[var(--divider)] overflow-hidden">
               <a
-                href={buildAppPath({ tab: 'quiz', bookId: 'b5' })}
+                href={buildAppPath({ tab: 'quiz', bookId: activeBookId })}
                 onClick={onLinkClick('quiz')}
                 aria-current={activeTab === 'quiz' ? 'page' : undefined}
                 className={rowBase}
@@ -104,7 +165,9 @@ export function MoreSheet({
                       Assessments
                     </div>
                     <div className="text-xs text-[var(--ink-muted)] truncate">
-                      Lesson quizzes &amp; timed HSK mocks
+                      {isFoundation
+                        ? `Book ${bookNumber} lesson quizzes & unit reviews`
+                        : 'Lesson quizzes & timed HSK mocks'}
                     </div>
                   </div>
                 </div>
@@ -112,7 +175,12 @@ export function MoreSheet({
               </a>
 
               <a
-                href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'zaoju' })}
+                href={buildAppPath({
+                  tab: 'workshop',
+                  bookId: activeBookId,
+                  workshopTab: 'zaoju',
+                  ...(activeLessonId ? { lessonId: activeLessonId } : {}),
+                })}
                 onClick={onLinkClick('workshop', { workshopTab: 'zaoju' })}
                 aria-current={activeTab === 'workshop' ? 'page' : undefined}
                 className={rowBase}
@@ -126,12 +194,19 @@ export function MoreSheet({
                     }`}
                   />
                   <div className="min-w-0">
-                    <div
-                      className={`text-sm font-medium ${
-                        activeTab === 'workshop' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
-                      }`}
-                    >
-                      Workshop
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-sm font-medium ${
+                          activeTab === 'workshop' ? 'text-[var(--accent-text)]' : 'text-[var(--ink)]'
+                        }`}
+                      >
+                        Workshop
+                      </span>
+                      {isFoundation && (
+                        <span className="inline-flex items-center rounded-[4px] border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium leading-none text-[var(--ink-muted)]">
+                          Book 5
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-[var(--ink-muted)] truncate">
                       Grammar, composition &amp; speaking
@@ -148,7 +223,7 @@ export function MoreSheet({
             <div className="text-xs font-medium text-[var(--ink-muted)] px-1">Reference</div>
             <div className="bg-[var(--surface)] rounded-[14px] border border-[var(--border)] divide-y divide-[var(--divider)] overflow-hidden">
               <a
-                href={buildAppPath({ tab: 'diagnostic', bookId: 'b5' })}
+                href={buildAppPath({ tab: 'diagnostic', bookId: activeBookId })}
                 onClick={onLinkClick('diagnostic')}
                 aria-current={activeTab === 'diagnostic' ? 'page' : undefined}
                 className={rowBase}
@@ -180,7 +255,7 @@ export function MoreSheet({
               </a>
 
               <a
-                href={buildAppPath({ tab: 'workshop', bookId: 'b5', workshopTab: 'grammar' })}
+                href={buildAppPath({ tab: 'workshop', bookId: activeBookId, workshopTab: 'grammar' })}
                 onClick={onLinkClick('workshop', {
                   workshopTab: 'grammar',
                   scrollToId: 'measure-words-reference',
@@ -190,7 +265,14 @@ export function MoreSheet({
                 <div className="flex items-center gap-3 min-w-0">
                   <BookMarked className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
                   <div className="min-w-0">
-                    <div className="text-sm font-medium text-[var(--ink)]">Measure words</div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-[var(--ink)]">Measure words</span>
+                      {isFoundation && (
+                        <span className="inline-flex items-center rounded-[4px] border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium leading-none text-[var(--ink-muted)]">
+                          Book 5
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-[var(--ink-muted)] truncate">
                       26 counters across Units 1–4
                     </div>
@@ -202,7 +284,7 @@ export function MoreSheet({
               <a
                 href={buildAppPath({
                   tab: 'workshop',
-                  bookId: 'b5',
+                  bookId: activeBookId,
                   workshopTab: 'reviews',
                   reviewId: 'review-1',
                 })}
@@ -215,8 +297,15 @@ export function MoreSheet({
                 <div className="flex items-center gap-3 min-w-0">
                   <ListChecks className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
                   <div className="min-w-0">
-                    <div className="text-sm font-medium text-[var(--ink)]">
-                      Unit &amp; final reviews
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-[var(--ink)]">
+                        Unit &amp; final reviews
+                      </span>
+                      {isFoundation && (
+                        <span className="inline-flex items-center rounded-[4px] border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium leading-none text-[var(--ink-muted)]">
+                          Book 5
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-[var(--ink-muted)] truncate">
                       Dictation, cloze &amp; 总练习

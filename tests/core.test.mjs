@@ -2973,14 +2973,17 @@ test('Phase 2A Wave 2A iPhone/iPad UX invariants: keyboard shell, Sheet, sidebar
   assert.ok(stroke.includes('min-w-[44px] h-11'), 'StrokeQuizCanvas tiles must be 44px');
 
   const dash = read('src/pages/Dashboard.tsx');
+  const chapterIdx = dash.indexOf('<ChapterHeading');
+  const chapterBlock = dash.slice(chapterIdx, chapterIdx + 700);
   assert.ok(
-    dash.includes('sr-only shell-desktop:not-sr-only'),
-    'Dashboard mobile header title must be visually hidden'
+    chapterIdx !== -1 && chapterBlock.includes('headingAs="h1"'),
+    'Dashboard chapter header must render the active lesson as a semantic h1 ChapterHeading'
   );
   assert.ok(!dash.includes('sm:min-h-[36px]'), 'Dashboard unit tabs must not shrink below 44px');
-  assert.ok(dash.includes('grid-cols-2 sm:grid-cols-4'), 'Dashboard step strip must be 2 columns on phones');
+  assert.ok(dash.includes('min-h-[44px]'), 'Dashboard controls must keep 44px touch targets');
+  assert.ok(dash.includes('<StudyPath'), 'Dashboard must render the ordered StudyPath component');
   assert.ok(
-    dash.includes('id="book5-curriculum"') && dash.includes('ariaLabel="Dashboard sections"'),
+    dash.includes('id="curriculum-section"') && dash.includes('ariaLabel="Dashboard sections"'),
     'Dashboard must preserve curriculum anchor and section switcher'
   );
 
@@ -3937,7 +3940,23 @@ test('Wave A: Hanzi Lab per-word example sentences cover every Book 5 compound &
   );
 
   const app = read('src/App.tsx');
-  assert.ok(app.includes('zaojuEntries={zaojuEntries.filter((e) => !e.deletedAt)}'));
+  assert.ok(
+    app.includes('const activeZaojuEntries = useMemo(') &&
+      app.includes('() => zaojuEntries.filter((e) => !e.deletedAt)'),
+    'App must derive activeZaojuEntries by filtering soft-deleted zaoju entries'
+  );
+  const dashboardIdx = app.indexOf('<Dashboard');
+  assert.ok(
+    dashboardIdx !== -1 &&
+      app.slice(dashboardIdx, dashboardIdx + 900).includes('zaojuEntries={activeZaojuEntries}'),
+    'Dashboard must receive only active (non-deleted) zaoju entries'
+  );
+  const hanziLabIdx = app.indexOf('<HanziLabPage');
+  assert.ok(
+    hanziLabIdx !== -1 &&
+      app.slice(hanziLabIdx, hanziLabIdx + 900).includes('zaojuEntries={activeZaojuEntries}'),
+    'HanziLabPage must receive only active (non-deleted) zaoju entries'
+  );
 
   const sentencesSrc = read('src/lib/hanziWordSentences.ts');
   assert.ok(!/^\s*(window|document)\./m.test(sentencesSrc), 'hanziWordSentences must be Node-safe');
@@ -4012,14 +4031,19 @@ test('Wave B: low-scroll focus UX across LessonPicker, Layout, Dashboard, Reader
       dash.includes("dashboardView === 'lessons' ? '' : 'hidden'"),
     'Dashboard must hide inactive panels with CSS instead of unmounting them'
   );
-  const book5BranchIdx = dash.indexOf('if (b === 5)');
-  const book5Branch = dash.slice(book5BranchIdx, book5BranchIdx + 450);
+  const seriesSelectIdx = dash.indexOf('const handleSeriesBookSelect');
+  const seriesSelectBlock = dash.slice(seriesSelectIdx, seriesSelectIdx + 400);
   assert.ok(
-    book5BranchIdx !== -1 &&
-      book5Branch.indexOf("setDashboardView('lessons')") !== -1 &&
-      book5Branch.indexOf("setDashboardView('lessons')") <
-        book5Branch.indexOf("book5-curriculum"),
-    'Dashboard Book 5 shelf click must switch to lessons view before scrolling to #book5-curriculum'
+    seriesSelectIdx !== -1 &&
+      seriesSelectBlock.includes('onSwitchBook(targetBookId)') &&
+      seriesSelectBlock.includes("onNavigate('dashboard', { bookId: targetBookId })"),
+    'Dashboard series shelf selection must switch active book with a navigation fallback'
+  );
+  assert.ok(
+    dash.includes('onSelectBook={handleSeriesBookSelect}') &&
+      dash.includes('id="curriculum-section"') &&
+      !dash.includes('#book5-curriculum'),
+    'Dashboard must route the series shelf into the active curriculum section without the legacy Book 5 anchor'
   );
 
   // Reader: compact picker, collapsible reference sheet via DisclosureRow.
@@ -4267,18 +4291,29 @@ test('Apple Fluid UI, Editorial Design & Animation Craft invariants: fluid physi
   assert.ok(readerOptions.includes('origin-top-right popover-enter'), 'ReaderOptionsPanel must include origin-top-right popover-enter');
   assert.ok(reader.includes('editorial-sheet'), 'ReaderPage.tsx must include editorial-sheet');
 
-  // Dashboard.tsx: lesson illustration hero & non-conflicting chevron transition.
+  // Dashboard.tsx: lesson illustration hero; StudyStepRow.tsx: non-conflicting chevron transition.
   const dashboard = read('src/pages/Dashboard.tsx');
-  for (const needle of [
-    'getLessonIllustrations',
-    'transition-[color,transform]',
-  ]) {
-    assert.ok(dashboard.includes(needle), `Dashboard.tsx must include ${needle}`);
-  }
   assert.ok(
-    !dashboard.includes('transition-colors group-hover:translate-x-0.5 transition-transform'),
-    'Dashboard.tsx chevron must not stack two conflicting transition-* utilities'
+    dashboard.includes('getLessonIllustrations'),
+    'Dashboard.tsx must include getLessonIllustrations'
   );
+  const studyStepRow = read('src/components/study/StudyStepRow.tsx');
+  for (const needle of [
+    'transition-transform',
+    'group-hover:translate-x-0.5',
+    'motion-reduce:transition-none',
+  ]) {
+    assert.ok(studyStepRow.includes(needle), `StudyStepRow.tsx must include ${needle}`);
+  }
+  for (const [name, src] of [
+    ['Dashboard.tsx', dashboard],
+    ['StudyStepRow.tsx', studyStepRow],
+  ]) {
+    assert.ok(
+      !src.includes('transition-colors group-hover:translate-x-0.5 transition-transform'),
+      `${name} chevron must not stack two conflicting transition-* utilities`
+    );
+  }
 
   // ReviewPage.tsx, QuizPage.tsx & AssessmentScorecard.tsx: seal celebrations, card swap, glass edge bars.
   const review = read('src/pages/ReviewPage.tsx');

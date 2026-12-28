@@ -30,6 +30,7 @@ import {
 } from '../lib/supabaseSync.ts';
 import type { SyncStatus } from '../lib/syncCoordinator.ts';
 import { useVisualViewport } from '../lib/useVisualViewport.ts';
+import type { BookId } from '../types/curriculum.ts';
 import { ConfirmAction } from './ConfirmAction.tsx';
 import { MobileHeader } from './shell/MobileHeader.tsx';
 import { MobileTabBar } from './shell/MobileTabBar.tsx';
@@ -53,6 +54,10 @@ interface PendingRestoreState {
 
 interface LayoutProps {
   activeTab: NavTab;
+  activeBookId: BookId;
+  activeLessonId?: string;
+  showActiveBookBadge?: boolean;
+  onOpenBookChooser: () => void;
   onSelectTab: (tab: NavTab) => void;
   onNavigate?: (
     tab: NavTab,
@@ -100,6 +105,10 @@ function readInitialSidebarCollapsed(): boolean {
 
 export function Layout({
   activeTab,
+  activeBookId,
+  activeLessonId,
+  showActiveBookBadge,
+  onOpenBookChooser,
   onSelectTab,
   onNavigate,
   dueCount,
@@ -818,11 +827,16 @@ export function Layout({
       {!immersiveMode && (
         <StudioSidebar
           activeTab={activeTab}
+          activeBookId={activeBookId}
+          activeLessonId={activeLessonId}
+          showActiveBookBadge={showActiveBookBadge}
+          scriptMode={settings.scriptMode}
           dueCount={dueCount}
           collapsed={sidebarCollapsed}
           syncPres={syncPres}
           syncDetailText={syncDetailText}
           onToggleCollapsed={toggleSidebar}
+          onOpenBookChooser={onOpenBookChooser}
           onNavClick={handleNavClick}
           onOpenSettings={openSettingsAt}
         />
@@ -832,6 +846,10 @@ export function Layout({
         <MobileHeader
           headerRef={mobileHeaderRef}
           activeTab={activeTab}
+          activeBookId={activeBookId}
+          showActiveBookBadge={showActiveBookBadge}
+          scriptMode={settings.scriptMode}
+          onOpenBookChooser={onOpenBookChooser}
           onOpenSettings={() => openSettingsAt()}
         />
       )}
@@ -934,6 +952,8 @@ export function Layout({
         <MobileTabBar
           navRef={mobileNavRef}
           activeTab={activeTab}
+          activeBookId={activeBookId}
+          activeLessonId={activeLessonId}
           dueCount={dueCount}
           moreOpen={moreOpen}
           isMoreActive={isMoreActive}
@@ -947,11 +967,15 @@ export function Layout({
         open={moreOpen && !hideMobileNav && !immersiveMode}
         onClose={() => setMoreOpen(false)}
         activeTab={activeTab}
+        activeBookId={activeBookId}
+        activeLessonId={activeLessonId}
+        scriptMode={settings.scriptMode}
         settings={settings}
         isDark={isDark}
         cloudEmail={cloudEmail}
         storagePersisted={storagePersisted}
         syncPres={syncPres}
+        onOpenBookChooser={onOpenBookChooser}
         onLinkClick={handleMoreLinkClick}
         onOpenSettingsAt={openSettingsAt}
       />

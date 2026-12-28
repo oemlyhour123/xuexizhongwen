@@ -1,46 +1,75 @@
-import { Check, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
+import { ArrowLeftRight, Check, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import type { MouseEvent } from 'react';
+import { getBookNumberFromId, getBookVolumeMeta } from '../../data/bookCatalog.ts';
 import { buildAppPath, type AppTab } from '../../lib/router.ts';
+import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
+import type { BookId } from '../../types/curriculum.ts';
 import { STUDIO_NAV_ITEMS, type SyncPresentation } from './navConfig.ts';
+
+const VOLUME_NUMERALS = ['一', '二', '三', '四', '五'] as const;
 
 export interface StudioSidebarProps {
   activeTab: AppTab;
+  activeBookId: BookId;
+  activeLessonId?: string;
+  showActiveBookBadge?: boolean;
+  scriptMode?: ScriptMode;
   dueCount: number;
   collapsed: boolean;
   syncPres: SyncPresentation;
   syncDetailText: string;
   onToggleCollapsed: () => void;
+  onOpenBookChooser: () => void;
   onNavClick: (tab: AppTab) => (e: MouseEvent<HTMLAnchorElement>) => void;
   onOpenSettings: (sectionId?: string) => void;
 }
 
 export function StudioSidebar({
   activeTab,
+  activeBookId,
+  activeLessonId,
+  showActiveBookBadge = activeTab !== 'books',
+  scriptMode = 'simplified',
   dueCount,
   collapsed,
   syncPres,
   syncDetailText,
   onToggleCollapsed,
+  onOpenBookChooser,
   onNavClick,
   onOpenSettings,
 }: StudioSidebarProps) {
   const primaryItems = STUDIO_NAV_ITEMS.filter((i) => i.group === 'primary');
   const toolItems = STUDIO_NAV_ITEMS.filter((i) => i.group === 'tools');
+  const bookNumber = getBookNumberFromId(activeBookId);
+  const volumeMeta = getBookVolumeMeta(bookNumber);
+  const numeral = VOLUME_NUMERALS[bookNumber - 1];
+  const volumeTitleZh = formatScript(volumeMeta.titleZh, scriptMode);
+  const brandSubZh = formatScript('中文书房', scriptMode);
+  const zhLang = scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans';
 
   const renderItem = (item: (typeof STUDIO_NAV_ITEMS)[number], idx: number) => {
     const Icon = item.icon;
     const active = activeTab === item.id;
     const dueBadge = item.id === 'review' && dueCount > 0;
     const badgeLabel = dueCount > 99 ? '99+' : String(dueCount);
+    const showWorkshopB5Tag = item.id === 'workshop' && activeBookId !== 'b5' && !collapsed;
 
     return (
       <a
         key={item.id}
-        href={buildAppPath({ tab: item.id, bookId: 'b5' })}
+        href={buildAppPath({
+          tab: item.id,
+          bookId: activeBookId,
+          ...(activeLessonId &&
+          (item.id === 'reader' || item.id === 'hanzi' || item.id === 'workshop')
+            ? { lessonId: activeLessonId }
+            : {}),
+        })}
         onClick={onNavClick(item.id)}
         aria-current={active ? 'page' : undefined}
         aria-keyshortcuts={`Meta+${idx + 1}`}
-        aria-label={`${item.label}${dueBadge ? ` (${dueCount} due)` : ''}`}
+        aria-label={`${item.label}${dueBadge ? ` (${dueCount} due)` : ''}${showWorkshopB5Tag ? ' (Book 5 only)' : ''}`}
         title={collapsed ? item.label : undefined}
         className={`relative w-full min-h-[48px] flex items-center rounded-[10px] text-[0.9375rem] transition-[background-color,color] duration-[var(--dur-fast)] ${
           collapsed ? 'justify-center px-2' : 'justify-between px-3'
@@ -73,6 +102,11 @@ export function StudioSidebar({
                 {badgeLabel}
               </span>
             )}
+            {showWorkshopB5Tag && (
+              <span className="px-1.5 py-0.5 text-xs leading-none rounded-[4px] border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--ink-muted)] font-mono shrink-0">
+                B5
+              </span>
+            )}
           </>
         )}
       </a>
@@ -89,12 +123,28 @@ export function StudioSidebar({
       {collapsed ? (
         <div className="px-2 pt-3 pb-2.5 flex flex-col items-center gap-2 shrink-0">
           <div
-            lang="zh-Hans"
+            lang={zhLang}
             className="w-9 h-9 rounded-[4px] bg-[var(--seal-fill)] text-[var(--ink-on-fill)] flex items-center justify-center font-songti text-lg font-semibold leading-none select-none"
             aria-hidden="true"
           >
             文
           </div>
+          {showActiveBookBadge && (
+            <button
+              type="button"
+              onClick={onOpenBookChooser}
+              aria-label={`Switch textbook (currently ${volumeMeta.titleEn})`}
+              title={`${volumeMeta.titleEn} · Switch textbook`}
+              style={{
+                borderColor: `var(${volumeMeta.accentVar})`,
+                backgroundColor: `var(${volumeMeta.softVar})`,
+                color: `var(${volumeMeta.textVar})`,
+              }}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[10px] border font-songti text-base font-semibold leading-none cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <span lang={zhLang}>{numeral}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleCollapsed}
@@ -107,34 +157,69 @@ export function StudioSidebar({
           </button>
         </div>
       ) : (
-        <div className="px-4 pt-4 pb-3 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              lang="zh-Hans"
-              className="w-8 h-8 shrink-0 rounded-[4px] bg-[var(--seal-fill)] text-[var(--ink-on-fill)] flex items-center justify-center font-songti text-base font-semibold leading-none select-none"
-              aria-hidden="true"
+        <div className="px-4 pt-4 pb-3 space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                lang={zhLang}
+                className="w-8 h-8 shrink-0 rounded-[4px] bg-[var(--seal-fill)] text-[var(--ink-on-fill)] flex items-center justify-center font-songti text-base font-semibold leading-none select-none"
+                aria-hidden="true"
+              >
+                文
+              </div>
+              <div className="min-w-0 leading-tight">
+                <div className="font-semibold text-[0.9375rem] text-[var(--ink)] truncate">
+                  Zhongwen
+                </div>
+                <div lang={zhLang} className="text-xs font-songti text-[var(--ink-muted)] truncate">
+                  {brandSubZh}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              aria-label="Collapse sidebar"
+              aria-expanded={true}
+              aria-controls="studio-sidebar"
+              className="min-w-[44px] min-h-[44px] -mr-2 shrink-0 inline-flex items-center justify-center rounded-[10px] text-[var(--ink-muted)] hover:bg-[var(--ink)]/[0.05] hover:text-[var(--ink)] cursor-pointer"
             >
-              文
-            </div>
-            <div className="min-w-0 leading-tight">
-              <div className="font-semibold text-[0.9375rem] text-[var(--ink)] truncate">
-                Zhongwen
-              </div>
-              <div lang="zh-Hans" className="text-xs font-songti text-[var(--ink-muted)] truncate">
-                第五册
-              </div>
-            </div>
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onToggleCollapsed}
-            aria-label="Collapse sidebar"
-            aria-expanded={true}
-            aria-controls="studio-sidebar"
-            className="min-w-[44px] min-h-[44px] -mr-2 shrink-0 inline-flex items-center justify-center rounded-[10px] text-[var(--ink-muted)] hover:bg-[var(--ink)]/[0.05] hover:text-[var(--ink)] cursor-pointer"
-          >
-            <PanelLeftClose className="w-4 h-4" />
-          </button>
+
+          {showActiveBookBadge && (
+            <button
+              type="button"
+              onClick={onOpenBookChooser}
+              aria-label={`Switch book (currently ${volumeMeta.titleEn})`}
+              className="w-full min-h-[44px] flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-left cursor-pointer hover:border-[var(--border-strong)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-6 rounded-full shrink-0"
+                  style={{ backgroundColor: `var(${volumeMeta.accentVar})` }}
+                />
+                <span className="min-w-0 leading-tight">
+                  <span
+                    lang={zhLang}
+                    className="block font-songti text-sm font-semibold truncate"
+                    style={{ color: `var(${volumeMeta.textVar})` }}
+                  >
+                    {volumeTitleZh}
+                  </span>
+                  <span className="block text-xs text-[var(--ink-muted)] truncate">
+                    {volumeMeta.titleEn} · Switch book
+                  </span>
+                </span>
+              </span>
+              <ArrowLeftRight
+                className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+            </button>
+          )}
         </div>
       )}
 

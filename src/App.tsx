@@ -1,15 +1,28 @@
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, BookOpen, PenTool, RotateCcw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
 import { ConfirmAction } from './components/ConfirmAction.tsx';
 import { Layout, type NavTab } from './components/Layout.tsx';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner.tsx';
+import { Button } from './components/ui/index.ts';
+import {
+  getBookIdFromNumber,
+  getBookNumberFromId,
+  getBookVolumeMeta,
+  isValidBookId,
+} from './data/bookCatalog.ts';
 import { LEXEME_MAP } from './data/curriculum.ts';
+import {
+  getBookPreferenceOwnerScope,
+  readBookPreference,
+  resolveBootBookContext,
+  updateActiveBookPreference,
+} from './lib/activeBook.ts';
+import { stopAllAudio } from './lib/audio.ts';
 import {
   db,
   DEFAULT_SETTINGS,
   enrollLessonIntoFsrs,
-  enrollUnitIntoFsrs,
   ensureSeeded,
   getLocalAccountOwner,
   getLocalLearnerSummary,
@@ -26,11 +39,26 @@ import {
 import { buildDailyQueue, type ReviewLogEntry, type StudyRecord } from './lib/fsrs.ts';
 import type { QuizAttemptRecord } from './lib/quizEngine.ts';
 import {
+  buildGlobalReviewSummary,
+  enrollBookUnitWith,
+  type EnrollmentOutcome,
+} from './lib/reviewSummary.ts';
+import {
   buildAppPath,
   DEFAULT_BOOK_ID,
-  parseAppRoute,
+  resolveCanonicalRoute,
   type AppRouteState,
 } from './lib/router.ts';
+import { extractHanziChars } from './lib/strokeGrading.ts';
+import {
+  getBookUnitSummaries,
+  getCanonicalLessonId,
+  getLessonStudyContext,
+  isFoundationBook,
+  parseCanonicalLessonId,
+  resolveQuizBook,
+  type StudyUnitNumber,
+} from './lib/studyContext.ts';
 import {
   getSupabaseSession,
   onSupabaseAuthChange,
@@ -42,8 +70,14 @@ import {
   type SyncCoordinator,
   type SyncCoordinatorState,
 } from './lib/syncCoordinator.ts';
-import type { UnitReviewData } from './types/curriculum.ts';
+import type { BookId, UnitReviewData } from './types/curriculum.ts';
 
+const BookSelectionPage = lazy(() =>
+  import('./pages/BookSelectionPage.tsx').then((m) => ({ default: m.BookSelectionPage }))
+);
+const FoundationLessonPage = lazy(() =>
+  import('./pages/FoundationLessonPage.tsx').then((m) => ({ default: m.FoundationLessonPage }))
+);
 const Dashboard = lazy(() => import('./pages/Dashboard.tsx').then((m) => ({ default: m.Dashboard })));
 const ReaderPage = lazy(() => import('./pages/ReaderPage.tsx').then((m) => ({ default: m.ReaderPage })));
 const HanziLabPage = lazy(() => import('./pages/HanziLabPage.tsx').then((m) => ({ default: m.HanziLabPage })));
@@ -63,23 +97,50 @@ function PageLoadingFallback() {
 }
 
 const isPlayableLexeme = (id: string) => LEXEME_MAP.has(id);
+const isWritableLexeme = (id: string) =>
+  extractHanziChars(LEXEME_MAP.get(id)?.word ?? '').length > 0;
 
 export function App() {
-  const initialRoute = useMemo<AppRouteState>(() => {
+  const initialLocation = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { tab: 'dashboard', bookId: DEFAULT_BOOK_ID };
+      return { pathname: '/', search: '' };
     }
-    return parseAppRoute(window.location.pathname, window.location.search);
+    return { pathname: window.location.pathname, search: window.location.search };
   }, []);
 
+  const initialResolution = useMemo(
+    () => resolveCanonicalRoute(initialLocation.pathname, initialLocation.search),
+    [initialLocation]
+  );
+  const initialRoute = initialResolution.route;
+  const initialBookId: BookId = isValidBookId(initialRoute.bookId)
+    ? initialRoute.bookId
+    : DEFAULT_BOOK_ID;
+
   const [ready, setReady] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
   const [startupError, setStartupError] = useState<string | null>(null);
   const [quarantinedIds, setQuarantinedIds] = useState<string[]>([]);
-  const [bookId, setBookId] = useState<string>(initialRoute.bookId || DEFAULT_BOOK_ID);
+  const [activeBookId, setActiveBookId] = useState<BookId>(initialBookId);
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
-  const [lessonId, setLessonId] = useState(initialRoute.lessonId || 'lesson-1');
+  const [chooserMeta, setChooserMeta] = useState<{
+    suggestedBook?: BookId;
+    reason: 'clean' | 'ambiguous' | 'switch';
+  }>({ reason: initialRoute.tab === 'books' ? 'switch' : 'clean' });
+  const [invalidRouteNotice, setInvalidRouteNotice] = useState(
+    Boolean(initialRoute.invalidBookRequested)
+  );
+  const [lessonId, setLessonId] = useState<string>(() => {
+    const parsed = parseCanonicalLessonId(initialRoute.lessonId || 'lesson-1', initialBookId);
+    return parsed.canonicalLessonId;
+  });
+  const [lessonMode, setLessonMode] = useState<'reader' | 'listen' | undefined>(
+    initialRoute.lessonMode
+  );
   const [quizId, setQuizId] = useState<string | undefined>(initialRoute.quizId);
-  const [quizBook, setQuizBook] = useState<1 | 2 | 3 | 4 | 5>(initialRoute.quizBook ?? 5);
+  const [quizBook, setQuizBook] = useState<1 | 2 | 3 | 4 | 5>(
+    initialRoute.quizBook ?? getBookNumberFromId(initialBookId)
+  );
   const [hanziChar, setHanziChar] = useState<string | undefined>(initialRoute.char);
   const [hanziMode, setHanziMode] = useState<'lesson' | 'contrast'>(
     initialRoute.hanziMode ?? 'lesson'
@@ -94,10 +155,14 @@ export function App() {
     initialRoute.reviewId ?? 'review-1'
   );
   const [diagnosticLessonFilter, setDiagnosticLessonFilter] = useState<string | undefined>(
-    initialRoute.tab === 'diagnostic' ? initialRoute.lessonId : undefined
+    initialRoute.tab === 'diagnostic' && initialRoute.lessonId
+      ? parseCanonicalLessonId(initialRoute.lessonId, initialBookId).canonicalLessonId
+      : undefined
   );
   const [diagnosticReturnLessonId, setDiagnosticReturnLessonId] = useState<string | undefined>(
-    initialRoute.tab === 'diagnostic' ? initialRoute.lessonId : undefined
+    initialRoute.tab === 'diagnostic' && initialRoute.lessonId
+      ? parseCanonicalLessonId(initialRoute.lessonId, initialBookId).canonicalLessonId
+      : undefined
   );
   const [studyFocusMode, setStudyFocusMode] = useState(false);
 
@@ -135,11 +200,24 @@ export function App() {
   const hasAppliedThemeRef = useRef(false);
   const themeTimerRef = useRef<number | null>(null);
   const coordinatorRef = useRef<SyncCoordinator | null>(null);
+  const bootResolvedRef = useRef(false);
+  const prevSettledOwnerRef = useRef<string | null>(null);
+  const userNavigatedRef = useRef(false);
+  const chooserReturnScopeRef = useRef<string | null>(null);
+  const accountAdoptOpenRef = useRef(false);
+  accountAdoptOpenRef.current = Boolean(accountAdoptPrompt);
+  const hadAccountAdoptPromptRef = useRef(false);
+  if (accountAdoptPrompt) hadAccountAdoptPromptRef.current = true;
+
+  const ownerScope = getBookPreferenceOwnerScope(accountAdoptPrompt ? null : syncState.userId);
+  const ownerScopeRef = useRef(ownerScope);
+  ownerScopeRef.current = ownerScope;
 
   // Latest route state ref so stabilized callbacks never recreate on state transitions (F-01)
   const routeRef = useRef({
-    bookId,
+    bookId: activeBookId,
     lessonId,
+    lessonMode,
     quizId,
     quizBook,
     hanziChar,
@@ -149,8 +227,9 @@ export function App() {
     reviewId,
   });
   routeRef.current = {
-    bookId,
+    bookId: activeBookId,
     lessonId,
+    lessonMode,
     quizId,
     quizBook,
     hanziChar,
@@ -228,6 +307,10 @@ export function App() {
   const initStudio = useCallback(async () => {
     setStartupError(null);
     try {
+      if (!db.isOpen()) {
+        db.close();
+        await db.open();
+      }
       const migration = await ensureSeeded();
       setQuarantinedIds(migration.quarantinedIds);
       await readDataFromDb();
@@ -235,6 +318,7 @@ export function App() {
       setStoragePersisted(persisted);
       setReady(true);
     } catch (err) {
+      db.close();
       setStartupError(
         err instanceof Error
           ? err.message
@@ -296,6 +380,11 @@ export function App() {
     }
   }, [accountAdoptPrompt, adoptingAccount]);
 
+  const persistBookPref = useCallback((nextBook: BookId, nextLessonNumber?: number) => {
+    if (accountAdoptOpenRef.current) return;
+    updateActiveBookPreference(ownerScopeRef.current, nextBook, nextLessonNumber);
+  }, []);
+
   const handleStartFreshFromCloud = useCallback(async () => {
     if (!accountAdoptPrompt || adoptingAccount) return;
     setAdoptingAccount(true);
@@ -315,10 +404,14 @@ export function App() {
   // Listen for Supabase session & browser online/offline transitions
   useEffect(() => {
     let active = true;
-    void getSupabaseSession().then((sess) => {
-      if (!active || !sess) return;
-      void activateCloudSession(sess.user.id, sess.user.email ?? sess.user.id);
-    });
+    void getSupabaseSession()
+      .then((sess) => {
+        if (!active || !sess) return;
+        return activateCloudSession(sess.user.id, sess.user.email ?? sess.user.id);
+      })
+      .finally(() => {
+        if (active) setAuthChecked(true);
+      });
     const unsubscribe = onSupabaseAuthChange((sess) => {
       if (!active) return;
       if (sess) {
@@ -342,40 +435,272 @@ export function App() {
     };
   }, [activateCloudSession]);
 
+  // One-time boot book resolution after IndexedDB and initial auth check settle.
+  // Never writes preferences while accountAdoptPrompt is open; never overrides explicit routes.
+  useEffect(() => {
+    if (!ready || !authChecked || bootResolvedRef.current || accountAdoptPrompt) return;
+    bootResolvedRef.current = true;
+
+    if (userNavigatedRef.current) return;
+
+    if (hadAccountAdoptPromptRef.current) {
+      hadAccountAdoptPromptRef.current = false;
+      prevSettledOwnerRef.current = ownerScope;
+      const pref = readBookPreference(ownerScope);
+      if (pref) {
+        const targetLesson = pref.lastLessonByBook[pref.activeBook] ?? 1;
+        setActiveBookId(pref.activeBook);
+        setQuizBook(getBookNumberFromId(pref.activeBook));
+        setLessonId(getCanonicalLessonId(pref.activeBook, targetLesson));
+        setActiveTab('dashboard');
+        setInvalidRouteNotice(false);
+        pushRouteUrl({ tab: 'dashboard', bookId: pref.activeBook }, true);
+      } else {
+        setActiveBookId(DEFAULT_BOOK_ID);
+        setQuizBook(getBookNumberFromId(DEFAULT_BOOK_ID));
+        setLessonId(getCanonicalLessonId(DEFAULT_BOOK_ID, 1));
+        setActiveTab('books');
+        setChooserMeta({ reason: 'clean' });
+        setInvalidRouteNotice(false);
+        pushRouteUrl({ tab: 'books', bookId: DEFAULT_BOOK_ID }, true);
+      }
+      return;
+    }
+
+    if (initialResolution.invalidRoute) {
+      setActiveTab('books');
+      setChooserMeta({ reason: 'clean' });
+      setInvalidRouteNotice(true);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', '/books');
+      }
+      return;
+    }
+
+    if (initialResolution.wasLegacyAlias && typeof window !== 'undefined') {
+      window.history.replaceState(null, '', initialResolution.canonicalPath);
+    }
+
+    if (!initialResolution.isEntryRoot) {
+      const { route, explicitBook } = initialResolution;
+      if (route.tab === 'dashboard' || route.tab === 'review' || route.tab === 'books') {
+        const pref = readBookPreference(ownerScope);
+        const book = explicitBook && isValidBookId(route.bookId) ? route.bookId : pref?.activeBook;
+        if (book) {
+          setActiveBookId(book);
+          setQuizBook(getBookNumberFromId(book));
+          setLessonId(getCanonicalLessonId(book, pref?.lastLessonByBook[book] ?? 1));
+        } else if (route.tab === 'books') {
+          setChooserMeta({ reason: 'clean' });
+        }
+      }
+      if (
+        (initialResolution.explicitBook || initialResolution.wasLegacyAlias) &&
+        isValidBookId(initialResolution.route.bookId)
+      ) {
+        const parsedLesson = parseCanonicalLessonId(
+          initialResolution.route.lessonId || 'lesson-1',
+          initialResolution.route.bookId
+        );
+        persistBookPref(
+          initialResolution.route.bookId,
+          initialResolution.route.lessonId ? parsedLesson.lessonNumber : undefined
+        );
+      }
+      return;
+    }
+
+    const resolved = resolveBootBookContext({
+      pathname: initialLocation.pathname,
+      search: initialLocation.search,
+      ownerScope,
+      records,
+      logs,
+      quizAttempts,
+      zaojuEntries,
+      prereqs,
+    });
+
+    if (resolved.kind === 'chooser') {
+      setActiveTab('books');
+      setChooserMeta({ suggestedBook: resolved.suggestedBook, reason: resolved.reason });
+      return;
+    }
+
+    const nextLessonNum = resolved.lessonNumber ?? 1;
+    setActiveBookId(resolved.bookId);
+    setQuizBook(getBookNumberFromId(resolved.bookId));
+    setLessonId(getCanonicalLessonId(resolved.bookId, nextLessonNum));
+    setActiveTab('dashboard');
+    setInvalidRouteNotice(false);
+  }, [
+    ready,
+    authChecked,
+    accountAdoptPrompt,
+    initialResolution,
+    initialLocation,
+    ownerScope,
+    records,
+    logs,
+    quizAttempts,
+    zaojuEntries,
+    prereqs,
+    persistBookPref,
+    pushRouteUrl,
+  ]);
+
+  // Isolate device-local book preference when the settled account owner changes.
+  useEffect(() => {
+    const settledOwnerScope = accountAdoptPrompt
+      ? null
+      : getBookPreferenceOwnerScope(syncState.userId);
+    if (!ready || !authChecked || !bootResolvedRef.current || settledOwnerScope === null) {
+      return;
+    }
+    if (prevSettledOwnerRef.current === null) {
+      prevSettledOwnerRef.current = settledOwnerScope;
+      return;
+    }
+    if (prevSettledOwnerRef.current === settledOwnerScope) {
+      return;
+    }
+    prevSettledOwnerRef.current = settledOwnerScope;
+    chooserReturnScopeRef.current = null;
+    userNavigatedRef.current = false;
+    stopAllAudio();
+    setQuizId(undefined);
+    setHanziChar(undefined);
+    setLessonMode(undefined);
+    setDiagnosticLessonFilter(undefined);
+    setDiagnosticReturnLessonId(undefined);
+    setStudyFocusMode(false);
+    setInvalidRouteNotice(false);
+    const pref = readBookPreference(settledOwnerScope);
+    if (pref) {
+      const targetLesson = pref.lastLessonByBook[pref.activeBook] ?? 1;
+      setActiveBookId(pref.activeBook);
+      setQuizBook(getBookNumberFromId(pref.activeBook));
+      setLessonId(getCanonicalLessonId(pref.activeBook, targetLesson));
+      setActiveTab('dashboard');
+      pushRouteUrl({ tab: 'dashboard', bookId: pref.activeBook }, true);
+    } else {
+      setActiveBookId(DEFAULT_BOOK_ID);
+      setQuizBook(getBookNumberFromId(DEFAULT_BOOK_ID));
+      setLessonId(getCanonicalLessonId(DEFAULT_BOOK_ID, 1));
+      setActiveTab('books');
+      setChooserMeta({ reason: 'clean' });
+      pushRouteUrl({ tab: 'books', bookId: DEFAULT_BOOK_ID }, true);
+    }
+  }, [ready, authChecked, accountAdoptPrompt, syncState.userId, pushRouteUrl]);
+
   // Sync browser Back/Forward history navigation
   useEffect(() => {
     const onPopState = () => {
-      const parsed = parseAppRoute(window.location.pathname, window.location.search);
-      setBookId(parsed.bookId || DEFAULT_BOOK_ID);
+      userNavigatedRef.current = true;
+      if (chooserReturnScopeRef.current === ownerScopeRef.current) {
+        chooserReturnScopeRef.current = null;
+        requestAnimationFrame(() => {
+          const triggers = document.querySelectorAll<HTMLButtonElement>(
+            'button[aria-label^="Switch book (currently"], button[aria-label^="Switch textbook (currently"]'
+          );
+          Array.from(triggers).find((button) => button.offsetHeight)?.focus({ preventScroll: true });
+        });
+      }
+      const resolved = resolveCanonicalRoute(window.location.pathname, window.location.search);
+      const parsed = resolved.route;
+      if (resolved.invalidRoute) {
+        setActiveTab('books');
+        setChooserMeta({ reason: 'clean' });
+        setInvalidRouteNotice(true);
+        setStudyFocusMode(false);
+        return;
+      }
+      const pref = readBookPreference(ownerScopeRef.current);
+      if (resolved.isEntryRoot) {
+        setInvalidRouteNotice(false);
+        setLessonMode(undefined);
+        setQuizId(undefined);
+        setHanziChar(undefined);
+        setDiagnosticLessonFilter(undefined);
+        setStudyFocusMode(false);
+        if (pref) {
+          setActiveBookId(pref.activeBook);
+          setActiveTab('dashboard');
+          setLessonId(getCanonicalLessonId(pref.activeBook, pref.lastLessonByBook[pref.activeBook] ?? 1));
+          setQuizBook(getBookNumberFromId(pref.activeBook));
+        } else {
+          setActiveBookId(DEFAULT_BOOK_ID);
+          setActiveTab('books');
+          setChooserMeta({ reason: 'clean' });
+          setLessonId(getCanonicalLessonId(DEFAULT_BOOK_ID, 1));
+          setQuizBook(getBookNumberFromId(DEFAULT_BOOK_ID));
+        }
+        return;
+      }
+      const isGlobal =
+        !resolved.explicitBook &&
+        (parsed.tab === 'review' || parsed.tab === 'books' || parsed.tab === 'diagnostic');
+      const nextBook = isGlobal
+        ? pref?.activeBook ?? routeRef.current.bookId
+        : isValidBookId(parsed.bookId) ? parsed.bookId : DEFAULT_BOOK_ID;
+      setInvalidRouteNotice(false);
+      setActiveBookId(nextBook);
       setActiveTab(parsed.tab);
-      if (parsed.lessonId) setLessonId(parsed.lessonId);
+      if (parsed.tab === 'books') {
+        setChooserMeta({ reason: 'switch' });
+      }
+      if (parsed.lessonId) {
+        setLessonId(parseCanonicalLessonId(parsed.lessonId, nextBook).canonicalLessonId);
+      } else {
+        setLessonId(getCanonicalLessonId(nextBook, pref?.lastLessonByBook[nextBook] ?? 1));
+      }
+      if (
+        !isGlobal &&
+        parsed.tab !== 'books' &&
+        isValidBookId(parsed.bookId) &&
+        (resolved.explicitBook || resolved.wasLegacyAlias)
+      ) {
+        const restoredLessonNum = parsed.lessonId
+          ? parseCanonicalLessonId(parsed.lessonId, nextBook).lessonNumber
+          : (pref?.lastLessonByBook[nextBook] ?? 1);
+        persistBookPref(nextBook, restoredLessonNum);
+      }
+      setLessonMode(parsed.lessonMode);
       setQuizId(parsed.tab === 'quiz' ? parsed.quizId : undefined);
-      if (parsed.tab === 'quiz') setQuizBook(parsed.quizBook ?? 5);
+      if (parsed.tab === 'quiz') {
+        setQuizBook(parsed.quizBook ?? getBookNumberFromId(nextBook));
+      }
       setHanziChar(parsed.char);
       if (parsed.hanziMode) setHanziMode(parsed.hanziMode);
       if (parsed.hanziContrastSubTab) setHanziContrastSubTab(parsed.hanziContrastSubTab);
       if (parsed.workshopTab) setWorkshopTab(parsed.workshopTab);
       if (parsed.reviewId) setReviewId(parsed.reviewId);
-      setDiagnosticLessonFilter(parsed.tab === 'diagnostic' ? parsed.lessonId : undefined);
+      setDiagnosticLessonFilter(
+        parsed.tab === 'diagnostic' && parsed.lessonId
+          ? parseCanonicalLessonId(parsed.lessonId, nextBook).canonicalLessonId
+          : undefined
+      );
       setStudyFocusMode(false);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [persistBookPref]);
 
-  // Normalize unknown or removed routes (e.g. /research) back to '/' without touching auth callbacks
+  // Only dismiss a chooser opened in this tab by this owner. Direct visits have no return target.
   useEffect(() => {
-    if (
-      typeof window !== 'undefined' &&
-      initialRoute.tab === 'dashboard' &&
-      initialRoute.bookId === DEFAULT_BOOK_ID &&
-      window.location.pathname !== '/' &&
-      !window.location.search &&
-      !window.location.hash
-    ) {
-      window.history.replaceState(null, '', '/');
+    if (activeTab !== 'books' || chooserReturnScopeRef.current !== ownerScope) {
+      chooserReturnScopeRef.current = null;
+      return;
     }
-  }, [initialRoute]);
+    if (accountAdoptPrompt) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      window.history.back();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [activeTab, ownerScope, accountAdoptPrompt]);
 
   // Apply light/dark theme class to <html> and sync browser theme-color meta
   useEffect(() => {
@@ -412,19 +737,31 @@ export function App() {
   }, [settings.theme, ready]);
 
   // Refresh queue clock on visibility return, midnight rollover, and upcoming learning step due time
+  const queueConfig = useMemo(
+    () => ({
+      newPerDay: settings.newPerDay,
+      maxReviewsPerDay: settings.maxReviewsPerDay,
+      desiredRetention: settings.desiredRetention,
+    }),
+    [settings.newPerDay, settings.maxReviewsPerDay, settings.desiredRetention]
+  );
+
   const queueInfo = useMemo(
+    () => buildDailyQueue(records, queueConfig, new Date(clockNowMs), isPlayableLexeme),
+    [records, queueConfig, clockNowMs]
+  );
+
+  const reviewSummary = useMemo(
     () =>
-      buildDailyQueue(
+      buildGlobalReviewSummary({
         records,
-        {
-          newPerDay: settings.newPerDay,
-          maxReviewsPerDay: settings.maxReviewsPerDay,
-          desiredRetention: settings.desiredRetention,
-        },
-        new Date(clockNowMs),
-        isPlayableLexeme
-      ),
-    [records, settings.newPerDay, settings.maxReviewsPerDay, settings.desiredRetention, clockNowMs]
+        logs,
+        config: queueConfig,
+        now: new Date(clockNowMs),
+        isPlayable: isPlayableLexeme,
+        isWritable: isWritableLexeme,
+      }),
+    [records, logs, queueConfig, clockNowMs]
   );
 
   useEffect(() => {
@@ -435,7 +772,7 @@ export function App() {
     };
     document.addEventListener('visibilitychange', onVisibility);
 
-    // Wake up either when next same-day learning step is due or at local midnight
+    // Wake up either when next same-day learning step (recognition or writing) is due or at local midnight
     const now = new Date();
     const nextMidnight = new Date(
       now.getFullYear(),
@@ -445,8 +782,10 @@ export function App() {
       0,
       2
     ).getTime();
-    const nextStepMs = queueInfo.nextDueAt ? Date.parse(queueInfo.nextDueAt) : Number.POSITIVE_INFINITY;
-    const wakeAt = Math.min(nextMidnight, Number.isFinite(nextStepMs) ? nextStepMs + 500 : nextMidnight);
+    const wakeAt =
+      reviewSummary.futureNextDueAt !== null
+        ? Math.min(nextMidnight, reviewSummary.futureNextDueAt + 500)
+        : nextMidnight;
     const delay = Math.max(1000, Math.min(wakeAt - Date.now(), 6 * 60 * 60 * 1000));
     const timer = window.setTimeout(bump, delay);
 
@@ -454,7 +793,7 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearTimeout(timer);
     };
-  }, [queueInfo.nextDueAt, clockNowMs]);
+  }, [reviewSummary.futureNextDueAt, clockNowMs]);
 
   const handleUpdateSettings = useCallback(async (partial: Partial<AppSettings>) => {
     const updated = await saveSettings(partial);
@@ -469,26 +808,180 @@ export function App() {
   }, []);
 
   const handleEnrollLesson = useCallback(
-    async (id: string) => {
-      await enrollLessonIntoFsrs(id);
-      await refreshData();
+    async (id: string): Promise<EnrollmentOutcome> => {
+      try {
+        const added = await enrollLessonIntoFsrs(id);
+        await refreshData();
+        if (added > 0) {
+          return { status: 'added', added };
+        }
+        const parsed = parseCanonicalLessonId(id, routeRef.current.bookId);
+        const ctx = getLessonStudyContext(parsed.bookId, parsed.lessonNumber);
+        if (ctx.enrollableLexemeIds.length === 0) {
+          return {
+            status: 'unavailable',
+            added: 0,
+            error: 'No enrollable cards are available for this lesson yet.',
+          };
+        }
+        return { status: 'already-enrolled', added: 0 };
+      } catch (err) {
+        return {
+          status: 'error',
+          added: 0,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Could not enroll this lesson. Please try again.',
+        };
+      }
     },
     [refreshData]
   );
 
   const handleEnrollUnit = useCallback(
-    async (unitNumber: number) => {
-      await enrollUnitIntoFsrs(unitNumber);
-      await refreshData();
+    async (unitNumber: number, bookId?: BookId): Promise<EnrollmentOutcome> => {
+      const targetBookId = bookId ?? routeRef.current.bookId;
+      const clampedUnit = Math.min(
+        4,
+        Math.max(1, Math.floor(unitNumber))
+      ) as StudyUnitNumber;
+      try {
+        const added = await enrollBookUnitWith(
+          targetBookId,
+          clampedUnit,
+          enrollLessonIntoFsrs
+        );
+        await refreshData();
+        if (added > 0) {
+          return { status: 'added', added };
+        }
+        const unitSummary = getBookUnitSummaries(targetBookId)[clampedUnit - 1];
+        const totalEnrollable =
+          unitSummary?.lessons.reduce(
+            (sum, l) => sum + l.enrollableLexemeIds.length,
+            0
+          ) ?? 0;
+        if (totalEnrollable === 0) {
+          return {
+            status: 'unavailable',
+            added: 0,
+            error: 'No enrollable cards are available for this unit yet.',
+          };
+        }
+        return { status: 'already-enrolled', added: 0 };
+      } catch (err) {
+        return {
+          status: 'error',
+          added: 0,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Could not enroll this unit. Please try again.',
+        };
+      }
     },
     [refreshData]
   );
+
+  const handleFoundationEnrollLesson = useCallback(
+    async (id: string): Promise<number> => {
+      const outcome = await handleEnrollLesson(id);
+      if (outcome.status === 'error') {
+        throw new Error(outcome.error || 'Could not enroll lesson.');
+      }
+      return outcome.added;
+    },
+    [handleEnrollLesson]
+  );
+
+  const handleSwitchBook = useCallback(
+    (
+      nextBookId: BookId,
+      opts?: {
+        tab?: NavTab;
+        lessonNumber?: number;
+        mode?: 'reader' | 'listen';
+        quizId?: string;
+      }
+    ) => {
+      userNavigatedRef.current = true;
+      stopAllAudio();
+      if (pendingScrollTimerRef.current !== null) {
+        window.clearTimeout(pendingScrollTimerRef.current);
+        pendingScrollTimerRef.current = null;
+      }
+
+      const pref = readBookPreference(ownerScopeRef.current);
+      const targetLessonNumber = opts?.lessonNumber ?? pref?.lastLessonByBook[nextBookId] ?? 1;
+      const nextCanonicalLessonId = getCanonicalLessonId(nextBookId, targetLessonNumber);
+      const nextTab: NavTab = opts?.tab ?? 'dashboard';
+      const nextQuizBook = getBookNumberFromId(nextBookId);
+      const nextQuizId = nextTab === 'quiz' ? opts?.quizId : undefined;
+
+      persistBookPref(nextBookId, targetLessonNumber);
+
+      setActiveBookId(nextBookId);
+      setLessonId(nextCanonicalLessonId);
+      setLessonMode(opts?.mode);
+      setQuizBook(nextQuizBook);
+      setQuizId(nextQuizId);
+      setHanziChar(undefined);
+      setHanziMode('lesson');
+      setDiagnosticLessonFilter(undefined);
+      setDiagnosticReturnLessonId(undefined);
+      setInvalidRouteNotice(false);
+      setStudyFocusMode(false);
+      setActiveTab(nextTab);
+
+      pushRouteUrl({
+        tab: nextTab,
+        bookId: nextBookId,
+        lessonId:
+          nextTab === 'reader' || nextTab === 'hanzi' ? nextCanonicalLessonId : undefined,
+        lessonMode: nextTab === 'reader' ? opts?.mode : undefined,
+        quizId: nextQuizId,
+        quizBook: nextTab === 'quiz' && !nextQuizId ? nextQuizBook : undefined,
+      });
+
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        const mainEl = document.getElementById('studio-main');
+        mainEl?.focus({ preventScroll: true });
+      }
+    },
+    [persistBookPref, pushRouteUrl]
+  );
+
+  const handleOpenBookChooser = useCallback(() => {
+    userNavigatedRef.current = true;
+    if (window.location.pathname !== '/books') chooserReturnScopeRef.current = ownerScopeRef.current;
+    stopAllAudio();
+    setChooserMeta({ reason: 'switch' });
+    setInvalidRouteNotice(false);
+    setStudyFocusMode(false);
+    setActiveTab('books');
+    pushRouteUrl({ tab: 'books', bookId: routeRef.current.bookId });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      const mainEl = document.getElementById('studio-main');
+      mainEl?.focus({ preventScroll: true });
+    }
+  }, [pushRouteUrl]);
+
+  const handleOpenSettingsFromChooser = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('zhongwen5-open-sync-settings'));
+    }
+  }, []);
 
   const handleNavigate = useCallback(
     (
       tab: NavTab,
       opts?: {
+        bookId?: BookId;
         lessonId?: string;
+        lessonMode?: 'reader' | 'listen';
         char?: string;
         workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
         reviewId?: UnitReviewData['id'];
@@ -500,12 +993,33 @@ export function App() {
         scrollToId?: string;
       }
     ) => {
+      userNavigatedRef.current = true;
       if (pendingScrollTimerRef.current !== null) {
         window.clearTimeout(pendingScrollTimerRef.current);
         pendingScrollTimerRef.current = null;
       }
       const cur = routeRef.current;
-      const nextLessonId = opts?.lessonId ?? cur.lessonId;
+      const quizOwner = opts?.quizId ? resolveQuizBook(opts.quizId) : null;
+      const nextBookId: BookId =
+        opts?.bookId ??
+        (quizOwner && tab === 'quiz'
+          ? quizOwner
+          : tab === 'quiz' && opts?.quizBook
+            ? getBookIdFromNumber(opts.quizBook)
+            : cur.bookId);
+      const parsedLesson = opts?.lessonId
+        ? parseCanonicalLessonId(opts.lessonId, nextBookId)
+        : nextBookId !== cur.bookId
+          ? parseCanonicalLessonId(
+              getCanonicalLessonId(
+                nextBookId,
+                readBookPreference(ownerScopeRef.current)?.lastLessonByBook[nextBookId] ?? 1
+              ),
+              nextBookId
+            )
+          : parseCanonicalLessonId(cur.lessonId, nextBookId);
+      const nextLessonId = parsedLesson.canonicalLessonId;
+      const nextLessonMode = tab === 'reader' ? opts?.lessonMode : undefined;
       const nextChar =
         opts?.char !== undefined ? opts.char : opts?.lessonId ? undefined : cur.hanziChar;
       const nextHanziMode =
@@ -515,9 +1029,18 @@ export function App() {
       const nextReviewId = opts?.reviewId ?? cur.reviewId;
       const nextQuizId =
         opts?.quizId !== undefined ? opts.quizId : tab === 'quiz' ? undefined : cur.quizId;
-      const nextQuizBook = opts?.quizBook ?? (tab === 'quiz' && !opts?.quizId ? 5 : cur.quizBook);
+      const nextQuizBook =
+        opts?.quizBook ??
+        (quizOwner ? getBookNumberFromId(quizOwner) : getBookNumberFromId(nextBookId));
 
-      if (opts?.lessonId) setLessonId(nextLessonId);
+      if (nextBookId !== cur.bookId) {
+        setActiveBookId(nextBookId);
+        persistBookPref(nextBookId, parsedLesson.lessonNumber);
+      } else if (opts?.lessonId) {
+        persistBookPref(nextBookId, parsedLesson.lessonNumber);
+      }
+      if (opts?.lessonId || nextBookId !== cur.bookId) setLessonId(nextLessonId);
+      setLessonMode(nextLessonMode);
       setHanziChar(nextChar);
       setHanziMode(nextHanziMode);
       setHanziContrastSubTab(nextContrastSub);
@@ -526,9 +1049,16 @@ export function App() {
       setQuizId(tab === 'quiz' ? nextQuizId : undefined);
       if (tab === 'quiz') setQuizBook(nextQuizBook);
       if (tab === 'diagnostic') {
-        setDiagnosticLessonFilter(opts?.diagnosticLessonId);
-        setDiagnosticReturnLessonId(opts?.diagnosticLessonId);
+        const diagLesson = opts?.diagnosticLessonId
+          ? parseCanonicalLessonId(opts.diagnosticLessonId, nextBookId).canonicalLessonId
+          : undefined;
+        setDiagnosticLessonFilter(diagLesson);
+        setDiagnosticReturnLessonId(diagLesson);
       }
+      if (tab === 'books') {
+        setChooserMeta({ reason: 'switch' });
+      }
+      setInvalidRouteNotice(false);
       setActiveTab(tab);
       setStudyFocusMode(false);
 
@@ -550,8 +1080,14 @@ export function App() {
 
       pushRouteUrl({
         tab,
-        bookId: cur.bookId,
-        lessonId: tab === 'diagnostic' ? opts?.diagnosticLessonId : nextLessonId,
+        bookId: nextBookId,
+        lessonId:
+          tab === 'diagnostic'
+            ? opts?.diagnosticLessonId
+              ? parseCanonicalLessonId(opts.diagnosticLessonId, nextBookId).canonicalLessonId
+              : undefined
+            : nextLessonId,
+        lessonMode: nextLessonMode,
         char: nextChar,
         hanziMode: nextHanziMode,
         hanziContrastSubTab: nextContrastSub,
@@ -591,7 +1127,7 @@ export function App() {
         mainEl?.focus({ preventScroll: true });
       }
     },
-    [pushRouteUrl, recordStudyLocation]
+    [persistBookPref, pushRouteUrl, recordStudyLocation]
   );
 
   const handleSelectTab = useCallback(
@@ -604,16 +1140,81 @@ export function App() {
   // Stabilized child callbacks (F-01: never recreate on unrelated App rerenders)
   const handleReaderLessonChange = useCallback(
     (id: string) => {
-      setLessonId(id);
-      pushRouteUrl({ tab: 'reader', bookId: routeRef.current.bookId, lessonId: id });
-      recordStudyLocation({ tab: 'reader', lessonId: id, updatedAt: new Date().toISOString() });
+      const cur = routeRef.current;
+      const parsed = parseCanonicalLessonId(id, cur.bookId);
+      setLessonId(parsed.canonicalLessonId);
+      persistBookPref(parsed.bookId, parsed.lessonNumber);
+      pushRouteUrl({
+        tab: 'reader',
+        bookId: parsed.bookId,
+        lessonId: parsed.canonicalLessonId,
+        lessonMode: cur.lessonMode,
+      });
+      recordStudyLocation({
+        tab: 'reader',
+        lessonId: parsed.canonicalLessonId,
+        updatedAt: new Date().toISOString(),
+      });
     },
-    [pushRouteUrl, recordStudyLocation]
+    [persistBookPref, pushRouteUrl, recordStudyLocation]
+  );
+
+  const handleFoundationLessonSelect = useCallback(
+    (num: number) => {
+      const cur = routeRef.current;
+      const nextCanonical = getCanonicalLessonId(cur.bookId, num);
+      stopAllAudio();
+      setLessonId(nextCanonical);
+      persistBookPref(cur.bookId, num);
+      pushRouteUrl({
+        tab: activeTab === 'hanzi' ? 'hanzi' : 'reader',
+        bookId: cur.bookId,
+        lessonId: nextCanonical,
+        lessonMode: cur.lessonMode,
+      });
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    [activeTab, persistBookPref, pushRouteUrl]
+  );
+
+  const handleFoundationModeChange = useCallback(
+    (mode: 'reader' | 'write' | 'listen' | 'quiz') => {
+      const cur = routeRef.current;
+      if (mode === 'write') {
+        setLessonMode(undefined);
+        setActiveTab('hanzi');
+        pushRouteUrl({
+          tab: 'hanzi',
+          bookId: cur.bookId,
+          lessonId: cur.lessonId,
+        });
+      } else if (mode === 'listen') {
+        setLessonMode('listen');
+        setActiveTab('reader');
+        pushRouteUrl({
+          tab: 'reader',
+          bookId: cur.bookId,
+          lessonId: cur.lessonId,
+          lessonMode: 'listen',
+        });
+      } else if (mode === 'reader') {
+        setLessonMode(undefined);
+        setActiveTab('reader');
+        pushRouteUrl({
+          tab: 'reader',
+          bookId: cur.bookId,
+          lessonId: cur.lessonId,
+        });
+      }
+    },
+    [pushRouteUrl]
   );
 
   const handleOpenInHanziLab = useCallback(
     (ch: string, lId: string) => {
-      handleNavigate('hanzi', { lessonId: lId, char: ch, hanziMode: 'lesson' });
+      handleNavigate('hanzi', { bookId: 'b5', lessonId: lId, char: ch, hanziMode: 'lesson' });
     },
     [handleNavigate]
   );
@@ -644,7 +1245,10 @@ export function App() {
       const nextCharVal = next.char !== undefined ? next.char : cur.hanziChar;
       const nextModeVal = next.mode ?? cur.hanziMode;
       const nextSubVal = next.contrastSubTab ?? cur.hanziContrastSubTab;
-      if (next.lessonId) setLessonId(nextLesson);
+      if (next.lessonId && nextLesson !== cur.lessonId) {
+        setLessonId(nextLesson);
+        persistBookPref(cur.bookId, parseCanonicalLessonId(nextLesson, cur.bookId).lessonNumber);
+      }
       if (next.char !== undefined) setHanziChar(nextCharVal);
       if (next.mode) setHanziMode(nextModeVal);
       if (next.contrastSubTab) setHanziContrastSubTab(nextSubVal);
@@ -665,40 +1269,58 @@ export function App() {
         });
       }
     },
-    [pushRouteUrl, recordStudyLocation]
+    [persistBookPref, pushRouteUrl, recordStudyLocation]
   );
 
   const handleQuizChange = useCallback(
     (id: string | undefined) => {
       const cur = routeRef.current;
+      const targetBook: BookId = (id ? resolveQuizBook(id) : null) ?? cur.bookId;
       setQuizId(id);
+      if (targetBook !== cur.bookId) {
+        const restoredLesson =
+          readBookPreference(ownerScopeRef.current)?.lastLessonByBook[targetBook] ?? 1;
+        setActiveBookId(targetBook);
+        setLessonId(getCanonicalLessonId(targetBook, restoredLesson));
+        setQuizBook(getBookNumberFromId(targetBook));
+        persistBookPref(targetBook, restoredLesson);
+      }
       pushRouteUrl({
         tab: 'quiz',
-        bookId: cur.bookId,
+        bookId: targetBook,
         quizId: id,
-        quizBook: id ? undefined : cur.quizBook,
+        quizBook: id ? undefined : getBookNumberFromId(targetBook),
       });
     },
-    [pushRouteUrl]
+    [persistBookPref, pushRouteUrl]
   );
 
   const handleQuizBookChange = useCallback(
     (b: 1 | 2 | 3 | 4 | 5) => {
-      const cur = routeRef.current;
+      const nextBookId = getBookIdFromNumber(b);
+      const restoredLesson =
+        readBookPreference(ownerScopeRef.current)?.lastLessonByBook[nextBookId] ?? 1;
+      setActiveBookId(nextBookId);
+      setLessonId(getCanonicalLessonId(nextBookId, restoredLesson));
       setQuizBook(b);
-      pushRouteUrl({ tab: 'quiz', bookId: cur.bookId, quizBook: b });
+      setQuizId(undefined);
+      persistBookPref(nextBookId, restoredLesson);
+      pushRouteUrl({ tab: 'quiz', bookId: nextBookId });
     },
-    [pushRouteUrl]
+    [persistBookPref, pushRouteUrl]
   );
 
   const handleOpenReader = useCallback(
-    (lId: string) => handleNavigate('reader', { lessonId: lId }),
+    (lId: string) => {
+      const parsed = parseCanonicalLessonId(lId, DEFAULT_BOOK_ID);
+      handleNavigate('reader', { bookId: parsed.bookId, lessonId: parsed.canonicalLessonId });
+    },
     [handleNavigate]
   );
 
   const handleOpenReview = useCallback(
     (revId: UnitReviewData['id']) =>
-      handleNavigate('workshop', { workshopTab: 'reviews', reviewId: revId }),
+      handleNavigate('workshop', { bookId: 'b5', workshopTab: 'reviews', reviewId: revId }),
     [handleNavigate]
   );
 
@@ -713,7 +1335,10 @@ export function App() {
       const nextL = next.lessonId ?? cur.lessonId;
       const nextRev = next.reviewId ?? cur.reviewId;
       if (next.subTab) setWorkshopTab(nextSub);
-      if (next.lessonId) setLessonId(nextL);
+      if (next.lessonId && nextL !== cur.lessonId) {
+        setLessonId(nextL);
+        persistBookPref(cur.bookId, parseCanonicalLessonId(nextL, cur.bookId).lessonNumber);
+      }
       if (next.reviewId) setReviewId(nextRev);
       pushRouteUrl({
         tab: 'workshop',
@@ -730,7 +1355,7 @@ export function App() {
         });
       }
     },
-    [pushRouteUrl, recordStudyLocation]
+    [persistBookPref, pushRouteUrl, recordStudyLocation]
   );
 
   const handleOpenReviewQuiz = useCallback(
@@ -739,8 +1364,8 @@ export function App() {
   );
 
   const handleOpenQuizBook = useCallback(
-    (b: 1 | 2 | 3 | 4) => handleNavigate('quiz', { quizBook: b }),
-    [handleNavigate]
+    (b: 1 | 2 | 3 | 4) => handleSwitchBook(getBookIdFromNumber(b), { tab: 'quiz' }),
+    [handleSwitchBook]
   );
 
   const handleCloudSyncNow = useCallback(() => {
@@ -762,6 +1387,15 @@ export function App() {
   const activeZaojuEntries = useMemo(
     () => zaojuEntries.filter((e) => !e.deletedAt),
     [zaojuEntries]
+  );
+
+  const handleOpenPlacement = useCallback(() => {
+    handleNavigate('diagnostic');
+  }, [handleNavigate]);
+
+  const parsedActiveLesson = useMemo(
+    () => parseCanonicalLessonId(lessonId, activeBookId),
+    [lessonId, activeBookId]
   );
 
   if (startupError) {
@@ -803,17 +1437,25 @@ export function App() {
   if (!ready) {
     return (
       <div className="app-shell flex items-center justify-center bg-[var(--bg)] text-[var(--ink-muted)] text-sm">
-        Initializing Zhongwen Book 5 Studio...
+        Initializing Zhongwen Studio...
       </div>
     );
   }
 
+  const activeBookNumber = getBookNumberFromId(activeBookId);
+  const activeBookMeta = getBookVolumeMeta(activeBookNumber);
+  const isFoundationActive = isFoundationBook(activeBookId);
+
   return (
     <Layout
       activeTab={activeTab}
+      activeBookId={activeBookId}
+      activeLessonId={lessonId}
+      showActiveBookBadge={activeTab !== 'books'}
+      onOpenBookChooser={handleOpenBookChooser}
       onNavigate={handleNavigate}
       onSelectTab={handleSelectTab}
-      dueCount={queueInfo.queue.length}
+      dueCount={reviewSummary.totalDueNow}
       settings={settings}
       onUpdateSettings={handleUpdateSettings}
       onBackupRestored={refreshData}
@@ -829,17 +1471,43 @@ export function App() {
       hideMobileNav={studyFocusMode}
       immersiveMode={studyFocusMode}
     >
-      <AppErrorBoundary resetKey={`${activeTab}:${lessonId}:${quizId ?? ''}`} onReturnHome={handleReturnHome}>
+      <AppErrorBoundary
+        resetKey={`${activeTab}:${activeBookId}:${lessonId}:${quizId ?? ''}`}
+        onReturnHome={handleReturnHome}
+      >
         <Suspense fallback={<PageLoadingFallback />}>
-          {activeTab === 'dashboard' && (
-            <Dashboard
+          {activeTab === 'books' && (
+            <BookSelectionPage
+              currentBookId={chooserMeta.reason === 'switch' ? activeBookId : undefined}
+              suggestedBook={chooserMeta.suggestedBook}
+              reason={chooserMeta.reason}
+              invalidRouteNotice={invalidRouteNotice}
               records={records}
               prereqs={prereqs}
               logs={logs}
               quizAttempts={quizAttempts}
+              settings={settings}
+              onSelectBook={(nextBookId) => handleSwitchBook(nextBookId, { tab: 'dashboard' })}
+              onOpenPlacement={handleOpenPlacement}
+              onOpenSettings={handleOpenSettingsFromChooser}
+            />
+          )}
+
+          {activeTab === 'dashboard' && (
+            <Dashboard
+              activeBookId={activeBookId}
+              activeLessonNumber={parsedActiveLesson.lessonNumber}
+              records={records}
+              prereqs={prereqs}
+              logs={logs}
+              quizAttempts={quizAttempts}
+              zaojuEntries={activeZaojuEntries}
               queueInfo={queueInfo}
+              reviewSummary={reviewSummary}
               settings={settings}
               onNavigate={handleNavigate}
+              onSwitchBook={handleSwitchBook}
+              onOpenBookChooser={handleOpenBookChooser}
               onEnrollLesson={handleEnrollLesson}
               onEnrollUnit={handleEnrollUnit}
               onRefreshData={refreshData}
@@ -854,46 +1522,106 @@ export function App() {
             />
           )}
 
-          {activeTab === 'reader' && (
-            <ReaderPage
-              initialLessonId={lessonId}
-              records={records}
-              prereqs={prereqs}
-              settings={settings}
-              onUpdateSettings={handleUpdateSettings}
-              onRefreshData={refreshData}
-              onLessonChange={handleReaderLessonChange}
-              onOpenInHanziLab={handleOpenInHanziLab}
-              onOpenQuiz={handleOpenLessonQuiz}
-              onOpenDiagnostic={handleOpenDiagnosticForLesson}
-            />
-          )}
+          {activeTab === 'reader' &&
+            (isFoundationActive ? (
+              <FoundationLessonPage
+                bookId={activeBookId as Exclude<BookId, 'b5'>}
+                lessonNumber={parsedActiveLesson.lessonNumber}
+                initialMode={lessonMode === 'listen' ? 'listen' : 'reader'}
+                records={records}
+                logs={logs}
+                quizAttempts={quizAttempts}
+                settings={settings}
+                onSelectLesson={handleFoundationLessonSelect}
+                onOpenInHanziLab={handleOpenInHanziLab}
+                onModeChange={handleFoundationModeChange}
+                onOpenQuiz={handleOpenLessonQuiz}
+                onOpenDiagnostic={handleOpenDiagnosticForLesson}
+                onOpenBookChooser={handleOpenBookChooser}
+                onEnrollLesson={handleFoundationEnrollLesson}
+                onRefreshData={refreshData}
+                onSwitchToNextBook={(nextBookId) =>
+                  handleSwitchBook(nextBookId, { tab: 'reader', lessonNumber: 1 })
+                }
+              />
+            ) : (
+              <ReaderPage
+                initialLessonId={lessonId}
+                records={records}
+                logs={logs}
+                prereqs={prereqs}
+                settings={settings}
+                onUpdateSettings={handleUpdateSettings}
+                onRefreshData={refreshData}
+                onLessonChange={handleReaderLessonChange}
+                onOpenInHanziLab={handleOpenInHanziLab}
+                onOpenHanziLab={(lId) => handleNavigate('hanzi', { lessonId: lId })}
+                onOpenWorkshop={(lId) =>
+                  handleNavigate('workshop', { lessonId: lId, workshopTab: 'zaoju' })
+                }
+                onOpenQuiz={handleOpenLessonQuiz}
+                onOpenFinalReview={() =>
+                  handleNavigate('quiz', { quizId: 'final-review' })
+                }
+                onOpenDiagnostic={handleOpenDiagnosticForLesson}
+              />
+            ))}
 
-          {activeTab === 'hanzi' && (
-            <HanziLabPage
-              initialLessonId={lessonId}
-              initialChar={hanziChar}
-              initialMode={hanziMode}
-              initialContrastSubTab={hanziContrastSubTab}
-              records={records}
-              prereqs={prereqs}
-              settings={settings}
-              zaojuEntries={zaojuEntries.filter((e) => !e.deletedAt)}
-              onRefreshData={refreshData}
-              onFocusModeChange={setStudyFocusMode}
-              onStateChange={handleHanziStateChange}
-            />
-          )}
+          {activeTab === 'hanzi' &&
+            (isFoundationActive ? (
+              <FoundationLessonPage
+                bookId={activeBookId as Exclude<BookId, 'b5'>}
+                lessonNumber={parsedActiveLesson.lessonNumber}
+                initialMode="write"
+                records={records}
+                logs={logs}
+                quizAttempts={quizAttempts}
+                settings={settings}
+                onSelectLesson={handleFoundationLessonSelect}
+                onOpenInHanziLab={handleOpenInHanziLab}
+                onModeChange={handleFoundationModeChange}
+                onOpenQuiz={handleOpenLessonQuiz}
+                onOpenDiagnostic={handleOpenDiagnosticForLesson}
+                onOpenBookChooser={handleOpenBookChooser}
+                onEnrollLesson={handleFoundationEnrollLesson}
+                onRefreshData={refreshData}
+                onSwitchToNextBook={(nextBookId) =>
+                  handleSwitchBook(nextBookId, { tab: 'reader', lessonNumber: 1 })
+                }
+              />
+            ) : (
+              <HanziLabPage
+                initialLessonId={lessonId}
+                initialChar={hanziChar}
+                initialMode={hanziMode}
+                initialContrastSubTab={hanziContrastSubTab}
+                records={records}
+                prereqs={prereqs}
+                settings={settings}
+                zaojuEntries={activeZaojuEntries}
+                onRefreshData={refreshData}
+                onFocusModeChange={setStudyFocusMode}
+                onOpenWorkshop={(lId) =>
+                  handleNavigate('workshop', { lessonId: lId, workshopTab: 'zaoju' })
+                }
+                onOpenQuiz={handleOpenReviewQuiz}
+                onStateChange={handleHanziStateChange}
+              />
+            ))}
 
           {activeTab === 'quiz' && (
             <QuizPage
               initialQuizId={quizId}
               initialBook={quizBook}
+              activeBookId={activeBookId}
               settings={settings}
               onRefreshData={refreshData}
               onQuizChange={handleQuizChange}
               onBookChange={handleQuizBookChange}
               onOpenReader={handleOpenReader}
+              onOpenLesson={(bId, lNum) =>
+                handleSwitchBook(bId, { tab: 'reader', lessonNumber: lNum })
+              }
               onOpenReview={handleOpenReview}
               onFocusModeChange={setStudyFocusMode}
             />
@@ -901,10 +1629,13 @@ export function App() {
 
           {activeTab === 'review' && (
             <ReviewPage
+              activeBookId={activeBookId}
               queueInfo={queueInfo}
+              reviewSummary={reviewSummary}
               records={records}
               zaojuEntries={activeZaojuEntries}
               settings={settings}
+              onOpenBookChooser={handleOpenBookChooser}
               onRefreshData={refreshData}
               onEnrollLesson={handleEnrollLesson}
               onEnrollUnit={handleEnrollUnit}
@@ -913,28 +1644,89 @@ export function App() {
             />
           )}
 
-          {activeTab === 'workshop' && (
-            <WorkshopPage
-              initialLessonId={lessonId}
-              initialSubTab={workshopTab}
-              initialReviewId={reviewId}
-              records={records}
-              settings={settings}
-              zaojuEntries={zaojuEntries}
-              onRefreshData={refreshData}
-              onStateChange={handleWorkshopStateChange}
-              onOpenQuiz={handleOpenReviewQuiz}
-            />
-          )}
+          {activeTab === 'workshop' &&
+            (isFoundationActive ? (
+              <section
+                aria-label="Workshop availability"
+                className="mx-auto max-w-2xl rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8 space-y-5 editorial-sheet"
+              >
+                <div className="flex items-start gap-3.5">
+                  <div
+                    className="w-10 h-10 shrink-0 rounded-[10px] border border-[var(--border)] bg-[var(--surface-muted)] flex items-center justify-center text-[var(--ink-secondary-text)]"
+                    aria-hidden="true"
+                  >
+                    <PenTool className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <p className="text-xs font-medium text-[var(--ink-muted)]">
+                      {activeBookMeta.titleEn} · Foundation volume
+                    </p>
+                    <h1 className="font-songti text-2xl font-semibold text-[var(--ink)] leading-snug">
+                      Workshop is part of Book 5 Full Studio
+                    </h1>
+                    <p className="text-sm text-[var(--ink-secondary-text)] leading-[var(--leading-body)]">
+                      The full <span lang="zh-Hans" className="font-songti">语法 · 造句</span> &amp;
+                      Speaking Workshop is authored for Book 5. For {activeBookMeta.titleEn}, use
+                      Lesson {parsedActiveLesson.lessonNumber} to read, write, listen, and take the
+                      official lesson quiz.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    leadingIcon={<BookOpen className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() =>
+                      handleNavigate('reader', {
+                        bookId: activeBookId,
+                        lessonId: parsedActiveLesson.canonicalLessonId,
+                      })
+                    }
+                  >
+                    Study {activeBookMeta.titleEn} Lesson {parsedActiveLesson.lessonNumber}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    trailingIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => handleSwitchBook('b5', { tab: 'workshop' })}
+                  >
+                    Switch to Book 5 Workshop
+                  </Button>
+                </div>
+              </section>
+            ) : (
+              <WorkshopPage
+                initialLessonId={lessonId}
+                initialSubTab={workshopTab}
+                initialReviewId={reviewId}
+                records={records}
+                settings={settings}
+                zaojuEntries={zaojuEntries}
+                onRefreshData={refreshData}
+                onStateChange={handleWorkshopStateChange}
+                onOpenQuiz={handleOpenReviewQuiz}
+                onOpenReviewQueue={() => handleNavigate('review')}
+              />
+            ))}
 
           {activeTab === 'diagnostic' && (
             <DiagnosticPage
+              activeBookId={activeBookId}
               prereqs={prereqs}
               settings={settings}
               onRefreshData={refreshData}
               initialLessonFilter={diagnosticLessonFilter}
               returnToLessonId={diagnosticReturnLessonId}
+              onSelectBook={(bId, lNum) =>
+                handleSwitchBook(bId, { tab: 'dashboard', lessonNumber: lNum ?? 1 })
+              }
               onReturnToLesson={handleOpenReader}
+              onReturnToBookLesson={(bId, lNum) =>
+                handleSwitchBook(bId, { tab: 'reader', lessonNumber: lNum })
+              }
               onOpenQuiz={handleOpenReviewQuiz}
               onOpenQuizBook={handleOpenQuizBook}
             />

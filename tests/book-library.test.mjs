@@ -96,6 +96,15 @@ test('BookCoverImage: lazy decoded 5:7 cover with skeleton fade-in and graceful 
   ]) {
     assert.ok(src.includes(needle), `BookCoverImage must include ${needle}`);
   }
+  for (const needle of [
+    'book-frame-stitched',
+    'stitched?: boolean',
+    'useStitchedFrame',
+    "stitched ?? size === 'card'",
+    'if (!useStitchedFrame) return cover;',
+  ]) {
+    assert.ok(src.includes(needle), `BookCoverImage must include ${needle}`);
+  }
   assert.ok(!src.includes('animate-pulse'), 'BookCoverImage must not use animate-pulse');
 });
 
@@ -131,6 +140,20 @@ test('BookSeriesShelf: cover cards with HSK badge, bottom-pinned CTA, thumbnail 
     shelf.includes('const ctaLabel = (progress?.completed ?? 0) > 0 ? \'Continue Learning\' : \'Start Learning\';'),
     'BookSeriesShelf CTA must switch on completed progress'
   );
+
+  for (const needle of [
+    "ctaMode?: 'generic' | 'volume'",
+    'suggestedBook?: ZhongwenBookNumber',
+    "ctaMode = 'generic'",
+    "ctaMode === 'volume'",
+    'Continue ${meta.titleEn}',
+    'Start ${meta.titleEn}',
+    'Suggested',
+    'suggestedBook === bookNum',
+    'isSuggested',
+  ]) {
+    assert.ok(shelf.includes(needle), `BookSeriesShelf must include ${needle}`);
+  }
 });
 
 test('Book cover caching configuration: Workbox /covers runtime cache & Vercel immutable headers', () => {

@@ -43,6 +43,7 @@ export const PRIMARY_MOBILE_TABS: ReadonlyArray<{
 export const MORE_MOBILE_TABS: readonly AppTab[] = ['quiz', 'workshop', 'diagnostic'];
 
 export function getDestinationTitle(tab: AppTab): string {
+  if (tab === 'books') return 'Choose Textbook';
   const item = STUDIO_NAV_ITEMS.find((n) => n.id === tab);
   return item?.label ?? 'Today';
 }

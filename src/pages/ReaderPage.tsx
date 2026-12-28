@@ -34,8 +34,10 @@ import {
   InlineNotice,
   ProgressLine,
   SegmentedControl,
+  StudyExpression,
 } from '../components/ui/index.ts';
 import {
+  BOOK5_UNITS,
   getHanziInLesson,
   getHanziLexemeId,
   getLessonById,
@@ -79,7 +81,7 @@ import {
   type PrereqStatusRecord,
   type ShadowingClipRecord,
 } from '../lib/db.ts';
-import type { StudyRecord } from '../lib/fsrs.ts';
+import type { ReviewLogEntry, StudyRecord } from '../lib/fsrs.ts';
 import {
   computeActiveTokenIndex,
   firstSpokenTokenIndex,
@@ -108,12 +110,16 @@ import type { HanziItem, Sentence, TextToken } from '../types/curriculum.ts';
 interface ReaderPageProps {
   initialLessonId?: string;
   records: StudyRecord[];
+  logs?: ReviewLogEntry[];
   prereqs: PrereqStatusRecord[];
   settings: AppSettings;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onRefreshData: () => void;
   onOpenInHanziLab: (char: string, lessonId: string) => void;
+  onOpenHanziLab?: (lessonId: string) => void;
+  onOpenWorkshop?: (lessonId: string) => void;
   onOpenQuiz?: (lessonId: string) => void;
+  onOpenFinalReview?: () => void;
   onOpenDiagnostic?: (lessonId: string) => void;
   onLessonChange?: (lessonId: string) => void;
 }
@@ -259,12 +265,16 @@ function IllustrationPlate({
 export function ReaderPage({
   initialLessonId = 'lesson-1',
   records,
+  logs,
   prereqs,
   settings,
   onUpdateSettings,
   onRefreshData,
   onOpenInHanziLab,
+  onOpenHanziLab,
+  onOpenWorkshop,
   onOpenQuiz,
+  onOpenFinalReview,
   onOpenDiagnostic,
   onLessonChange,
 }: ReaderPageProps) {
@@ -284,6 +294,8 @@ export function ReaderPage({
   const [quickRefTab, setQuickRefTab] = useState<'hanzi' | 'vocab'>('hanzi');
   const [isLessonRead, setIsLessonRead] = useState(false);
   const [justMarkedRead, setJustMarkedRead] = useState(false);
+  const [markingRead, setMarkingRead] = useState(false);
+  const [readError, setReadError] = useState<string | null>(null);
   const [enrollingLesson, setEnrollingLesson] = useState(false);
   const [enrollNotice, setEnrollNotice] = useState<string | null>(null);
   const [revealedRefSentenceIds, setRevealedRefSentenceIds] = useState<Set<string>>(new Set());
@@ -362,6 +374,7 @@ export function ReaderPage({
   useEffect(() => {
     setForceProseOnLesson7(false);
     setJustMarkedRead(false);
+    setReadError(null);
     setEnrollNotice(null);
     setRevealedRefSentenceIds(new Set());
   }, [lessonId]);
@@ -370,12 +383,17 @@ export function ReaderPage({
     setVoice(settings.voiceGender);
   }, [settings.voiceGender]);
 
-  // Check whether the user has already stamped this lesson as read
+  // Check whether the user has already stamped this lesson as read (exact equality only)
   useEffect(() => {
+    const readKey = `read-complete-${lessonId}`;
+    if (logs) {
+      setIsLessonRead(logs.some((entry) => entry.lexemeId === readKey));
+      return;
+    }
     let cancelled = false;
     db.reviewLogs
       .where('lexemeId')
-      .equals(`read-complete-${lessonId}`)
+      .equals(readKey)
       .count()
       .then((count) => {
         if (!cancelled) setIsLessonRead(count > 0);
@@ -386,7 +404,7 @@ export function ReaderPage({
     return () => {
       cancelled = true;
     };
-  }, [lessonId]);
+  }, [lessonId, logs]);
 
   useEffect(() => {
     recordedUrlsRef.current = recordedUrls;
@@ -444,6 +462,11 @@ export function ReaderPage({
   }, [selectedToken, isXlDesktop, aaOpen]);
 
   const lesson = getLessonById(lessonId);
+  const lessonUnitNumber = Math.min(4, Math.max(1, Math.ceil(lesson.number / 3))) as 1 | 2 | 3 | 4;
+  const lessonUnitMeta = BOOK5_UNITS.find((u) => u.number === lessonUnitNumber);
+  const lessonUnitTagZh = lessonUnitMeta
+    ? formatScript(lessonUnitMeta.titleZh.split('·')[0].trim(), scriptMode)
+    : undefined;
 
   const sentences: Sentence[] = useMemo(() => {
     switch (register) {
@@ -1139,10 +1162,23 @@ export function ReaderPage({
   };
 
   const handleMarkLessonRead = async () => {
-    await logStudyActivity(`read-complete-${lesson.id}`, 'input', 60, 4);
-    setIsLessonRead(true);
-    setJustMarkedRead(true);
-    onRefreshData();
+    if (markingRead) return;
+    setMarkingRead(true);
+    setReadError(null);
+    try {
+      await logStudyActivity(`read-complete-${lesson.id}`, 'input', 60, 4);
+      setIsLessonRead(true);
+      setJustMarkedRead(true);
+      onRefreshData();
+    } catch (err) {
+      setReadError(
+        err instanceof Error
+          ? `Could not save reading completion (${err.message}). Please try again.`
+          : 'Could not save reading completion. Please try again.'
+      );
+    } finally {
+      setMarkingRead(false);
+    }
   };
 
   const targetSentence =
@@ -1697,10 +1733,14 @@ export function ReaderPage({
                   scriptLang={scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans'}
                   size="md"
                   ruleColor="var(--seal)"
+                  motifUnit={lessonUnitNumber}
+                  unitTagZh={lessonUnitTagZh}
                   trailing={
                     isLessonRead ? (
                       <SealStamp
-                        label={formatScript('已读', scriptMode)}
+                        label="已读"
+                        scriptMode={scriptMode}
+                        ariaLabel="Lesson marked read"
                         size="sm"
                         animate={justMarkedRead}
                       />
@@ -2083,6 +2123,8 @@ export function ReaderPage({
                   scriptLang={scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans'}
                   size="sm"
                   ruleColor="var(--accent)"
+                  motifUnit={lessonUnitNumber}
+                  unitTagZh={lessonUnitTagZh}
                 />
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span className="text-xs text-[var(--ink-muted)] font-mono tabular-nums">
@@ -2401,6 +2443,91 @@ export function ReaderPage({
             </div>
           )}
 
+          {/* Visible end-of-passage completion & continuation bar */}
+          <section
+            data-reading-completion="true"
+            aria-label="Reading completion and next steps"
+            className="rounded-[16px] border border-[var(--border)] bg-[var(--surface)] px-5 py-4 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <StudyExpression context="reading" scriptMode={scriptMode} />
+
+              <div className="shrink-0">
+                {isLessonRead ? (
+                  <div className="inline-flex items-center gap-2 min-h-[44px] px-2" role="status">
+                    <SealStamp
+                      label="已读"
+                      scriptMode={scriptMode}
+                      ariaLabel="Lesson marked read"
+                      size="md"
+                      animate={justMarkedRead}
+                    />
+                    <span className="text-xs font-medium text-[var(--ink-secondary-text)]">
+                      Read
+                    </span>
+                  </div>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    busy={markingRead}
+                    busyLabel="Saving…"
+                    onClick={() => void handleMarkLessonRead()}
+                    leadingIcon={<Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                  >
+                    Mark lesson read
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {readError && (
+              <InlineNotice tone="danger" role="alert">
+                {readError}
+              </InlineNotice>
+            )}
+
+            <div className="border-t border-[var(--divider)] pt-3 flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  onOpenHanziLab
+                    ? onOpenHanziLab(lesson.id)
+                    : onOpenInHanziLab(lesson.hanzi[0]?.char ?? '超', lesson.id)
+                }
+                trailingIcon={<ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
+              >
+                Continue to Hanzi Lab
+              </Button>
+              {onOpenWorkshop && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onOpenWorkshop(lesson.id)}
+                >
+                  Try 造句 Workshop
+                </Button>
+              )}
+              {(onOpenQuiz || (lesson.number === 12 && onOpenFinalReview)) && (
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  leadingIcon={<ListChecks className="w-3.5 h-3.5" aria-hidden="true" />}
+                  onClick={() =>
+                    lesson.number === 12
+                      ? onOpenFinalReview
+                        ? onOpenFinalReview()
+                        : onOpenQuiz?.('final-review')
+                      : onOpenQuiz?.(lesson.id)
+                  }
+                >
+                  {lesson.number === 12 ? 'Final Review' : 'Take Lesson Quiz'}
+                </Button>
+              )}
+            </div>
+          </section>
+
           {/* End-of-lesson completion & collapsed reference disclosure */}
           <div className="border-t border-[var(--divider)] pt-2 space-y-2">
             <DisclosureRow
@@ -2409,7 +2536,9 @@ export function ReaderPage({
               badge={
                 isLessonRead ? (
                   <SealStamp
-                    label={formatScript('已读', scriptMode)}
+                    label="已读"
+                    scriptMode={scriptMode}
+                    ariaLabel="Lesson marked read"
                     size="sm"
                     animate={justMarkedRead}
                   />
@@ -2465,7 +2594,9 @@ export function ReaderPage({
                     {isLessonRead ? (
                       <div className="inline-flex items-center gap-2 min-h-[44px] px-2" role="status">
                         <SealStamp
-                          label={formatScript('已读', scriptMode)}
+                          label="已读"
+                          scriptMode={scriptMode}
+                          ariaLabel="Lesson marked read"
                           size="md"
                           animate={justMarkedRead}
                         />
@@ -2475,6 +2606,8 @@ export function ReaderPage({
                       <Button
                         variant="primary"
                         size="sm"
+                        busy={markingRead}
+                        busyLabel="Saving…"
                         onClick={() => void handleMarkLessonRead()}
                         leadingIcon={<Check className="w-3.5 h-3.5" />}
                       >

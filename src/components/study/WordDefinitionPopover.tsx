@@ -15,6 +15,8 @@ import { playMandarinAudio, type VoiceGender } from '../../lib/audio.ts';
 import { enrollLexemeIfMissing } from '../../lib/db.ts';
 import type { StudyRecord } from '../../lib/fsrs.ts';
 import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
+import { isFoundationBook } from '../../lib/studyContext.ts';
+import type { BookId } from '../../types/curriculum.ts';
 import { Sheet } from '../Sheet.tsx';
 import { ToneColoredPinyin, ToneColoredWord } from '../ToneText.tsx';
 import { Button, IconButton } from '../ui/index.ts';
@@ -29,6 +31,8 @@ export interface WordDefinitionPopoverProps {
   anchorEl?: HTMLElement | null;
   onRefreshData: () => void;
   onOpenInHanziLab?: (char: string, lessonId: string) => void;
+  activeBookId?: BookId;
+  currentLessonId?: string;
   onClose: () => void;
 }
 
@@ -58,6 +62,14 @@ function findHanziLabLink(text: string): { char: string; lessonId: string } | nu
   return null;
 }
 
+function isFoundationLessonId(lessonId?: string): boolean {
+  return typeof lessonId === 'string' && /^b[1-4]-lesson-\d+$/i.test(lessonId.trim());
+}
+
+function isBook5LessonId(lessonId?: string): boolean {
+  return typeof lessonId === 'string' && /^lesson-\d+$/i.test(lessonId.trim());
+}
+
 /**
  * Contextual word definition card used by `InteractiveSentence`.
  *
@@ -79,6 +91,8 @@ export function WordDefinitionPopover({
   anchorEl,
   onRefreshData,
   onOpenInHanziLab,
+  activeBookId,
+  currentLessonId,
   onClose,
 }: WordDefinitionPopoverProps) {
   const sheetTitleId = useId();
@@ -97,6 +111,12 @@ export function WordDefinitionPopover({
   const showContext = Boolean(contextText && contextText !== segment.en.trim());
   const provenanceLabel = PROVENANCE_LABEL[segment.source];
   const hanziLink = findHanziLabLink(segment.text);
+  const inFoundationContext =
+    Boolean(activeBookId && isFoundationBook(activeBookId)) ||
+    isFoundationLessonId(currentLessonId);
+  const isCrossBookHanziJump = Boolean(
+    hanziLink && inFoundationContext && isBook5LessonId(hanziLink.lessonId)
+  );
 
   const directId =
     segment.lexemeId && LEXEME_MAP.has(segment.lexemeId) ? segment.lexemeId : undefined;
@@ -280,7 +300,7 @@ export function WordDefinitionPopover({
             leadingIcon={<PenTool className="h-4 w-4" aria-hidden="true" />}
             onClick={() => onOpenInHanziLab(hanziLink.char, hanziLink.lessonId)}
           >
-            Open in Hanzi Lab
+            {isCrossBookHanziJump ? 'Practice in Book 5 Hanzi Lab' : 'Open in Hanzi Lab'}
           </Button>
         )}
         {hasTargets ? (

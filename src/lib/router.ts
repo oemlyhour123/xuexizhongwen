@@ -1,6 +1,13 @@
 import type { UnitReviewData } from '../types/curriculum.ts';
+import {
+  getBookIdFromNumber,
+  getBookNumberFromId,
+  isValidBookId,
+} from '../data/bookCatalog.ts';
+import { parseCanonicalLessonId, resolveQuizBook } from './studyContext.ts';
 
 export type AppTab =
+  | 'books'
   | 'dashboard'
   | 'reader'
   | 'hanzi'
@@ -15,6 +22,7 @@ export interface AppRouteState {
   tab: AppTab;
   bookId: string;
   lessonId?: string;
+  lessonMode?: 'reader' | 'listen';
   quizId?: string;
   quizBook?: 1 | 2 | 3 | 4 | 5;
   char?: string;
@@ -22,6 +30,16 @@ export interface AppRouteState {
   hanziContrastSubTab?: 'lookalikes' | 'polyphones';
   workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
   reviewId?: UnitReviewData['id'];
+  invalidBookRequested?: boolean;
+}
+
+export interface CanonicalRouteResolution {
+  route: AppRouteState;
+  canonicalPath: string;
+  isEntryRoot: boolean;
+  explicitBook: boolean;
+  wasLegacyAlias: boolean;
+  invalidRoute: boolean;
 }
 
 const VALID_REVIEW_IDS = new Set<UnitReviewData['id']>([
@@ -33,17 +51,41 @@ const VALID_REVIEW_IDS = new Set<UnitReviewData['id']>([
 ]);
 
 function parseLessonIdSegment(raw: string | undefined, bookId: string): string {
-  const cleaned = (raw ?? '').replace(/^lesson-/i, '').trim();
+  const cleaned = (raw ?? '').replace(/^(?:b\d+[-:])?lesson-/i, '').trim();
   const n = Number.parseInt(cleaned, 10);
   if (!Number.isFinite(n) || n < 1) return 'lesson-1';
-  if (bookId === DEFAULT_BOOK_ID && n > 12) return 'lesson-12';
+  if (isValidBookId(bookId) && n > 12) return 'lesson-12';
   return `lesson-${n}`;
 }
 
-function lessonNumberFromId(lessonId?: string): string {
+function isValidLessonSegment(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  const match = /^(?:lesson-)?(\d+)$/i.exec(trimmed);
+  if (!match) return false;
+  const n = Number.parseInt(match[1], 10);
+  return Number.isInteger(n) && n >= 1 && n <= 12;
+}
+
+function lessonNumberFromId(lessonId?: string, bookId?: string): string {
   if (!lessonId) return '1';
-  const m = lessonId.match(/(\d+)/);
-  return m ? m[1] : '1';
+  const trimmed = lessonId.trim();
+  if (!trimmed) return '1';
+  const explicit = /(?:^|[-:])lesson-(\d+)$/i.exec(trimmed);
+  if (explicit) {
+    const n = Number.parseInt(explicit[1], 10);
+    if (Number.isFinite(n) && n >= 1) {
+      return String(isValidBookId(bookId) ? Math.min(12, n) : n);
+    }
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(n) && n >= 1) {
+      return String(isValidBookId(bookId) ? Math.min(12, n) : n);
+    }
+  }
+  const fallbackBook = isValidBookId(bookId) ? bookId : DEFAULT_BOOK_ID;
+  return String(parseCanonicalLessonId(trimmed, fallbackBook).lessonNumber);
 }
 
 function safeDecode(value: string | undefined): string | undefined {
@@ -81,6 +123,9 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
   }
 
   // Top-level book-agnostic destinations
+  if (segments[0] === 'books') {
+    return { tab: 'books', bookId: DEFAULT_BOOK_ID };
+  }
   if (segments[0] === 'review') return { tab: 'review', bookId: DEFAULT_BOOK_ID };
   if (segments[0] === 'diagnostic') {
     const lessonParam = params.get('lesson')
@@ -107,10 +152,12 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
   const section = rest[0];
 
   if (section === 'lesson' || section === 'reader') {
+    const lessonMode = params.get('mode') === 'listen' ? 'listen' : undefined;
     return {
       tab: 'reader',
       bookId,
       lessonId: parseLessonIdSegment(rest[1] ?? params.get('lesson') ?? undefined, bookId),
+      ...(lessonMode ? { lessonMode } : {}),
     };
   }
 
@@ -165,7 +212,16 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
   }
 
   if (section === 'review') return { tab: 'review', bookId };
-  if (section === 'diagnostic') return { tab: 'diagnostic', bookId };
+  if (section === 'diagnostic') {
+    const lessonParam = params.get('lesson')
+      ? parseLessonIdSegment(params.get('lesson') ?? undefined, bookId)
+      : undefined;
+    return {
+      tab: 'diagnostic',
+      bookId,
+      ...(lessonParam ? { lessonId: lessonParam } : {}),
+    };
+  }
 
   return { tab: 'dashboard', bookId: DEFAULT_BOOK_ID };
 }
@@ -177,15 +233,21 @@ export function buildAppPath(state: AppRouteState): string {
   const book = state.bookId || DEFAULT_BOOK_ID;
 
   switch (state.tab) {
+    case 'books':
+      return '/books';
     case 'dashboard':
       return book === DEFAULT_BOOK_ID ? '/' : `/${book}`;
     case 'review':
       return '/review';
-    case 'diagnostic':
-      return state.lessonId ? `/diagnostic?lesson=${lessonNumberFromId(state.lessonId)}` : '/diagnostic';
+    case 'diagnostic': {
+      const base =
+        book !== DEFAULT_BOOK_ID && isValidBookId(book) ? `/${book}/diagnostic` : '/diagnostic';
+      return state.lessonId ? `${base}?lesson=${lessonNumberFromId(state.lessonId, book)}` : base;
+    }
     case 'reader': {
-      const n = lessonNumberFromId(state.lessonId);
-      return `/${book}/lesson/${n}`;
+      const n = lessonNumberFromId(state.lessonId, book);
+      const base = `/${book}/lesson/${n}`;
+      return state.lessonMode === 'listen' ? `${base}?mode=listen` : base;
     }
     case 'hanzi': {
       const params = new URLSearchParams();
@@ -193,7 +255,7 @@ export function buildAppPath(state: AppRouteState): string {
         params.set('mode', 'contrast');
         params.set('sub', state.hanziContrastSubTab ?? 'lookalikes');
       } else if (state.lessonId) {
-        params.set('lesson', lessonNumberFromId(state.lessonId));
+        params.set('lesson', lessonNumberFromId(state.lessonId, book));
       }
       const base =
         state.hanziMode !== 'contrast' && state.char
@@ -204,7 +266,9 @@ export function buildAppPath(state: AppRouteState): string {
     }
     case 'quiz':
       if (state.quizId) return `/${book}/quiz/${encodeURIComponent(state.quizId)}`;
-      if (state.quizBook && state.quizBook !== 5) return `/${book}/quiz?book=${state.quizBook}`;
+      if (state.quizBook && getBookIdFromNumber(state.quizBook) !== book) {
+        return `/${book}/quiz?book=${state.quizBook}`;
+      }
       return `/${book}/quiz`;
     case 'workshop': {
       const sub = state.workshopTab ?? 'zaoju';
@@ -214,11 +278,227 @@ export function buildAppPath(state: AppRouteState): string {
           params.set('review', state.reviewId);
         }
       } else if (state.lessonId) {
-        params.set('lesson', lessonNumberFromId(state.lessonId));
+        params.set('lesson', lessonNumberFromId(state.lessonId, book));
       }
       const base = `/${book}/workshop/${sub}`;
       const qs = params.toString();
       return qs ? `${base}?${qs}` : base;
     }
   }
+}
+
+function makeInvalidRouteResolution(): CanonicalRouteResolution {
+  return {
+    route: {
+      tab: 'books',
+      bookId: DEFAULT_BOOK_ID,
+      invalidBookRequested: true,
+    },
+    canonicalPath: '/books',
+    isEntryRoot: false,
+    explicitBook: false,
+    wasLegacyAlias: false,
+    invalidRoute: true,
+  };
+}
+
+/**
+ * Resolves a URL into its canonical route state with explicit-book tracking,
+ * legacy quiz-URL normalization, and strict invalid-book / invalid-lesson rejection.
+ * Pure string function — safe to unit-test in Node without window/DOM.
+ */
+export function resolveCanonicalRoute(pathname: string, search = ''): CanonicalRouteResolution {
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  const segments = normalizedPath === '/' ? [] : normalizedPath.slice(1).split('/');
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+
+  if (segments.length === 0) {
+    return {
+      route: { tab: 'dashboard', bookId: DEFAULT_BOOK_ID },
+      canonicalPath: '/',
+      isEntryRoot: true,
+      explicitBook: false,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  if (segments[0] === 'books') {
+    const route: AppRouteState = { tab: 'books', bookId: DEFAULT_BOOK_ID };
+    return {
+      route,
+      canonicalPath: '/books',
+      isEntryRoot: false,
+      explicitBook: false,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  if (segments[0] === 'review') {
+    const route: AppRouteState = { tab: 'review', bookId: DEFAULT_BOOK_ID };
+    return {
+      route,
+      canonicalPath: '/review',
+      isEntryRoot: false,
+      explicitBook: false,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  if (segments[0] === 'diagnostic') {
+    const rawLesson = params.get('lesson');
+    if (rawLesson !== null && !isValidLessonSegment(rawLesson)) {
+      return makeInvalidRouteResolution();
+    }
+    const route = parseAppRoute(normalizedPath, search);
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      // Preserve historical /diagnostic?lesson=N meaning as Book 5.
+      explicitBook: rawLesson !== null,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  let hasBookPrefix = false;
+  let bookId = DEFAULT_BOOK_ID;
+  let rest = segments;
+
+  if (/^b\d+$/i.test(segments[0])) {
+    const candidate = segments[0].toLowerCase();
+    if (!isValidBookId(candidate)) {
+      return makeInvalidRouteResolution();
+    }
+    hasBookPrefix = true;
+    bookId = candidate;
+    rest = segments.slice(1);
+    if (rest.length === 0) {
+      const route: AppRouteState = { tab: 'dashboard', bookId };
+      return {
+        route,
+        canonicalPath: `/${bookId}`,
+        isEntryRoot: false,
+        explicitBook: true,
+        wasLegacyAlias: false,
+        invalidRoute: false,
+      };
+    }
+  }
+
+  const section = rest[0];
+
+  if (section === 'lesson' || section === 'reader') {
+    const rawLesson = rest[1] ?? params.get('lesson') ?? undefined;
+    if (rawLesson !== undefined && !isValidLessonSegment(rawLesson)) {
+      return makeInvalidRouteResolution();
+    }
+    const route = parseAppRoute(normalizedPath, search);
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      explicitBook: hasBookPrefix,
+      wasLegacyAlias: section === 'reader',
+      invalidRoute: false,
+    };
+  }
+
+  if (section === 'hanzi') {
+    const rawLesson = params.get('lesson');
+    if (rawLesson !== null && !isValidLessonSegment(rawLesson)) {
+      return makeInvalidRouteResolution();
+    }
+    const route = parseAppRoute(normalizedPath, search);
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      explicitBook: hasBookPrefix,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  if (section === 'quiz') {
+    const route = parseAppRoute(normalizedPath, search);
+    let wasLegacyAlias = false;
+
+    if (route.quizId) {
+      const quizOwner = resolveQuizBook(route.quizId);
+      if (quizOwner && (quizOwner !== route.bookId || !hasBookPrefix)) {
+        const ownerNum = getBookNumberFromId(quizOwner);
+        if (quizOwner !== route.bookId) {
+          wasLegacyAlias = true;
+        }
+        route.bookId = quizOwner;
+        route.quizBook = ownerNum;
+      }
+    } else if (route.quizBook) {
+      const targetBook = getBookIdFromNumber(route.quizBook);
+      if (targetBook !== route.bookId) {
+        route.bookId = targetBook;
+        wasLegacyAlias = true;
+      }
+    }
+
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      explicitBook: hasBookPrefix && !wasLegacyAlias,
+      wasLegacyAlias,
+      invalidRoute: false,
+    };
+  }
+
+  if (section === 'workshop') {
+    const rawSub = rest[1];
+    const rawLesson = params.get('lesson');
+    if (rawSub !== 'reviews' && rawLesson !== null && !isValidLessonSegment(rawLesson)) {
+      return makeInvalidRouteResolution();
+    }
+    const route = parseAppRoute(normalizedPath, search);
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      explicitBook: hasBookPrefix,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  if (section === 'review') {
+    const route = parseAppRoute(normalizedPath, search);
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      explicitBook: hasBookPrefix,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  if (section === 'diagnostic') {
+    const rawLesson = params.get('lesson');
+    if (rawLesson !== null && !isValidLessonSegment(rawLesson)) {
+      return makeInvalidRouteResolution();
+    }
+    const route = parseAppRoute(normalizedPath, search);
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      explicitBook: hasBookPrefix,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+    };
+  }
+
+  return makeInvalidRouteResolution();
 }

@@ -1,19 +1,19 @@
 import {
   AlertCircle,
+  ArrowLeftRight,
   ArrowRight,
+  Award,
   Check,
-  ChevronRight,
   Clock,
   ListChecks,
-  Sparkles,
   Volume2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookSeriesShelf, type BookShelfProgress } from '../components/BookSeriesShelf.tsx';
-import { LessonStudio } from '../components/LessonStudio.tsx';
 import type { NavTab } from '../components/Layout.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { getSyncPresentation } from '../components/shell/navConfig.ts';
+import { StudyPath } from '../components/study/StudyPath.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
   Button,
@@ -24,42 +24,73 @@ import {
   ProgressLine,
   SectionHeader,
   SegmentedControl,
+  StudyExpression,
   StudySurface,
+  UnitMotif,
 } from '../components/ui/index.ts';
-import type { ZhongwenBookNumber } from '../data/bookCatalog.ts';
 import {
-  ALL_LESSONS,
-  BOOK5_UNITS,
-  getHanziLexemeId,
-  getUnitForLesson,
-  HANZI_BY_CHAR,
+  getBookIdFromNumber,
+  getBookNumberFromId,
+  getBookVolumeMeta,
+  type ZhongwenBookNumber,
+} from '../data/bookCatalog.ts';
+import {
   LEXEME_MAP,
   UNIQUE_PREREQ_CATALOG,
 } from '../data/curriculum.ts';
 import { getLessonIllustrations } from '../data/lessonIllustrations.ts';
 import { getLessonBridgeStats } from '../data/zhongwenBridge.ts';
 import { playMandarinAudio } from '../lib/audio.ts';
-import type { AppSettings, PrereqStatusRecord } from '../lib/db.ts';
+import type { AppSettings, PrereqStatusRecord, ZaojuEntry } from '../lib/db.ts';
 import {
-  buildWritingQueue,
   computeFourStrands,
+  formatIntervalShort,
   type DailyQueueResult,
   type LearningStrand,
   type ReviewLogEntry,
   type StudyRecord,
 } from '../lib/fsrs.ts';
 import type { QuizAttemptRecord } from '../lib/quizEngine.ts';
+import {
+  buildGlobalReviewSummary,
+  normalizeEnrollmentOutcome,
+  type EnrollmentOutcome,
+  type GlobalReviewSummary,
+} from '../lib/reviewSummary.ts';
+import { formatScript } from '../lib/scriptConverter.ts';
 import { extractHanziChars } from '../lib/strokeGrading.ts';
+import {
+  getBookUnitSummaries,
+  getFinalReviewQuizId,
+  getLessonStudyContext,
+  getMasteryQuizId,
+  isFoundationBook,
+  parseCanonicalLessonId,
+  type StudyUnitNumber,
+} from '../lib/studyContext.ts';
+import {
+  computeLessonEvidence,
+  hasBookMeaningfulActivity,
+  type StudyStep,
+} from '../lib/studyEvidence.ts';
+import {
+  buildLessonStudyPath,
+  computeStudyRecommendation,
+} from '../lib/studyPath.ts';
 import type { SyncStatus } from '../lib/syncCoordinator.ts';
-import type { LessonData, TextToken, UnitReviewData } from '../types/curriculum.ts';
+import type { BookId, UnitReviewData } from '../types/curriculum.ts';
 
 interface DashboardProps {
   records: StudyRecord[];
   prereqs: PrereqStatusRecord[];
   logs: ReviewLogEntry[];
   quizAttempts?: QuizAttemptRecord[];
+  zaojuEntries?: ZaojuEntry[];
   queueInfo: DailyQueueResult;
+  reviewSummary?: GlobalReviewSummary;
   settings: AppSettings;
+  activeBookId?: BookId;
+  activeLessonNumber?: number;
   storagePersisted?: boolean;
   cloudEmail?: string | null;
   cloudLastSynced?: string | null;
@@ -69,9 +100,10 @@ interface DashboardProps {
   onNavigate: (
     tab: NavTab,
     opts?: {
+      bookId?: BookId;
       lessonId?: string;
       char?: string;
-      workshopTab?: 'grammar' | 'zaoju' | 'reviews';
+      workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
       reviewId?: UnitReviewData['id'];
       quizId?: string;
       quizBook?: ZhongwenBookNumber;
@@ -80,15 +112,22 @@ interface DashboardProps {
       diagnosticLessonId?: string;
     }
   ) => void;
-  onEnrollLesson: (lessonId: string) => void;
-  onEnrollUnit: (unitNumber: number) => void;
-  /** Refresh local records after cross-book studio enrollment. */
+  onSwitchBook?: (bookId: BookId, opts?: { lessonNumber?: number }) => void;
+  onOpenBookChooser?: () => void;
+  onEnrollLesson: (lessonId: string) => Promise<EnrollmentOutcome | number | void> | void;
+  onEnrollUnit: (
+    unitNumber: number,
+    bookId?: BookId
+  ) => Promise<EnrollmentOutcome | number | void> | void;
   onRefreshData?: () => void;
   onOpenInHanziLab?: (char: string, lessonId: string) => void;
   onOpenQuiz?: (lessonId: string) => void;
 }
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+const isPlayableLexeme = (id: string) => LEXEME_MAP.has(id);
+const isWritableLexeme = (id: string) =>
+  extractHanziChars(LEXEME_MAP.get(id)?.word ?? '').length > 0;
 
 const STRAND_META: Array<{
   key: LearningStrand;
@@ -127,64 +166,23 @@ const STRAND_META: Array<{
   },
 ];
 
-const BOOK5_LESSONS = BOOK5_UNITS.flatMap((unit) => unit.lessons);
-
-function lessonLexemeIds(lesson: LessonData): string[] {
-  return Array.from(
-    new Set([
-      ...lesson.hanzi.map((h) => getHanziLexemeId(h)),
-      ...lesson.vocab.map((v) => v.id),
-    ])
-  );
-}
-
-const BOOK5_LEXEME_IDS = new Set(BOOK5_LESSONS.flatMap(lessonLexemeIds));
-
-function formatUpcomingTime(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return null;
-  const diffMs = ts - Date.now();
-  const target = new Date(ts);
-  const clock = target.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (diffMs <= 0) return 'now';
-  const diffMins = Math.max(1, Math.round(diffMs / 60_000));
-  if (diffMins < 60) return `in ${diffMins} min (${clock})`;
-  const now = new Date();
-  if (
-    target.getFullYear() === now.getFullYear() &&
-    target.getMonth() === now.getMonth() &&
-    target.getDate() === now.getDate()
-  ) {
-    return `at ${clock}`;
-  }
-  return `${target.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} at ${clock}`;
-}
-
-function getTabLabel(tab: string | undefined): string {
-  switch (tab) {
-    case 'reader':
-      return 'Reader';
-    case 'hanzi':
-      return 'Hanzi Lab';
-    case 'workshop':
-      return 'Workshop';
-    case 'quiz':
-      return 'Assessments';
-    case 'diagnostic':
-      return 'Foundations';
-    default:
-      return 'Review';
-  }
-}
+const BOOK5_ALL_LEXEME_IDS = new Set(
+  getBookUnitSummaries('b5').flatMap((u) =>
+    u.lessons.flatMap((l) => l.enrollableLexemeIds)
+  )
+);
 
 export function Dashboard({
   records,
   prereqs,
   logs,
   quizAttempts = [],
+  zaojuEntries = [],
   queueInfo,
+  reviewSummary,
   settings,
+  activeBookId = 'b5',
+  activeLessonNumber,
   storagePersisted,
   cloudEmail,
   cloudLastSynced,
@@ -192,43 +190,209 @@ export function Dashboard({
   cloudError,
   syncStatus,
   onNavigate,
+  onSwitchBook,
+  onOpenBookChooser,
   onEnrollLesson,
   onEnrollUnit,
-  onRefreshData,
-  onOpenInHanziLab,
-  onOpenQuiz,
 }: DashboardProps) {
-  const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
+  const isTraditional = settings.scriptMode === 'traditional';
+  const zhLang = isTraditional ? 'zh-Hant' : 'zh-Hans';
+  const activeBookNumber = getBookNumberFromId(activeBookId) as ZhongwenBookNumber;
+  const bookMeta = getBookVolumeMeta(activeBookNumber);
+  const isFoundation = isFoundationBook(activeBookId);
+
+  const recordMap = useMemo(
+    () => new Map(records.map((r) => [r.lexemeId, r])),
+    [records]
+  );
   const prereqMap = useMemo(
     () => new Map(prereqs.map((p) => [p.char, p.status])),
     [prereqs]
   );
   const strands = useMemo(() => computeFourStrands(logs), [logs]);
 
+  const effectiveSummary = useMemo<GlobalReviewSummary>(() => {
+    if (reviewSummary) return reviewSummary;
+    return buildGlobalReviewSummary({
+      records,
+      logs,
+      config: {
+        newPerDay: settings.newPerDay,
+        maxReviewsPerDay: settings.maxReviewsPerDay,
+        desiredRetention: settings.desiredRetention,
+      },
+      now: new Date(),
+      isPlayable: isPlayableLexeme,
+      isWritable: isWritableLexeme,
+    });
+  }, [
+    reviewSummary,
+    records,
+    logs,
+    settings.newPerDay,
+    settings.maxReviewsPerDay,
+    settings.desiredRetention,
+  ]);
+
+  // Active lesson resolution stays strictly inside activeBookId.
+  const focusLessonNumber = useMemo(() => {
+    if (
+      typeof activeLessonNumber === 'number' &&
+      Number.isFinite(activeLessonNumber) &&
+      activeLessonNumber >= 1 &&
+      activeLessonNumber <= 12
+    ) {
+      return Math.floor(activeLessonNumber);
+    }
+    const loc = settings.lastStudyLocation;
+    if (loc?.lessonId) {
+      const parsed = parseCanonicalLessonId(loc.lessonId, activeBookId);
+      if (parsed.bookId === activeBookId) {
+        return parsed.lessonNumber;
+      }
+    }
+    return 1;
+  }, [activeLessonNumber, settings.lastStudyLocation, activeBookId]);
+
+  const focusContext = useMemo(
+    () => getLessonStudyContext(activeBookId, focusLessonNumber),
+    [activeBookId, focusLessonNumber]
+  );
+
+  const unitSummaries = useMemo(
+    () => getBookUnitSummaries(activeBookId),
+    [activeBookId]
+  );
+
+  const activeUnitSummary = unitSummaries[focusContext.unitNumber - 1] ?? unitSummaries[0];
+
+  const focusEvidence = useMemo(
+    () =>
+      computeLessonEvidence({
+        context: focusContext,
+        records: recordMap,
+        prereqs: prereqMap,
+        logs,
+        quizAttempts,
+        zaojuEntries,
+      }),
+    [focusContext, recordMap, prereqMap, logs, quizAttempts, zaojuEntries]
+  );
+
+  const studyPathSteps = useMemo(
+    () => buildLessonStudyPath(focusEvidence, effectiveSummary.totalDueNow),
+    [focusEvidence, effectiveSummary.totalDueNow]
+  );
+
+  const recommendation = useMemo(
+    () =>
+      computeStudyRecommendation({
+        evidence: focusEvidence,
+        globalReviewDueNow: effectiveSummary.totalDueNow,
+        quizAttempts,
+        logs,
+        unitNumber: focusContext.unitNumber,
+      }),
+    [focusEvidence, effectiveSummary.totalDueNow, quizAttempts, logs, focusContext.unitNumber]
+  );
+
+  const bookHasActivity = useMemo(
+    () =>
+      hasBookMeaningfulActivity(activeBookId, {
+        logs,
+        quizAttempts,
+        zaojuEntries,
+      }),
+    [activeBookId, logs, quizAttempts, zaojuEntries]
+  );
+
+  const focusPlate = !isFoundation
+    ? getLessonIllustrations(focusContext.canonicalLessonId, 'main')[0] ?? null
+    : null;
+
+  const focusBridge = useMemo(
+    () =>
+      !isFoundation
+        ? getLessonBridgeStats(focusContext.canonicalLessonId, prereqMap)
+        : null,
+    [isFoundation, focusContext.canonicalLessonId, prereqMap]
+  );
+
+  const [selectedUnitNumber, setSelectedUnitNumber] = useState<StudyUnitNumber>(
+    focusContext.unitNumber
+  );
+  const [dashboardView, setDashboardView] = useState<'lessons' | 'progress'>('lessons');
+  const [enrollBusyKey, setEnrollBusyKey] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    tone: 'success' | 'info' | 'danger';
+    message: string;
+    retry?: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    setSelectedUnitNumber(focusContext.unitNumber);
+  }, [activeBookId, focusContext.unitNumber]);
+
+  const todayFormatted = useMemo(
+    () =>
+      new Intl.DateTimeFormat('en-GB', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+      }).format(new Date()),
+    []
+  );
+
+  const selectedUnit =
+    unitSummaries.find((u) => u.unitNumber === selectedUnitNumber) ?? unitSummaries[0];
+
+  const unitLessonEvidences = useMemo(
+    () =>
+      selectedUnit.lessons.map((ctx) => ({
+        context: ctx,
+        evidence: computeLessonEvidence({
+          context: ctx,
+          records: recordMap,
+          prereqs: prereqMap,
+          logs,
+          quizAttempts,
+          zaojuEntries,
+        }),
+      })),
+    [selectedUnit, recordMap, prereqMap, logs, quizAttempts, zaojuEntries]
+  );
+
+  const unitEnrolledCount = unitLessonEvidences.reduce(
+    (sum, item) => sum + item.evidence.review.enrolledCount,
+    0
+  );
+  const unitTotalCount = unitLessonEvidences.reduce(
+    (sum, item) => sum + item.evidence.review.totalCount,
+    0
+  );
+  const unitFullyEnrolled = unitTotalCount > 0 && unitEnrolledCount === unitTotalCount;
+
+  const book5MasteredCount = useMemo(
+    () =>
+      records.filter(
+        (r) =>
+          !r.quarantined &&
+          r.fsrsCard.stability >= 2 &&
+          BOOK5_ALL_LEXEME_IDS.has(r.lexemeId)
+      ).length,
+    [records]
+  );
   const book5Prereqs = useMemo(
     () => UNIQUE_PREREQ_CATALOG.filter((p) => p.inBook5),
     []
   );
-  const book5Cleared = book5Prereqs.filter((p) => prereqMap.get(p.char) === 'known').length;
-  const book5Total = book5Prereqs.length;
+  const book5Cleared = book5Prereqs.filter(
+    (p) => prereqMap.get(p.char) === 'known'
+  ).length;
 
-  const masteredCount = useMemo(
-    () =>
-      records.filter(
-        (r) => !r.quarantined && r.fsrsCard.stability >= 2 && BOOK5_LEXEME_IDS.has(r.lexemeId)
-      ).length,
-    [records]
-  );
-  const totalLexemes = BOOK5_LEXEME_IDS.size;
-
-  const hasMeaningfulActivity =
-    logs.length > 0 ||
-    quizAttempts.length > 0 ||
-    records.some((r) => (r.fsrsCard?.reps ?? 0) > 0 || Boolean(r.lastReviewedAt) || Boolean(r.lastWrittenAt));
-
-  const isFirstSession = !hasMeaningfulActivity;
-
-  const seriesProgress = useMemo<Partial<Record<ZhongwenBookNumber, BookShelfProgress>>>(() => {
+  const seriesProgress = useMemo<
+    Partial<Record<ZhongwenBookNumber, BookShelfProgress>>
+  >(() => {
     const out: Partial<Record<ZhongwenBookNumber, BookShelfProgress>> = {};
     for (const b of [1, 2, 3, 4] as const) {
       const items = UNIQUE_PREREQ_CATALOG.filter((p) => p.book === b);
@@ -241,348 +405,249 @@ export function Dashboard({
       };
     }
     out[5] = {
-      completed: masteredCount,
-      total: totalLexemes,
-      metricLabel: `${formatCount(masteredCount)} / ${formatCount(totalLexemes)} mastered`,
+      completed: book5MasteredCount,
+      total: BOOK5_ALL_LEXEME_IDS.size,
+      metricLabel: `${formatCount(book5MasteredCount)} / ${formatCount(BOOK5_ALL_LEXEME_IDS.size)} mastered`,
     };
     return out;
-  }, [prereqMap, masteredCount, totalLexemes]);
-
-  const writingDueCount = useMemo(() => {
-    const now = new Date();
-    return buildWritingQueue(
-      records,
-      {
-        newPerDay: settings.newPerDay,
-        maxReviewsPerDay: settings.maxReviewsPerDay,
-        desiredRetention: settings.desiredRetention,
-      },
-      now,
-      (id) => LEXEME_MAP.has(id) && extractHanziChars(LEXEME_MAP.get(id)?.word ?? '').length > 0
-    ).queue.length;
-  }, [records, settings.newPerDay, settings.maxReviewsPerDay, settings.desiredRetention]);
+  }, [prereqMap, book5MasteredCount]);
 
   const lowestStrand = useMemo(
-    () => STRAND_META.slice().sort((a, b) => strands[a.key].pct - strands[b.key].pct)[0],
+    () =>
+      STRAND_META.slice().sort(
+        (a, b) => strands[a.key].pct - strands[b.key].pct
+      )[0],
     [strands]
   );
 
-  // Resume from actual last meaningful study location, then latest active lesson, then Lesson 1.
-  const { focusLesson, activeUnitNumber, resumeSourceLabel } = useMemo(() => {
-    const loc = settings.lastStudyLocation;
-    if (loc?.lessonId) {
-      const matched = ALL_LESSONS.find((l) => l.id === loc.lessonId);
-      if (matched) {
-        return {
-          focusLesson: matched,
-          activeUnitNumber: getUnitForLesson(matched.id).number,
-          resumeSourceLabel: `Resume ${getTabLabel(loc.tab)}`,
-        };
-      }
-    }
-
-    let latestTs = 0;
-    let recentLesson: LessonData | null = null;
-    for (const rec of records) {
-      const ts = Math.max(
-        rec.lastReviewedAt ? Date.parse(rec.lastReviewedAt) : 0,
-        rec.lastWrittenAt ? Date.parse(rec.lastWrittenAt) : 0
-      );
-      if (ts > latestTs) {
-        const entry = LEXEME_MAP.get(rec.lexemeId);
-        const found = entry ? ALL_LESSONS.find((l) => l.id === entry.lessonId) : undefined;
-        if (found) {
-          latestTs = ts;
-          recentLesson = found;
-        }
-      }
-    }
-    if (recentLesson) {
-      return {
-        focusLesson: recentLesson,
-        activeUnitNumber: getUnitForLesson(recentLesson.id).number,
-        resumeSourceLabel: 'Continue studying',
-      };
-    }
-
-    const latestEnrolled = BOOK5_UNITS.flatMap((unit) =>
-      unit.lessons.map((lesson) => ({ unitNumber: unit.number, lesson }))
-    )
-      .filter(({ lesson }) => lessonLexemeIds(lesson).some((id) => recordMap.has(id)))
-      .sort((a, b) => b.lesson.number - a.lesson.number)[0];
-
-    const fallbackLesson = latestEnrolled?.lesson ?? BOOK5_UNITS[0].lessons[0];
-    return {
-      focusLesson: fallbackLesson,
-      activeUnitNumber: latestEnrolled?.unitNumber ?? 1,
-      resumeSourceLabel: latestEnrolled ? 'Current lesson' : 'Start here',
-    };
-  }, [settings.lastStudyLocation, records, recordMap]);
-
-  const focusBridge = useMemo(
-    () => getLessonBridgeStats(focusLesson.id, prereqMap),
-    [focusLesson.id, prereqMap]
-  );
-  const focusPlate = getLessonIllustrations(focusLesson.id, 'main')[0] ?? null;
-
-  const [selectedUnitNumber, setSelectedUnitNumber] = useState(activeUnitNumber);
-  const [dashboardView, setDashboardView] = useState<'lessons' | 'progress'>('lessons');
-  const [actionFeedback, setActionFeedback] = useState<{
-    tone: 'success' | 'danger';
-    message: string;
-    retry?: () => void;
-  } | null>(null);
-
-  const todayFormatted = useMemo(
-    () =>
-      new Intl.DateTimeFormat('en-GB', {
-        weekday: 'long',
-        day: 'numeric',
-        month: 'long',
-      }).format(new Date()),
-    []
-  );
-
-  // Real lexical familiarity: share of focus-passage tokens already mastered.
-  const { knownPct, focusIds, focusMastered } = useMemo(() => {
-    const focusVocabMap = new Map(focusLesson.vocab.map((v) => [v.word, v.id]));
-    const focusHanziMap = new Map(
-      focusLesson.hanzi.map((h) => [h.char, getHanziLexemeId(h)])
-    );
-    const prereqKnown = (ch: string) => prereqMap.get(ch) === 'known';
-    const charMastered = (ch: string) => {
-      if (prereqKnown(ch)) return true;
-      const id =
-        focusHanziMap.get(ch) ??
-        (HANZI_BY_CHAR.get(ch) ? getHanziLexemeId(HANZI_BY_CHAR.get(ch)!) : undefined);
-      return id ? (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2 : false;
-    };
-    const tokenKnown = (token: TextToken) => {
-      const matchedId = focusVocabMap.get(token.text) ?? focusHanziMap.get(token.text);
-      if (matchedId) {
-        return (recordMap.get(matchedId)?.fsrsCard.stability ?? 0) >= 2;
-      }
-      if (token.source === 'book1-4') {
-        return Array.from(token.text).every(prereqKnown);
-      }
-      return Array.from(token.text).every(charMastered);
-    };
-
-    const focusTokens = [...focusLesson.mainText, ...focusLesson.dialogue]
-      .flatMap((s) => s.tokens)
-      .filter((t) => t.source !== 'punct');
-    const knownTokens = focusTokens.filter(tokenKnown).length;
-    const pct = focusTokens.length > 0 ? Math.round((knownTokens / focusTokens.length) * 100) : 0;
-
-    const ids = lessonLexemeIds(focusLesson);
-    const mastered = ids.filter((id) => (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2).length;
-    return { knownPct: pct, focusIds: ids, focusMastered: mastered };
-  }, [focusLesson, prereqMap, recordMap]);
-
-  const focusIdSet = useMemo(() => new Set(focusIds), [focusIds]);
-
-  const nextLesson = useMemo(() => {
-    const idx = BOOK5_LESSONS.findIndex((l) => l.id === focusLesson.id);
-    if (idx >= 0 && idx + 1 < BOOK5_LESSONS.length) return BOOK5_LESSONS[idx + 1];
-    return BOOK5_LESSONS.find((l) => l.id !== focusLesson.id) ?? focusLesson;
-  }, [focusLesson]);
-
-  // Evidence for the 4 daily path steps of the focus lesson
-  const stepEvidence = useMemo(() => {
-    const readinessDone =
-      focusBridge.flaggedCount === 0 &&
-      (book5Cleared > 0 || focusBridge.uniqueB14Chars.length === 0);
-
-    const readingDone = logs.some(
-      (l) =>
-        (l.strand === 'input' || l.strand === 'fluency') &&
-        (l.lexemeId.includes(focusLesson.id) || focusIdSet.has(l.lexemeId))
-    );
-
-    const writtenHanziCount = focusLesson.hanzi.filter((h) => {
-      const rec = recordMap.get(getHanziLexemeId(h));
-      return Boolean(rec && ((rec.writingFsrsCard?.reps ?? 0) > 0 || rec.lastWrittenAt));
-    }).length;
-    const writingDone = writtenHanziCount > 0;
-
-    const lessonQuizAttempts = quizAttempts.filter((a) => a.quizId === focusLesson.id);
-    const bestQuizScore =
-      lessonQuizAttempts.length > 0
-        ? Math.max(...lessonQuizAttempts.map((a) => a.scorePct))
-        : null;
-    const quizDone = lessonQuizAttempts.length > 0;
-
-    return {
-      readinessDone,
-      readingDone,
-      writingDone,
-      writtenHanziCount,
-      quizDone,
-      bestQuizScore,
-    };
-  }, [focusBridge, book5Cleared, logs, focusLesson, focusIdSet, recordMap, quizAttempts]);
-
-  const selectedUnit =
-    BOOK5_UNITS.find((unit) => unit.number === selectedUnitNumber) ?? BOOK5_UNITS[0];
-  const unitIds = Array.from(new Set(selectedUnit.lessons.flatMap(lessonLexemeIds)));
-  const unitEnrolled = unitIds.filter((id) => recordMap.has(id)).length;
-  const unitFullyEnrolled = unitEnrolled === unitIds.length;
-
-  // Separate scheduled due words from suggested lesson words
-  const { dueWords, suggestedWords } = useMemo(() => {
-    const due: Array<NonNullable<ReturnType<typeof LEXEME_MAP.get>>> = [];
+  // Preview up to 4 due words for quick optional peek (unclamped glosses).
+  const dueWordPreview = useMemo(() => {
+    const out: Array<NonNullable<ReturnType<typeof LEXEME_MAP.get>>> = [];
     const seen = new Set<string>();
-    for (const record of queueInfo.queue) {
-      if (due.length >= 5) break;
-      if (seen.has(record.lexemeId)) continue;
-      const entry = LEXEME_MAP.get(record.lexemeId);
+    for (const rec of queueInfo.queue) {
+      if (out.length >= 4) break;
+      if (seen.has(rec.lexemeId)) continue;
+      const entry = LEXEME_MAP.get(rec.lexemeId);
       if (!entry) continue;
-      seen.add(record.lexemeId);
-      due.push(entry);
+      seen.add(rec.lexemeId);
+      out.push(entry);
     }
+    return out;
+  }, [queueInfo.queue]);
 
-    const suggested: Array<NonNullable<ReturnType<typeof LEXEME_MAP.get>>> = [];
-    if (due.length < 5) {
-      const backfillIds = [
-        ...focusLesson.vocab.map((v) => v.id),
-        ...focusLesson.hanzi.map((h) => getHanziLexemeId(h)),
-      ];
-      for (const id of backfillIds) {
-        if (due.length + suggested.length >= 5) break;
-        if (seen.has(id)) continue;
-        const entry = LEXEME_MAP.get(id);
-        if (!entry) continue;
-        seen.add(id);
-        suggested.push(entry);
+  const handleSafeEnrollLesson = useCallback(
+    async (lessonId: string, label: string) => {
+      if (enrollBusyKey !== null) return;
+      setEnrollBusyKey(lessonId);
+      setActionFeedback(null);
+      try {
+        const res = await onEnrollLesson(lessonId);
+        const outcome = normalizeEnrollmentOutcome(
+          res,
+          `No enrollable cards are available for ${label} yet.`
+        );
+        if (outcome.status === 'error') {
+          setActionFeedback({
+            tone: 'danger',
+            message: outcome.error || `Could not enroll ${label}. Please try again.`,
+            retry: () => void handleSafeEnrollLesson(lessonId, label),
+          });
+        } else if (outcome.status === 'added') {
+          setActionFeedback({
+            tone: 'success',
+            message: `Added ${formatCount(outcome.added)} ${outcome.added === 1 ? 'card' : 'cards'} from ${label} to your review schedule.`,
+          });
+        } else if (outcome.status === 'unavailable') {
+          setActionFeedback({
+            tone: 'info',
+            message: outcome.error || `No enrollable cards found in ${label}.`,
+          });
+        } else {
+          setActionFeedback({
+            tone: 'info',
+            message: `${label} is already enrolled in your review schedule.`,
+          });
+        }
+      } catch (err) {
+        setActionFeedback({
+          tone: 'danger',
+          message:
+            err instanceof Error
+              ? `Could not enroll ${label}: ${err.message}`
+              : `Could not enroll ${label}. Please try again.`,
+          retry: () => void handleSafeEnrollLesson(lessonId, label),
+        });
+      } finally {
+        setEnrollBusyKey(null);
       }
+    },
+    [enrollBusyKey, onEnrollLesson]
+  );
+
+  const handleSafeEnrollUnit = useCallback(
+    async (unitNumber: StudyUnitNumber) => {
+      if (enrollBusyKey !== null) return;
+      const busyKey = `${activeBookId}-unit-${unitNumber}`;
+      setEnrollBusyKey(busyKey);
+      setActionFeedback(null);
+      try {
+        const res = await onEnrollUnit(unitNumber, activeBookId);
+        const outcome = normalizeEnrollmentOutcome(
+          res,
+          `No enrollable cards are available for ${bookMeta.titleEn} Unit ${unitNumber}.`
+        );
+        if (outcome.status === 'error') {
+          setActionFeedback({
+            tone: 'danger',
+            message:
+              outcome.error ||
+              `Could not enroll ${bookMeta.titleEn} Unit ${unitNumber}. Please try again.`,
+            retry: () => void handleSafeEnrollUnit(unitNumber),
+          });
+        } else if (outcome.status === 'added') {
+          setActionFeedback({
+            tone: 'success',
+            message: `Added ${formatCount(outcome.added)} ${outcome.added === 1 ? 'card' : 'cards'} from ${bookMeta.titleEn} Unit ${unitNumber} to your review schedule.`,
+          });
+        } else if (outcome.status === 'unavailable') {
+          setActionFeedback({
+            tone: 'info',
+            message:
+              outcome.error ||
+              `No enrollable cards found in ${bookMeta.titleEn} Unit ${unitNumber}.`,
+          });
+        } else {
+          setActionFeedback({
+            tone: 'info',
+            message: `${bookMeta.titleEn} Unit ${unitNumber} is already enrolled.`,
+          });
+        }
+      } catch (err) {
+        setActionFeedback({
+          tone: 'danger',
+          message:
+            err instanceof Error
+              ? `Could not enroll ${bookMeta.titleEn} Unit ${unitNumber}: ${err.message}`
+              : `Could not enroll ${bookMeta.titleEn} Unit ${unitNumber}. Please try again.`,
+          retry: () => void handleSafeEnrollUnit(unitNumber),
+        });
+      } finally {
+        setEnrollBusyKey(null);
+      }
+    },
+    [activeBookId, bookMeta.titleEn, enrollBusyKey, onEnrollUnit]
+  );
+
+  const handleSelectStep = useCallback(
+    (step: StudyStep) => {
+      switch (step) {
+        case 'prepare':
+          onNavigate('diagnostic', {
+            bookId: activeBookId,
+            diagnosticLessonId: focusContext.canonicalLessonId,
+          });
+          return;
+        case 'read-listen':
+          onNavigate('reader', {
+            bookId: activeBookId,
+            lessonId: focusContext.canonicalLessonId,
+          });
+          return;
+        case 'write':
+          onNavigate('hanzi', {
+            bookId: activeBookId,
+            lessonId: focusContext.canonicalLessonId,
+          });
+          return;
+        case 'output':
+          if (!isFoundation) {
+            onNavigate('workshop', {
+              bookId: 'b5',
+              lessonId: focusContext.canonicalLessonId,
+              workshopTab: 'zaoju',
+            });
+          }
+          return;
+        case 'quiz':
+          onNavigate('quiz', {
+            bookId: activeBookId,
+            quizId: focusContext.canonicalQuizId,
+            lessonId: focusContext.canonicalLessonId,
+          });
+          return;
+        case 'review':
+          if (focusEvidence.review.missingCount > 0 && effectiveSummary.totalDueNow === 0) {
+            void handleSafeEnrollLesson(
+              focusContext.canonicalLessonId,
+              `${bookMeta.titleEn} Lesson ${focusContext.lessonNumber}`
+            );
+          } else {
+            onNavigate('review');
+          }
+          return;
+      }
+    },
+    [
+      activeBookId,
+      bookMeta.titleEn,
+      effectiveSummary.totalDueNow,
+      focusContext,
+      focusEvidence.review.missingCount,
+      handleSafeEnrollLesson,
+      isFoundation,
+      onNavigate,
+    ]
+  );
+
+  const handleRecommendationPrimary = () => {
+    if (recommendation.step === 'next-book') {
+      if (onSwitchBook) {
+        onSwitchBook(recommendation.bookId, {
+          lessonNumber: recommendation.lessonNumber ?? 1,
+        });
+      } else {
+        onNavigate('dashboard', { bookId: recommendation.bookId });
+      }
+      return;
     }
-    return { dueWords: due, suggestedWords: suggested };
-  }, [queueInfo.queue, focusLesson]);
-
-  const recognitionDue = queueInfo.queue.length;
-  const hasDueCards = recognitionDue > 0 || writingDueCount > 0;
-  const relearningWaitingCount = queueInfo.learningDueCount ?? 0;
-  const nextDueLabel = formatUpcomingTime(queueInfo.nextDueAt);
-  const isRelearningWaiting = !hasDueCards && relearningWaitingCount > 0 && Boolean(nextDueLabel);
-  const isLessonIncomplete = focusMastered < focusIds.length;
-  const isCaughtUpToday = !isFirstSession && !hasDueCards && !isRelearningWaiting;
-
-  const scrollToElement = (id: string) => {
-    window.requestAnimationFrame(() => {
-      document.getElementById(id)?.scrollIntoView({
-        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-          ? 'auto'
-          : 'smooth',
-        block: 'start',
+    if (recommendation.targetTab === 'diagnostic') {
+      onNavigate('diagnostic', {
+        bookId: recommendation.bookId,
+        diagnosticLessonId: focusContext.canonicalLessonId,
       });
+      return;
+    }
+    if (recommendation.targetTab === 'quiz') {
+      onNavigate('quiz', {
+        bookId: recommendation.bookId,
+        quizId: recommendation.quizId ?? focusContext.canonicalQuizId,
+        lessonId: focusContext.canonicalLessonId,
+      });
+      return;
+    }
+    if (recommendation.targetTab === 'review') {
+      onNavigate('review');
+      return;
+    }
+    const targetLessonId = getLessonStudyContext(
+      recommendation.bookId,
+      recommendation.lessonNumber ?? focusContext.lessonNumber
+    ).canonicalLessonId;
+    onNavigate(recommendation.targetTab, {
+      bookId: recommendation.bookId,
+      lessonId: targetLessonId,
+      ...(recommendation.targetTab === 'workshop' ? { workshopTab: 'zaoju' } : {}),
     });
   };
 
-  const handleSafeEnrollLesson = (lessonId: string, label: string) => {
-    try {
-      onEnrollLesson(lessonId);
-      setActionFeedback({ tone: 'success', message: `${label} enrolled in your review schedule.` });
-    } catch (err) {
-      setActionFeedback({
-        tone: 'danger',
-        message:
-          err instanceof Error
-            ? `Could not enroll ${label}: ${err.message}`
-            : `Could not enroll ${label}. Please try again.`,
-        retry: () => handleSafeEnrollLesson(lessonId, label),
-      });
+  const handleSeriesBookSelect = (bookNum: ZhongwenBookNumber) => {
+    const targetBookId = getBookIdFromNumber(bookNum);
+    if (onSwitchBook) {
+      onSwitchBook(targetBookId);
+    } else {
+      onNavigate('dashboard', { bookId: targetBookId });
     }
   };
-
-  const handleSafeEnrollUnit = (unitNumber: number) => {
-    try {
-      onEnrollUnit(unitNumber);
-      setActionFeedback({
-        tone: 'success',
-        message: `Unit ${unitNumber} enrolled in your review schedule.`,
-      });
-    } catch (err) {
-      setActionFeedback({
-        tone: 'danger',
-        message:
-          err instanceof Error
-            ? `Could not enroll Unit ${unitNumber}: ${err.message}`
-            : `Could not enroll Unit ${unitNumber}. Please try again.`,
-        retry: () => handleSafeEnrollUnit(unitNumber),
-      });
-    }
-  };
-
-  // Primary-action decision table (Section 6.4)
-  const primaryFeature = (() => {
-    if (isFirstSession) {
-      return {
-        state: 'first-session' as const,
-        primaryLabel: 'Start Lesson 1',
-        primaryAction: () => {
-          if (records.length === 0) {
-            try {
-              onEnrollLesson('lesson-1');
-            } catch {
-              // Navigate regardless; Reader handles un-enrolled lessons gracefully.
-            }
-          }
-          onNavigate('reader', { lessonId: 'lesson-1' });
-        },
-        secondaryLabel: 'Take the 3-minute placement',
-        secondaryAction: () => onNavigate('diagnostic'),
-      };
-    }
-    if (records.length === 0) {
-      return {
-        state: 'no-enrollments' as const,
-        primaryLabel: 'Enroll Lesson 1',
-        primaryAction: () => handleSafeEnrollLesson('lesson-1', 'Lesson 1'),
-        secondaryLabel: 'Browse curriculum',
-        secondaryAction: () => {
-          setDashboardView('lessons');
-          scrollToElement('book5-curriculum');
-        },
-      };
-    }
-    if (hasDueCards) {
-      return {
-        state: 'due' as const,
-        primaryLabel: 'Start review',
-        primaryAction: () => onNavigate('review'),
-        secondaryLabel: 'Continue current lesson',
-        secondaryAction: () => onNavigate('reader', { lessonId: focusLesson.id }),
-      };
-    }
-    if (isRelearningWaiting) {
-      return {
-        state: 'relearning' as const,
-        primaryLabel: 'Continue studying',
-        primaryAction: () => onNavigate('reader', { lessonId: focusLesson.id }),
-        secondaryLabel: 'Open Review',
-        secondaryAction: () => onNavigate('review'),
-      };
-    }
-    if (isLessonIncomplete) {
-      return {
-        state: 'incomplete' as const,
-        primaryLabel: 'Continue lesson',
-        primaryAction: () => onNavigate('reader', { lessonId: focusLesson.id }),
-        secondaryLabel: 'Practice writing',
-        secondaryAction: () => onNavigate('hanzi', { lessonId: focusLesson.id }),
-      };
-    }
-    return {
-      state: 'caught-up' as const,
-      primaryLabel: 'Explore next lesson',
-      primaryAction: () => onNavigate('reader', { lessonId: nextLesson.id }),
-      secondaryLabel: 'Review progress',
-      secondaryAction: () => {
-        setDashboardView('progress');
-        scrollToElement('dashboard-sections-tabs');
-      },
-    };
-  })();
 
   const sync = getSyncPresentation(
     syncStatus,
@@ -592,7 +657,6 @@ export function Dashboard({
     cloudError ?? null,
     Boolean(storagePersisted)
   );
-
   const syncTitle = cloudEmail
     ? `${cloudEmail}${
         cloudError
@@ -609,87 +673,39 @@ export function Dashboard({
     window.dispatchEvent(new Event('zhongwen5-open-sync-settings'));
   };
 
-  const steps = [
-    {
-      key: 'readiness',
-      label: 'Readiness',
-      sub:
-        focusBridge.flaggedCount > 0
-          ? `${formatCount(focusBridge.flaggedCount)} to check`
-          : `${formatCount(book5Cleared)} / ${formatCount(book5Total)} checked`,
-      completed: stepEvidence.readinessDone,
-      onClick: () =>
-        focusBridge.flaggedCount > 0
-          ? onNavigate('diagnostic', { diagnosticLessonId: focusLesson.id })
-          : onNavigate('diagnostic'),
-    },
-    {
-      key: 'read',
-      label: 'Read & listen',
-      sub: stepEvidence.readingDone ? 'Read logged' : '4 registers · audio',
-      completed: stepEvidence.readingDone,
-      onClick: () => onNavigate('reader', { lessonId: focusLesson.id }),
-    },
-    {
-      key: 'write',
-      label: 'Practice & write',
-      sub: `${formatCount(stepEvidence.writtenHanziCount)} / ${formatCount(focusLesson.hanzi.length)} practiced`,
-      completed: stepEvidence.writingDone,
-      onClick: () => onNavigate('hanzi', { lessonId: focusLesson.id }),
-    },
-    {
-      key: 'quiz',
-      label: 'Lesson quiz',
-      sub:
-        stepEvidence.bestQuizScore !== null
-          ? `Best ${stepEvidence.bestQuizScore}%`
-          : 'Start',
-      completed: stepEvidence.quizDone,
-      onClick: () =>
-        onNavigate('quiz', { quizId: focusLesson.id, lessonId: focusLesson.id }),
-    },
-  ];
+  const titleZhDisplay = formatScript(
+    focusContext.titleZh || bookMeta.titleZh,
+    settings.scriptMode
+  );
+  const volumeTitleZh = formatScript(bookMeta.titleZh, settings.scriptMode);
+  const unitTagZh = formatScript(
+    activeUnitSummary?.title ?? `Unit ${focusContext.unitNumber}`,
+    settings.scriptMode
+  );
+
+  const waitLabel =
+    effectiveSummary.isWaitingForNextStep && effectiveSummary.futureNextDueAt !== null
+      ? formatIntervalShort(new Date(effectiveSummary.futureNextDueAt), new Date())
+      : null;
+
+  const finalReviewQuizId = getFinalReviewQuizId(activeBookId);
+  const masteryQuizId = getMasteryQuizId(activeBookId);
 
   const sectionOptions = [
-    { id: 'lessons' as const, label: 'Lessons & Review', controlsId: 'book5-curriculum' },
+    { id: 'lessons' as const, label: 'Lessons & Review', controlsId: 'curriculum-section' },
     { id: 'progress' as const, label: 'Progress & Series', controlsId: 'dashboard-progress-panel' },
   ];
 
-  const unitOptions = BOOK5_UNITS.map((unit) => ({
-    id: String(unit.number),
-    label: `Unit ${unit.number}`,
+  const unitOptions = unitSummaries.map((u) => ({
+    id: String(u.unitNumber),
+    label: `Unit ${u.unitNumber}`,
   }));
 
-  const handleSeriesBookSelect = (b: ZhongwenBookNumber) => {
-    if (b === 5) {
-      setDashboardView('lessons');
-      scrollToElement('book5-curriculum');
-    } else {
-      onNavigate('quiz', { quizBook: b });
-    }
-  };
+  const activeBookProgress = seriesProgress[activeBookNumber];
 
   return (
     <div className="space-y-8 pb-4">
-      {/* Page Header — semantic h1 always present; visible bar on desktop, compact on phone */}
-      <header className="flex items-baseline justify-between gap-4 shell-desktop:pb-4 shell-desktop:border-b shell-desktop:border-[var(--divider)]">
-        <div className="min-w-0 flex items-baseline gap-3">
-          <h1 className="sr-only shell-desktop:not-sr-only text-[var(--type-page)] font-semibold leading-[var(--leading-heading)] text-[var(--ink)]">
-            Today
-          </h1>
-          <span
-            lang="zh-Hans"
-            className="hidden shell-desktop:inline font-songti text-sm text-[var(--ink-muted)]"
-          >
-            中文第五册
-          </span>
-        </div>
-        <div className="hidden shell-desktop:block text-sm text-[var(--ink-muted)] tabular-nums shrink-0">
-          {todayFormatted}
-        </div>
-      </header>
-
-      {/* Inline error / action notices */}
+      {/* Inline sync / enrollment notices */}
       {sync.status === 'error' && (
         <InlineNotice
           tone="danger"
@@ -730,297 +746,137 @@ export function Dashboard({
         </InlineNotice>
       )}
 
-      {/* Today Feature — 7/5 desktop split, compact immediate action on phone */}
-      <section className="@container">
+      {/* 1. Active Book & Current Chapter Header */}
+      <section className="@container space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--divider)]">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span
+              aria-hidden="true"
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: `var(${bookMeta.accentVar})` }}
+            />
+            <span className="text-xs font-semibold text-[var(--ink-secondary-text)]">
+              Today · {bookMeta.titleEn}
+            </span>
+            <span
+              lang={zhLang}
+              className="font-songti text-xs font-medium tracking-normal"
+              style={{ color: `var(${bookMeta.textVar})` }}
+            >
+              {volumeTitleZh}
+            </span>
+            <span className="hidden sm:inline text-xs text-[var(--ink-muted)]">
+              · {todayFormatted}
+            </span>
+          </div>
+
+          {onOpenBookChooser && (
+            <button
+              type="button"
+              onClick={onOpenBookChooser}
+              className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink-secondary-text)] hover:border-[var(--border-strong)] hover:text-[var(--ink)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Switch book</span>
+            </button>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-6 @[860px]:gap-10 items-start">
-          {/* Left: Chapter identity, honest queue summary, primary action */}
-          <div className="@[860px]:col-span-7 space-y-5 min-w-0">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0 space-y-2 flex-1">
-                <div className="text-xs font-medium text-[var(--ink-muted)]">
-                  {resumeSourceLabel} · Unit {activeUnitNumber}
-                  <span className="shell-desktop:hidden"> · {todayFormatted}</span>
-                </div>
-
-                <ChapterHeading
-                  number={focusLesson.number}
-                  titleZh={focusLesson.title}
-                  pinyin={focusLesson.titlePinyin}
-                  titleEn={focusLesson.titleEn}
-                  size="lg"
-                  headingAs="h2"
-                  ruleColor="var(--seal)"
-                />
-
-                {focusBridge.predecessors.length > 0 && (
-                  <p className="text-xs text-[var(--ink-muted)] leading-relaxed pt-0.5">
-                    Builds on{' '}
-                    {focusBridge.predecessors
-                      .slice(0, 2)
-                      .map((p) => `B${p.book}·L${p.lesson} 《${p.lessonMeta?.title ?? ''}》`)
-                      .join(' · ')}{' '}
-                    · {focusBridge.b14SharePct}% Books 1–4 foundation
-                  </p>
-                )}
-              </div>
-
-              {/* Compact side illustration on phones / tablets below 860px content width */}
-              {focusPlate && (
-                <div className="@[860px]:hidden w-16 h-16 sm:w-24 sm:h-24 rounded-[12px] overflow-hidden border border-[var(--border)] bg-[var(--surface-muted)] shrink-0">
-                  <img
-                    src={focusPlate.src}
-                    alt={focusPlate.alt}
-                    width={focusPlate.width}
-                    height={focusPlate.height}
-                    className="w-full h-full object-cover dark:brightness-90 dark:contrast-105"
+          <div className="@[860px]:col-span-7 space-y-4 min-w-0">
+            <ChapterHeading
+              number={focusContext.lessonNumber}
+              titleZh={titleZhDisplay}
+              pinyin={focusContext.pinyin}
+              titleEn={focusContext.titleEn}
+              motifUnit={focusContext.unitNumber}
+              unitTagZh={unitTagZh}
+              unitTagEn={`Unit ${focusContext.unitNumber}`}
+              ruleColor={`var(${bookMeta.accentVar})`}
+              scriptLang={zhLang}
+              headingAs="h1"
+              size="lg"
+              trailing={
+                bookHasActivity ? (
+                  <SealStamp
+                    label="开卷"
+                    size="sm"
+                    scriptMode={settings.scriptMode}
+                    ariaLabel={`Active study in ${bookMeta.titleEn}`}
                   />
-                </div>
+                ) : undefined
+              }
+            />
+
+            <div className="space-y-2">
+              <StudyExpression
+                context="today"
+                scriptMode={settings.scriptMode}
+              />
+              {focusBridge && focusBridge.predecessors.length > 0 && (
+                <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                  Builds on{' '}
+                  {focusBridge.predecessors
+                    .slice(0, 2)
+                    .map(
+                      (p) =>
+                        `B${p.book}·L${p.lesson} 《${formatScript(p.lessonMeta?.title ?? '', settings.scriptMode)}》`
+                    )
+                    .join(' · ')}{' '}
+                  · {focusBridge.b14SharePct}% Books 1–4 foundation
+                </p>
               )}
             </div>
 
-            {/* Review Queue Summary — visibly distinguishes recognition vs writing */}
-            <div className="pt-1 space-y-2.5">
-              {primaryFeature.state === 'first-session' && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-                    <Sparkles className="w-4 h-4 text-[var(--amber-text)] shrink-0" aria-hidden="true" />
-                    <span>Welcome to Zhongwen Book 5 Studio</span>
-                  </div>
-                  <p className="text-sm text-[var(--ink-secondary-text)] leading-relaxed max-w-xl">
-                    Begin with Lesson 1 reading and flashcards, or take the 3-minute Books 1–4
-                    placement to calibrate Adaptive Pinyin.
-                  </p>
-                </div>
-              )}
-
-              {primaryFeature.state === 'no-enrollments' && (
-                <div className="space-y-1">
-                  <div className="text-base font-semibold text-[var(--ink)]">
-                    No lessons enrolled yet
-                  </div>
-                  <p className="text-sm text-[var(--ink-muted)] leading-relaxed">
-                    Enroll Lesson 1 to start your spaced-repetition schedule, or browse Units 1–4 below.
-                  </p>
-                </div>
-              )}
-
-              {primaryFeature.state === 'due' && (
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                    <span className="text-xl sm:text-2xl font-semibold text-[var(--ink)] tabular-nums">
-                      {recognitionDue > 0
-                        ? `${formatCount(recognitionDue)} recognition ready`
-                        : `${formatCount(writingDueCount)} writing ready`}
-                    </span>
-                    {queueInfo.newTodayCount > 0 && (
-                      <span className="text-xs font-mono tabular-nums text-[var(--ink-muted)]">
-                        {formatCount(queueInfo.newTodayCount)} new today
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm tabular-nums text-[var(--ink-secondary-text)]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className="w-2 h-2 rounded-full bg-[var(--jade-fill)] shrink-0"
-                        aria-hidden="true"
-                      />
-                      Recognition: <strong className="font-semibold text-[var(--ink)]">{formatCount(recognitionDue)}</strong>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className="w-2 h-2 rounded-xs bg-[var(--seal-fill)] shrink-0"
-                        aria-hidden="true"
-                      />
-                      Writing: <strong className="font-semibold text-[var(--ink)]">{formatCount(writingDueCount)}</strong>
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {primaryFeature.state === 'relearning' && (
-                <div className="flex items-start gap-2.5">
-                  <Clock className="w-4 h-4 text-[var(--amber-text)] shrink-0 mt-1" aria-hidden="true" />
-                  <div className="space-y-0.5">
-                    <div className="text-base font-semibold text-[var(--ink)] tabular-nums">
-                      {formatCount(relearningWaitingCount)}{' '}
-                      {relearningWaitingCount === 1 ? 'relearning card' : 'relearning cards'} waiting
-                    </div>
-                    <p className="text-sm text-[var(--ink-muted)]">
-                      Next review {nextDueLabel}. Keep reading while the interval finishes.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {(primaryFeature.state === 'incomplete' || primaryFeature.state === 'caught-up') && (
-                <div className="flex items-center gap-3">
-                  <SealStamp label="今日完成" size="sm" />
-                  <div className="min-w-0">
-                    <div className="text-base font-semibold text-[var(--jade-text)]">
-                      {isCaughtUpToday && !isLessonIncomplete
-                        ? 'All caught up for today'
-                        : 'Today’s review queue is clear'}
-                    </div>
-                    <div className="text-xs text-[var(--ink-muted)] tabular-nums">
-                      {formatCount(queueInfo.reviewedTodayCount)} reviewed today · Recognition: 0 · Writing: 0
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Primary & Supporting Action */}
-              <div className="flex flex-wrap items-center gap-2.5 pt-2">
+            {/* 2. One Next Recommended Action Hero Card */}
+            <StudySurface
+              elevated
+              padding="md"
+              className="space-y-3 border-[var(--border-strong)]"
+            >
+              <div className="text-xs font-medium text-[var(--ink-muted)]">
+                Next recommended step
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-lg sm:text-xl font-semibold text-[var(--ink)] leading-snug">
+                  {recommendation.title}
+                </h2>
+                <p className="text-sm text-[var(--ink-secondary-text)] leading-relaxed max-w-[60ch]">
+                  {recommendation.detail}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <Button
                   variant="primary"
                   size="md"
-                  onClick={primaryFeature.primaryAction}
-                  trailingIcon={<ArrowRight className="w-4 h-4" />}
+                  onClick={handleRecommendationPrimary}
+                  trailingIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
                 >
-                  {primaryFeature.primaryLabel}
+                  {recommendation.ctaLabel}
                 </Button>
-                <Button
-                  variant="quiet"
-                  size="md"
-                  onClick={primaryFeature.secondaryAction}
-                >
-                  {primaryFeature.secondaryLabel}
-                </Button>
-              </div>
-            </div>
-
-            {/* Expandable backlog smoothing & vocabulary preview (keeps above-the-fold calm) */}
-            {(queueInfo.backlogOverflow > 0 || dueWords.length > 0 || suggestedWords.length > 0) && (
-              <div className="border-t border-[var(--divider)] pt-1">
-                {queueInfo.backlogOverflow > 0 && (
-                  <DisclosureRow
-                    title="Backlog smoothing active"
-                    subtitle={`${formatCount(queueInfo.backlogOverflow)} extra overdue cards spread across coming days`}
-                    badge={
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--amber-text)]">
-                        <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                        Capped
-                      </span>
+                {recommendation.step === 'review' && (
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    onClick={() =>
+                      onNavigate('reader', {
+                        bookId: activeBookId,
+                        lessonId: focusContext.canonicalLessonId,
+                      })
                     }
                   >
-                    <p className="text-xs text-[var(--ink-secondary-text)] leading-relaxed">
-                      To keep daily study sustainable, today&apos;s recognition queue is capped at{' '}
-                      <strong className="font-semibold text-[var(--ink)]">
-                        {formatCount(settings.maxReviewsPerDay)} reviews
-                      </strong>
-                      . The remaining{' '}
-                      <strong className="font-semibold text-[var(--ink)]">
-                        {formatCount(queueInfo.backlogOverflow)} overdue cards
-                      </strong>{' '}
-                      stay queued automatically across coming days without losing FSRS progress.
-                    </p>
-                  </DisclosureRow>
-                )}
-
-                {(dueWords.length > 0 || suggestedWords.length > 0) && (
-                  <DisclosureRow
-                    title={
-                      dueWords.length > 0
-                        ? `Preview scheduled due words (${formatCount(dueWords.length)})`
-                        : `Preview suggested words from L${focusLesson.number} (${formatCount(suggestedWords.length)})`
-                    }
-                    subtitle={
-                      dueWords.length > 0 && suggestedWords.length > 0
-                        ? `Plus ${formatCount(suggestedWords.length)} suggested from Lesson ${focusLesson.number}`
-                        : dueWords.length > 0
-                          ? 'Scheduled by FSRS for review now'
-                          : 'Not currently due — for quick familiarization'
-                    }
-                  >
-                    <div className="space-y-4">
-                      {dueWords.length > 0 && (
-                        <div>
-                          <div className="text-xs font-semibold text-[var(--ink-muted)] mb-1.5">
-                            Scheduled due now
-                          </div>
-                          <div className="divide-y divide-[var(--divider)]">
-                            {dueWords.map((entry) => (
-                              <div key={entry.lexemeId} className="flex items-center gap-3 py-2">
-                                <ToneColoredWord
-                                  text={entry.word}
-                                  tones={entry.tones}
-                                  enabled={settings.toneColors}
-                                  className="font-hanzi text-base font-semibold text-[var(--ink)] shrink-0"
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-xs text-[var(--ink)] leading-snug break-words">
-                                    {entry.gloss}
-                                  </div>
-                                  <div
-                                    lang="zh-Latn"
-                                    className="font-pinyin text-xs text-[var(--ink-muted)] truncate"
-                                  >
-                                    {entry.pinyin}
-                                  </div>
-                                </div>
-                                <IconButton
-                                  label={`Play ${entry.word}`}
-                                  onClick={() =>
-                                    playMandarinAudio({ text: entry.word, voice: settings.voiceGender })
-                                  }
-                                >
-                                  <Volume2 className="w-4 h-4" aria-hidden="true" />
-                                </IconButton>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {suggestedWords.length > 0 && (
-                        <div>
-                          <div className="text-xs font-semibold text-[var(--ink-muted)] mb-1.5">
-                            Suggested from Lesson {focusLesson.number} (not currently due)
-                          </div>
-                          <div className="divide-y divide-[var(--divider)]">
-                            {suggestedWords.map((entry) => (
-                              <div key={entry.lexemeId} className="flex items-center gap-3 py-2">
-                                <ToneColoredWord
-                                  text={entry.word}
-                                  tones={entry.tones}
-                                  enabled={settings.toneColors}
-                                  className="font-hanzi text-base font-semibold text-[var(--ink)] shrink-0"
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-xs text-[var(--ink)] leading-snug break-words">
-                                    {entry.gloss}
-                                  </div>
-                                  <div
-                                    lang="zh-Latn"
-                                    className="font-pinyin text-xs text-[var(--ink-muted)] truncate"
-                                  >
-                                    {entry.pinyin}
-                                  </div>
-                                </div>
-                                <IconButton
-                                  label={`Play ${entry.word}`}
-                                  onClick={() =>
-                                    playMandarinAudio({ text: entry.word, voice: settings.voiceGender })
-                                  }
-                                >
-                                  <Volume2 className="w-4 h-4" aria-hidden="true" />
-                                </IconButton>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </DisclosureRow>
+                    Continue Lesson {focusContext.lessonNumber}
+                  </Button>
                 )}
               </div>
-            )}
+            </StudySurface>
           </div>
 
-          {/* Right: Lesson illustration plate + quiet passage familiarity readout (desktop >= 860px) */}
-          <div className="hidden @[860px]:flex @[860px]:col-span-5 flex-col gap-3 min-w-0">
-            {focusPlate ? (
+          {/* Right column: Book 5 authored lesson illustration plate */}
+          {focusPlate && (
+            <div className="@[860px]:col-span-5 min-w-0">
               <figure className="space-y-2">
-                <div className="aspect-[4/3] w-full rounded-[14px] overflow-hidden border border-[var(--border)] bg-[var(--surface-muted)]">
+                <div className="aspect-[4/3] w-full max-w-md @[860px]:max-w-none rounded-[14px] overflow-hidden border border-[var(--border)] bg-[var(--surface-muted)]">
                   <img
                     src={focusPlate.src}
                     alt={focusPlate.alt}
@@ -1032,120 +888,202 @@ export function Dashboard({
                 {(focusPlate.captionZh || focusPlate.captionEn) && (
                   <figcaption className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-[var(--ink-muted)]">
                     {focusPlate.captionZh && (
-                      <span lang="zh-Hans" className="font-songti">
-                        {focusPlate.captionZh}
+                      <span lang={zhLang} className="font-songti tracking-normal">
+                        {formatScript(focusPlate.captionZh, settings.scriptMode)}
                       </span>
                     )}
                     {focusPlate.captionEn && <span>{focusPlate.captionEn}</span>}
                   </figcaption>
                 )}
               </figure>
-            ) : (
-              <StudySurface padding="md" className="space-y-3">
-                <div className="text-xs font-medium text-[var(--ink-muted)]">
-                  Current lesson familiarity
-                </div>
-                <div className="flex items-baseline gap-2">
-                  <span className="text-3xl font-semibold tabular-nums text-[var(--ink)]">
-                    {knownPct}%
-                  </span>
-                  <span className="text-sm text-[var(--ink-muted)]">of passage tokens known</span>
-                </div>
-                <ProgressLine
-                  value={knownPct}
-                  max={100}
-                  label={`Lesson ${focusLesson.number} passage familiarity`}
-                  colorVar="--jade-fill"
-                  size="normal"
-                />
-                <div className="text-xs text-[var(--ink-muted)] tabular-nums">
-                  {formatCount(focusMastered)} / {formatCount(focusIds.length)} new words mastered
-                </div>
-              </StudySurface>
-            )}
+            </div>
+          )}
+        </div>
+      </section>
 
-            {focusPlate && (
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-baseline justify-between gap-2 text-xs">
-                  <span className="text-[var(--ink-secondary-text)] tabular-nums">
-                    <strong className="font-semibold text-[var(--ink)]">{knownPct}%</strong> of this
-                    passage known
+      {/* 3. Global Review Summary Strip */}
+      <section
+        aria-label="Global review summary"
+        className="pt-5 border-t border-[var(--divider)] space-y-3"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5">
+          <div className="min-w-0 space-y-1.5">
+            {effectiveSummary.totalDueNow > 0 ? (
+              <>
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="text-base font-semibold text-[var(--ink)] tabular-nums">
+                    {formatCount(effectiveSummary.totalDueNow)} due now in Review
                   </span>
-                  <span className="font-mono text-[var(--ink-muted)] tabular-nums">
-                    {formatCount(focusMastered)}/{formatCount(focusIds.length)} mastered
+                  {effectiveSummary.newAvailableCount > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-[var(--ink-muted)]">
+                      {formatCount(effectiveSummary.newAvailableCount)} new available
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm tabular-nums text-[var(--ink-secondary-text)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-2 h-2 rounded-full bg-[var(--jade-fill)] shrink-0"
+                      aria-hidden="true"
+                    />
+                    Recognition:{' '}
+                    <strong className="font-semibold text-[var(--ink)]">
+                      {formatCount(effectiveSummary.recognitionDueNow)}
+                    </strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-2 h-2 rounded-xs bg-[var(--seal-fill)] shrink-0"
+                      aria-hidden="true"
+                    />
+                    Writing:{' '}
+                    <strong className="font-semibold text-[var(--ink)]">
+                      {formatCount(effectiveSummary.writingDueNow)}
+                    </strong>
                   </span>
                 </div>
-                <ProgressLine
-                  value={knownPct}
-                  max={100}
-                  label={`Lesson ${focusLesson.number} passage familiarity`}
-                  colorVar="--jade-fill"
+              </>
+            ) : effectiveSummary.isWaitingForNextStep && waitLabel ? (
+              <div className="flex items-start gap-2.5">
+                <Clock
+                  className="w-4 h-4 text-[var(--amber-text)] shrink-0 mt-0.5"
+                  aria-hidden="true"
                 />
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-[var(--ink)]">
+                    Next learning step scheduled in{' '}
+                    <span className="font-mono tabular-nums">{waitLabel}</span>
+                  </div>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    Continue reading or writing while your short interval finishes.
+                  </p>
+                </div>
+              </div>
+            ) : effectiveSummary.canShowTodayCompleteSeal ? (
+              <div className="flex items-center gap-2.5">
+                <SealStamp
+                  label="今日完成"
+                  size="sm"
+                  scriptMode={settings.scriptMode}
+                  ariaLabel="Today's reviews completed"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--jade-text)]">
+                    All reviews caught up for today
+                  </div>
+                  <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+                    {formatCount(effectiveSummary.todayReviewedCount)}{' '}
+                    {effectiveSummary.todayReviewedCount === 1 ? 'review' : 'reviews'} logged today
+                    · Recognition: 0 · Writing: 0
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold text-[var(--ink)]">
+                  No cards due right now
+                </div>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {records.length === 0
+                    ? `Enroll ${bookMeta.titleEn} Lesson 1 below to start spaced review.`
+                    : 'Your recognition and writing queues are clear.'}
+                </p>
               </div>
             )}
           </div>
-        </div>
-      </section>
 
-      {/* Daily Study Path — open band with hairline top rule */}
-      <section className="pt-6 border-t border-[var(--divider)] space-y-4">
-        <SectionHeader
-          title="Your study path"
-          headingAs="h2"
-          action={
-            <span className="text-xs font-mono tabular-nums text-[var(--ink-muted)] @[860px]:hidden">
-              {knownPct}% known · {formatCount(focusMastered)}/{formatCount(focusIds.length)}
-            </span>
-          }
-        />
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-          {steps.map((step, index) => (
-            <button
-              key={step.key}
-              type="button"
-              onClick={step.onClick}
-              className="group min-h-[72px] p-3.5 rounded-[12px] border border-[var(--divider)] bg-[var(--surface)]/75 hover:bg-[var(--surface)] hover:border-[var(--border-strong)] text-left flex flex-col justify-between gap-2.5 cursor-pointer transition-[background-color,border-color] duration-[var(--dur-fast)] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-[2px] focus-visible:outline-[var(--focus-ring)]"
-            >
-              <div className="flex items-center justify-between gap-2 w-full">
-                <div className="flex items-center gap-2 min-w-0">
-                  {step.completed ? (
-                    <span
-                      className="w-5 h-5 rounded-full bg-[var(--jade-fill)] text-[var(--ink-on-fill)] flex items-center justify-center shrink-0"
-                      aria-hidden="true"
-                    >
-                      <Check className="w-3 h-3" />
-                    </span>
-                  ) : (
-                    <span
-                      className="w-5 h-5 rounded-full border border-[var(--border-strong)] flex items-center justify-center shrink-0 text-xs font-mono tabular-nums text-[var(--ink-muted)] group-hover:border-[var(--accent-fill)] group-hover:text-[var(--accent-text)]"
-                      aria-hidden="true"
-                    >
-                      {index + 1}
-                    </span>
-                  )}
-                  <span className="text-sm font-semibold text-[var(--ink)] truncate">
-                    {step.label}
+          <Button
+            variant={effectiveSummary.totalDueNow > 0 ? 'secondary' : 'quiet'}
+            size="sm"
+            className="shrink-0 self-start sm:self-center"
+            onClick={() => onNavigate('review')}
+          >
+            Open Review
+          </Button>
+        </div>
+
+        {(effectiveSummary.backlogOverflow > 0 || dueWordPreview.length > 0) && (
+          <div className="divide-y divide-[var(--divider)]">
+            {effectiveSummary.backlogOverflow > 0 && (
+              <DisclosureRow
+                title="Backlog smoothing active"
+                subtitle={`${formatCount(effectiveSummary.backlogOverflow)} extra overdue cards spread across coming days`}
+                badge={
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--amber-text)]">
+                    <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                    Capped
                   </span>
+                }
+              >
+                <p className="text-xs text-[var(--ink-secondary-text)] leading-relaxed">
+                  Today&apos;s recognition queue is capped at{' '}
+                  <strong className="font-semibold text-[var(--ink)]">
+                    {formatCount(settings.maxReviewsPerDay)} reviews
+                  </strong>
+                  . The remaining{' '}
+                  <strong className="font-semibold text-[var(--ink)]">
+                    {formatCount(effectiveSummary.backlogOverflow)} overdue cards
+                  </strong>{' '}
+                  stay queued across coming days without losing FSRS progress.
+                </p>
+              </DisclosureRow>
+            )}
+
+            {dueWordPreview.length > 0 && (
+              <DisclosureRow
+                title={`Preview scheduled due words (${formatCount(dueWordPreview.length)})`}
+                subtitle="Scheduled by FSRS for review now"
+              >
+                <div className="divide-y divide-[var(--divider)]">
+                  {dueWordPreview.map((entry) => (
+                    <div key={entry.lexemeId} className="flex items-center gap-3 py-2">
+                      <ToneColoredWord
+                        text={formatScript(entry.word, settings.scriptMode)}
+                        tones={entry.tones}
+                        enabled={settings.toneColors}
+                        className="font-hanzi text-base font-semibold text-[var(--ink)] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs text-[var(--ink)] leading-snug break-words">
+                          {entry.gloss}
+                        </div>
+                        <div
+                          lang="zh-Latn"
+                          className="font-pinyin text-xs text-[var(--ink-muted)] truncate"
+                        >
+                          {entry.pinyin}
+                        </div>
+                      </div>
+                      <IconButton
+                        label={`Play ${entry.word}`}
+                        onClick={() =>
+                          playMandarinAudio({
+                            text: entry.word,
+                            voice: settings.voiceGender,
+                          })
+                        }
+                      >
+                        <Volume2 className="w-4 h-4" aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                  ))}
                 </div>
-                <ChevronRight
-                  className="w-4 h-4 shrink-0 text-[var(--ink-muted)] group-hover:text-[var(--ink)] group-hover:translate-x-0.5 transition-[color,transform] duration-[var(--dur-fast)] ease-[var(--ease-out)] motion-reduce:transition-none"
-                  aria-hidden="true"
-                />
-              </div>
-              <div className="flex items-baseline justify-between gap-2 min-w-0">
-                <span className="text-xs text-[var(--ink-muted)] tabular-nums truncate">
-                  {step.sub}
-                </span>
-                {step.completed && (
-                  <span className="sr-only">Completed</span>
-                )}
-              </div>
-            </button>
-          ))}
-        </div>
+              </DisclosureRow>
+            )}
+          </div>
+        )}
       </section>
 
-      {/* Dashboard Sections switcher: Lessons & Review vs Progress & Series */}
+      {/* 4. Ordered Study Path (循序渐进 · Your study path) */}
+      <StudyPath
+        steps={studyPathSteps}
+        accentVar={bookMeta.accentVar}
+        scriptMode={settings.scriptMode}
+        onSelectStep={handleSelectStep}
+        className="pt-5 border-t border-[var(--divider)]"
+      />
+
+      {/* Section switcher: Current Book Curriculum vs Progress & Series */}
       <div id="dashboard-sections-tabs" className="scroll-mt-4">
         <SegmentedControl
           mode="underline"
@@ -1153,87 +1091,115 @@ export function Dashboard({
           ariaLabel="Dashboard sections"
           options={sectionOptions}
           value={dashboardView}
-          onChange={(next) => setDashboardView(next)}
+          onChange={setDashboardView}
         />
       </div>
 
-      {/* Curriculum Panel (kept mounted, hidden via CSS) */}
+      {/* 5. Current Book Curriculum (4 units × 3 lessons for active book) */}
       <section
-        id="book5-curriculum"
+        id="curriculum-section"
         className={`${dashboardView === 'lessons' ? '' : 'hidden'} space-y-5 scroll-mt-4`}
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <SegmentedControl
             mode="pill"
             semantics="tabs"
-            ariaLabel="Book 5 units"
+            ariaLabel={`${bookMeta.titleEn} units`}
             options={unitOptions}
             value={String(selectedUnitNumber)}
-            onChange={(next) => setSelectedUnitNumber(Number(next))}
+            onChange={(next) => setSelectedUnitNumber(Number(next) as StudyUnitNumber)}
             className="max-w-full overflow-x-auto scrollbar-none"
           />
 
           <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 min-w-0">
             <span className="text-xs font-mono text-[var(--ink-muted)] tabular-nums">
-              {formatCount(unitEnrolled)}/{formatCount(unitIds.length)} enrolled
+              {formatCount(unitEnrolledCount)}/{formatCount(unitTotalCount)} enrolled
             </span>
-            {!unitFullyEnrolled && (
+            {!unitFullyEnrolled && unitTotalCount > 0 && (
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => handleSafeEnrollUnit(selectedUnit.number)}
+                disabled={enrollBusyKey !== null}
+                onClick={() => void handleSafeEnrollUnit(selectedUnit.unitNumber)}
               >
-                Enroll Unit {selectedUnit.number}
+                {enrollBusyKey === `${activeBookId}-unit-${selectedUnit.unitNumber}`
+                  ? 'Enrolling…'
+                  : `Enroll Unit ${selectedUnit.unitNumber}`}
               </Button>
             )}
           </div>
         </div>
 
         <div className="space-y-2.5">
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-0.5">
+          <div className="flex items-center gap-2.5 px-0.5">
+            <UnitMotif unit={selectedUnit.unitNumber} className="h-6 w-6 shrink-0" />
             <h3 className="text-sm font-semibold text-[var(--ink)]">
-              Unit {selectedUnit.number} ·{' '}
-              <span lang="zh-Hans" className="font-songti">
-                {selectedUnit.titleZh}
+              {activeBookId !== 'b5' && `Unit ${selectedUnit.unitNumber} · `}
+              <span lang={activeBookId === 'b5' ? 'en' : zhLang} className="font-songti tracking-normal">
+                {formatScript(selectedUnit.title, settings.scriptMode)}
               </span>
             </h3>
-            <span className="text-xs text-[var(--ink-muted)]">{selectedUnit.subtitle}</span>
           </div>
 
           <StudySurface padding="none" className="divide-y divide-[var(--divider)] overflow-hidden">
-            {selectedUnit.lessons.map((lesson) => {
-              const ids = lessonLexemeIds(lesson);
-              const lessonEnrolled = ids.filter((id) => recordMap.has(id)).length;
-              const lessonMastered = ids.filter(
-                (id) => (recordMap.get(id)?.fsrsCard.stability ?? 0) >= 2
-              ).length;
-              const ratio = ids.length ? lessonMastered / ids.length : 0;
-              const fullyEnrolledLesson = lessonEnrolled === ids.length;
-              const masteredDone = ratio >= 0.8;
+            {unitLessonEvidences.map(({ context: lesson, evidence }) => {
+              const lessonLabel = `${bookMeta.titleEn} Lesson ${lesson.lessonNumber}`;
+              const enrolled = evidence.review.enrolledCount;
+              const total = evidence.review.totalCount;
+              const fullyEnrolled = total > 0 && enrolled === total;
+              const busy = enrollBusyKey === lesson.canonicalLessonId;
+
+              const statusParts: string[] = [];
+              if (evidence.readListen.readComplete) statusParts.push('Read');
+              if (evidence.write.writtenCount > 0) {
+                statusParts.push(`Written ${evidence.write.writtenCount}/${evidence.write.totalCount}`);
+              }
+              if (evidence.quiz.bestScore !== null) {
+                statusParts.push(`Quiz ${Math.round(evidence.quiz.bestScore)}%`);
+              }
+              if (statusParts.length === 0) {
+                statusParts.push(
+                  enrolled > 0
+                    ? `${formatCount(enrolled)}/${formatCount(total)} enrolled`
+                    : `${formatCount(total)} ${total === 1 ? 'card' : 'cards'}`
+                );
+              }
 
               return (
                 <div
-                  key={lesson.id}
+                  key={lesson.canonicalLessonId}
                   className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[var(--bg)]/60 transition-colors duration-[var(--dur-fast)]"
                 >
                   <button
                     type="button"
-                    onClick={() => onNavigate('reader', { lessonId: lesson.id })}
+                    onClick={() =>
+                      onNavigate('reader', {
+                        bookId: activeBookId,
+                        lessonId: lesson.canonicalLessonId,
+                      })
+                    }
                     className="flex-1 min-w-0 flex items-center gap-3 text-left min-h-[48px] cursor-pointer rounded-[8px] focus-visible:outline-2 focus-visible:outline-offset-[2px] focus-visible:outline-[var(--focus-ring)]"
                   >
-                    {masteredDone ? (
+                    {evidence.coreComplete ? (
                       <span
                         className="w-5 h-5 rounded-full bg-[var(--jade-fill)] text-[var(--ink-on-fill)] flex items-center justify-center shrink-0"
                         aria-hidden="true"
                       >
                         <Check className="w-3 h-3" />
                       </span>
-                    ) : lessonEnrolled > 0 ? (
+                    ) : enrolled > 0 ||
+                      evidence.readListen.readComplete ||
+                      evidence.write.writtenCount > 0 ||
+                      evidence.quiz.attemptCount > 0 ? (
                       <span
-                        className="w-5 h-5 rounded-full border-2 border-[var(--accent-fill)] flex items-center justify-center shrink-0"
+                        className="w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0"
+                        style={{ borderColor: `var(${bookMeta.accentVar})` }}
                         aria-hidden="true"
                       >
-                        <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-fill)]" />
+                        <span
+                          className="w-1.5 h-1.5 rounded-full"
+                          style={{ backgroundColor: `var(${bookMeta.accentVar})` }}
+                        />
                       </span>
                     ) : (
                       <span
@@ -1245,60 +1211,67 @@ export function Dashboard({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
                         <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-                          {String(lesson.number).padStart(2, '0')}
+                          {String(lesson.lessonNumber).padStart(2, '0')}
                         </span>
-                        <span
-                          lang="zh-Hans"
-                          className="font-songti text-base font-semibold text-[var(--ink)]"
-                        >
-                          {lesson.title}
-                        </span>
-                        <span className="text-xs text-[var(--ink-muted)]">{lesson.titleEn}</span>
-                        {masteredDone && <SealStamp label="已掌握" size="sm" />}
-                      </div>
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-xs text-[var(--ink-muted)] tabular-nums">
-                          {lessonMastered > 0
-                            ? `${formatCount(lessonMastered)}/${formatCount(ids.length)} mastered`
-                            : lessonEnrolled > 0
-                              ? `${formatCount(lessonEnrolled)}/${formatCount(ids.length)} enrolled`
-                              : `${formatCount(ids.length)} words`}
-                        </span>
-                        {lessonMastered > 0 && (
-                          <div className="w-20 shrink-0">
-                            <ProgressLine
-                              value={lessonMastered}
-                              max={ids.length}
-                              label={`Lesson ${lesson.number} mastery`}
-                              colorVar="--jade-fill"
-                            />
-                          </div>
+                        {lesson.titleZh && (
+                          <span
+                            lang={zhLang}
+                            className="font-songti text-base font-semibold tracking-normal text-[var(--ink)]"
+                          >
+                            {formatScript(lesson.titleZh, settings.scriptMode)}
+                          </span>
                         )}
+                        <span className="text-xs text-[var(--ink-muted)]">{lesson.titleEn}</span>
+                        {evidence.quiz.bestScore !== null && evidence.quiz.bestScore >= 80 && (
+                          <SealStamp
+                            label="优秀"
+                            size="sm"
+                            scriptMode={settings.scriptMode}
+                            ariaLabel="Excellent quiz score"
+                          />
+                        )}
+                      </div>
+                      <div className="text-xs text-[var(--ink-muted)] tabular-nums">
+                        {statusParts.join(' · ')}
                       </div>
                     </div>
                   </button>
 
-                  <div className="flex items-center gap-1.5 shrink-0 pl-8 sm:pl-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0 pl-8 sm:pl-0">
                     <Button
                       variant="quiet"
                       size="sm"
-                      onClick={() => onNavigate('reader', { lessonId: lesson.id })}
+                      onClick={() =>
+                        onNavigate('reader', {
+                          bookId: activeBookId,
+                          lessonId: lesson.canonicalLessonId,
+                        })
+                      }
                     >
                       Read
                     </Button>
                     <Button
                       variant="quiet"
                       size="sm"
-                      onClick={() => onNavigate('hanzi', { lessonId: lesson.id })}
+                      onClick={() =>
+                        onNavigate('hanzi', {
+                          bookId: activeBookId,
+                          lessonId: lesson.canonicalLessonId,
+                        })
+                      }
                     >
                       Write
                     </Button>
-                    {fullyEnrolledLesson ? (
+                    {fullyEnrolled || total === 0 ? (
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() =>
-                          onNavigate('quiz', { quizId: lesson.id, lessonId: lesson.id })
+                          onNavigate('quiz', {
+                            bookId: activeBookId,
+                            quizId: lesson.canonicalQuizId,
+                            lessonId: lesson.canonicalLessonId,
+                          })
                         }
                       >
                         Quiz
@@ -1307,12 +1280,13 @@ export function Dashboard({
                       <Button
                         variant="secondary"
                         size="sm"
+                        disabled={enrollBusyKey !== null}
                         className="text-[var(--seal-text)] border-[var(--seal)]/35 hover:bg-[var(--seal-soft)]"
                         onClick={() =>
-                          handleSafeEnrollLesson(lesson.id, `Lesson ${lesson.number}`)
+                          void handleSafeEnrollLesson(lesson.canonicalLessonId, lessonLabel)
                         }
                       >
-                        Enroll
+                        {busy ? 'Adding…' : 'Enroll'}
                       </Button>
                     )}
                   </div>
@@ -1320,7 +1294,7 @@ export function Dashboard({
               );
             })}
 
-            {/* Unit Review row */}
+            {/* Unit Review Row */}
             <div className="px-4 py-3.5 bg-[var(--surface-muted)]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-center gap-3 min-w-0">
                 <ListChecks
@@ -1329,147 +1303,144 @@ export function Dashboard({
                 />
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-[var(--ink)]">
-                    Unit {selectedUnit.number} Review ·{' '}
-                    <span lang="zh-Hans" className="font-songti">
-                      综合练习
+                    Unit {selectedUnit.unitNumber} Review ·{' '}
+                    <span lang={zhLang} className="font-songti tracking-normal">
+                      {formatScript('综合练习', settings.scriptMode)}
                     </span>
                   </div>
                   <div className="text-xs text-[var(--ink-muted)]">
-                    Dictation, cloze, word order &amp; pronunciation
+                    {isFoundation
+                      ? `Official review quiz for ${bookMeta.titleEn} Unit ${selectedUnit.unitNumber}`
+                      : 'Dictation, cloze, word order & pronunciation'}
                   </div>
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0 pl-8 sm:pl-0">
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  onClick={() =>
-                    onNavigate('workshop', {
-                      workshopTab: 'reviews',
-                      reviewId: selectedUnit.reviewId,
-                    })
-                  }
-                >
-                  Open Review
-                </Button>
+                {!isFoundation && (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() =>
+                      onNavigate('workshop', {
+                        bookId: 'b5',
+                        workshopTab: 'reviews',
+                        reviewId: selectedUnit.unitReviewQuizId as UnitReviewData['id'],
+                      })
+                    }
+                  >
+                    Open Review
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => onNavigate('quiz', { quizId: selectedUnit.reviewId })}
+                  onClick={() =>
+                    onNavigate('quiz', {
+                      bookId: activeBookId,
+                      quizId: selectedUnit.unitReviewQuizId,
+                    })
+                  }
                 >
-                  Quiz
+                  Unit Quiz
                 </Button>
               </div>
             </div>
 
-            {/* Final Review & HSK Capstone row */}
+            {/* Final Review / Volume Mastery Test Row (Lesson 12 never loops to L1) */}
             <div className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="min-w-0 pl-8">
-                <div className="text-sm font-semibold text-[var(--ink)]">
-                  Final Review &amp; HSK Capstone
-                </div>
-                <div className="text-xs text-[var(--ink-muted)]">
-                  <span lang="zh-Hans" className="font-songti">
-                    总练习
-                  </span>{' '}
-                  · All 12 lessons, 4 units
+              <div className="flex items-center gap-3 min-w-0">
+                <Award
+                  className="w-5 h-5 text-[var(--ink-muted)] shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--ink)]">
+                    {isFoundation
+                      ? `${bookMeta.titleEn} Mastery Test`
+                      : 'Final Review & HSK Capstone'}
+                  </div>
+                  <div className="text-xs text-[var(--ink-muted)]">
+                    <span lang={zhLang} className="font-songti tracking-normal">
+                      {formatScript('总练习', settings.scriptMode)}
+                    </span>{' '}
+                    · All 12 lessons, 4 units
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0 pl-8 sm:pl-0">
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  onClick={() =>
-                    onNavigate('workshop', { workshopTab: 'reviews', reviewId: 'final-review' })
-                  }
-                >
-                  Final Review
-                </Button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 pl-8 sm:pl-0">
+                {!isFoundation && (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() =>
+                      onNavigate('quiz', {
+                        bookId: 'b5',
+                        quizId: finalReviewQuizId,
+                      })
+                    }
+                  >
+                    Final Review
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => onNavigate('quiz', { quizId: 'hsk-book5-full' })}
+                  onClick={() =>
+                    onNavigate('quiz', {
+                      bookId: activeBookId,
+                      quizId: masteryQuizId,
+                    })
+                  }
                 >
-                  HSK Mock
+                  {isFoundation ? 'Mastery Test' : 'HSK Mock'}
                 </Button>
               </div>
             </div>
           </StudySurface>
         </div>
-
-        {/* Books 1–5 Studio — token-unified quick practice for all 60 lessons */}
-        <div
-          id="books-1-5-studio"
-          className="pt-6 border-t border-[var(--divider)] space-y-4 scroll-mt-4"
-        >
-          <SectionHeader
-            title="Books 1–5 Studio"
-            description="Cover-card volume library plus quick Reader · Write · Listen · Quiz practice for all 60 lessons."
-            headingAs="h3"
-          />
-          <BookSeriesShelf
-            variant="cards"
-            selectedBook={5}
-            progressByBook={seriesProgress}
-            onSelectBook={handleSeriesBookSelect}
-            ariaLabel="Zhongwen Books 1 to 5 studio shelf"
-          />
-          <LessonStudio
-            settings={settings}
-            records={records}
-            onRefreshData={onRefreshData}
-            onOpenReader={(lessonId) => onNavigate('reader', { lessonId })}
-            onOpenInHanziLab={
-              onOpenInHanziLab ??
-              ((char, lessonId) =>
-                onNavigate('hanzi', { lessonId, char, hanziMode: 'lesson' }))
-            }
-            onOpenQuiz={
-              onOpenQuiz ??
-              ((lessonId) => onNavigate('quiz', { quizId: lessonId, lessonId }))
-            }
-          />
-        </div>
       </section>
 
-      {/* Progress & Series Panel (kept mounted, hidden via CSS) */}
+      {/* 6. Progress & Series Secondary Tab */}
       <section
         id="dashboard-progress-panel"
         className={`${dashboardView === 'progress' ? '' : 'hidden'} space-y-8`}
       >
-        {/* Recognition & Writing summary — open two-column typographic layout */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 sm:gap-0 sm:divide-x sm:divide-[var(--divider)]">
           <div className="sm:pr-8 space-y-2.5">
             <div className="text-xs font-medium text-[var(--ink-muted)]">
-              Book 5 lexical mastery
+              {isFoundation
+                ? `${bookMeta.titleEn} character readiness`
+                : 'Book 5 lexical mastery'}
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-3xl font-semibold tabular-nums text-[var(--ink)]">
-                {formatCount(masteredCount)}
+                {formatCount(activeBookProgress?.completed ?? 0)}
               </span>
               <span className="text-sm text-[var(--ink-muted)] tabular-nums">
-                / {formatCount(totalLexemes)} words &amp; characters
+                / {formatCount(activeBookProgress?.total ?? 0)}{' '}
+                {isFoundation ? 'characters ready' : 'words & characters'}
               </span>
             </div>
             <ProgressLine
-              value={masteredCount}
-              max={totalLexemes}
-              label="Book 5 lexical mastery"
+              value={activeBookProgress?.completed ?? 0}
+              max={Math.max(1, activeBookProgress?.total ?? 1)}
+              label={`${bookMeta.titleEn} progress`}
               colorVar="--jade-fill"
               size="normal"
             />
             <p className="text-xs text-[var(--ink-muted)] tabular-nums">
-              Recognition queue: {formatCount(recognitionDue)} due · {formatCount(queueInfo.newTodayCount)} new today
+              Global recognition queue: {formatCount(effectiveSummary.recognitionDueNow)} due ·{' '}
+              {formatCount(effectiveSummary.recognitionNewAvailable)} new available
             </p>
           </div>
 
           <div className="sm:pl-8 space-y-2.5">
             <div className="text-xs font-medium text-[var(--ink-muted)]">
-              Writing recall schedule
+              Global writing recall queue
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-3xl font-semibold tabular-nums text-[var(--ink)]">
-                {formatCount(writingDueCount)}
+                {formatCount(effectiveSummary.writingDueNow)}
               </span>
               <span className="text-sm text-[var(--ink-muted)]">writing cards due</span>
             </div>
@@ -1481,8 +1452,13 @@ export function Dashboard({
                 variant="quiet"
                 size="sm"
                 className="-ml-3"
-                trailingIcon={<ArrowRight className="w-4 h-4" />}
-                onClick={() => onNavigate('hanzi', { lessonId: focusLesson.id })}
+                trailingIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
+                onClick={() =>
+                  onNavigate('hanzi', {
+                    bookId: activeBookId,
+                    lessonId: focusContext.canonicalLessonId,
+                  })
+                }
               >
                 Practice writing
               </Button>
@@ -1557,32 +1533,32 @@ export function Dashboard({
           </div>
         </div>
 
-        {/* Zhongwen Series · Books 1–5 */}
+        {/* One shared Zhongwen Series shelf — switches active book cleanly */}
         <div className="pt-6 border-t border-[var(--divider)] space-y-4">
           <SectionHeader
             title={
               <>
-                <span lang="zh-Hans" className="font-songti">
-                  《中文》
+                <span lang={zhLang} className="font-songti tracking-normal">
+                  {formatScript('《中文》', settings.scriptMode)}
                 </span>{' '}
                 Series · Books 1–5
               </>
             }
-            description="Books 1–4 track prerequisite readiness. Book 5 tracks lexical mastery."
+            description="Select any volume to switch your active Today workspace."
             headingAs="h3"
             action={
               <div className="flex items-center gap-1">
                 <Button
                   variant="quiet"
                   size="sm"
-                  onClick={() => onNavigate('diagnostic')}
+                  onClick={() => onNavigate('diagnostic', { bookId: activeBookId })}
                 >
                   Foundations
                 </Button>
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => onNavigate('quiz', { quizBook: 5 })}
+                  onClick={() => onNavigate('quiz', { bookId: activeBookId, quizBook: activeBookNumber })}
                 >
                   All 90 Quizzes
                 </Button>
@@ -1592,7 +1568,7 @@ export function Dashboard({
 
           <BookSeriesShelf
             variant="cards"
-            selectedBook={5}
+            selectedBook={activeBookNumber}
             progressByBook={seriesProgress}
             onSelectBook={handleSeriesBookSelect}
             ariaLabel="Zhongwen Books 1 to 5 series"
@@ -1600,12 +1576,12 @@ export function Dashboard({
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] pt-1">
             <span className="tabular-nums">
-              Readiness detail: {formatCount(book5Cleared)} / {formatCount(book5Total)} Book 5
+              Book 5 readiness: {formatCount(book5Cleared)} / {formatCount(book5Prereqs.length)}{' '}
               prerequisite characters from Books 1–4 marked known.
             </span>
             <button
               type="button"
-              onClick={() => onNavigate('diagnostic')}
+              onClick={() => onNavigate('diagnostic', { bookId: activeBookId })}
               className="min-h-[44px] px-2 -mr-2 inline-flex items-center font-medium text-[var(--accent-text)] hover:underline cursor-pointer rounded-[8px] focus-visible:outline-2 focus-visible:outline-offset-[2px] focus-visible:outline-[var(--focus-ring)]"
             >
               Review prerequisite grid

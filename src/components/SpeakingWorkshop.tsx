@@ -22,6 +22,7 @@ import {
   InlineNotice,
   SectionHeader,
   StatusLine,
+  StudyExpression,
   StudySurface,
 } from './ui/index.ts';
 
@@ -595,6 +596,8 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
             : 'Session-only mode: recordings clear when you leave this page.'
         }
       />
+
+      <StudyExpression context="listen-speak" scriptMode={settings.scriptMode} />
 
       {recordError && (
         <InlineNotice tone="danger" role="alert" title="Recording issue">

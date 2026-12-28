@@ -486,10 +486,6 @@ export async function ensureSeeded(): Promise<{
   quarantinedIds: string[];
 }> {
   const migration = await migrateOrphanLexemeRecords();
-  const count = await db.studyRecords.count();
-  if (count === 0) {
-    await enrollLessonIntoFsrs('lesson-1');
-  }
   return migration;
 }
 
