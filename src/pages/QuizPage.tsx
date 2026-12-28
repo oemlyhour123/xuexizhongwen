@@ -964,6 +964,7 @@ export function QuizPage({
       createdAt: new Date().toISOString(),
     });
     setFlags(await listItemFlags());
+    onRefreshData();
   };
 
   // ------------------------------------------------------- Assessment Hub

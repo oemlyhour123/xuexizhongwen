@@ -49,6 +49,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
   let syncedVersion = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<SyncRunOutcome | null> | null = null;
+  let inFlightGen: number | null = null;
   const listeners = new Set<(state: SyncCoordinatorState) => void>();
 
   let state: SyncCoordinatorState = {
@@ -58,6 +59,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
     lastError: null,
     dirtyCount: 0,
   };
+
+  const hasCurrentInFlight = () => inFlight !== null && inFlightGen === generation;
 
   const emit = () => {
     const snapshot: SyncCoordinatorState = { ...state };
@@ -85,7 +88,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
       return;
     }
     clearTimer();
-    if (!inFlight) {
+    if (!hasCurrentInFlight()) {
       setState({ status: 'pending' });
     }
     timer = setTimeout(() => {
@@ -100,19 +103,27 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
       return generation;
     }
     generation += 1;
+    dirtyVersion = 0;
+    syncedVersion = 0;
+    inFlight = null;
+    inFlightGen = null;
     clearTimer();
     if (!normalized) {
       setState({
         userId: null,
         status: 'local',
+        lastSyncedAt: null,
         lastError: null,
+        dirtyCount: 0,
       });
       return generation;
     }
     setState({
       userId: normalized,
       status: isOnline() ? 'pending' : 'offline',
+      lastSyncedAt: null,
       lastError: null,
+      dirtyCount: 0,
     });
     return generation;
   };
@@ -129,7 +140,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
       return;
     }
     setState({
-      status: inFlight ? 'syncing' : 'pending',
+      status: hasCurrentInFlight() ? 'syncing' : 'pending',
       dirtyCount,
     });
     if (schedule) {
@@ -143,7 +154,7 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
       setState({ status: 'offline' });
       return null;
     }
-    if (inFlight) {
+    if (inFlight && inFlightGen === generation) {
       return inFlight;
     }
 
@@ -198,13 +209,15 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
         });
         return null;
       } finally {
-        if (inFlight === promise) {
+        if (inFlight === promise && inFlightGen === runGen) {
           inFlight = null;
+          inFlightGen = null;
         }
       }
     })();
 
     inFlight = promise;
+    inFlightGen = runGen;
     return promise;
   };
 
@@ -221,6 +234,8 @@ export function createSyncCoordinator(deps: SyncCoordinatorDeps): SyncCoordinato
 
   const dispose = () => {
     generation += 1;
+    inFlight = null;
+    inFlightGen = null;
     clearTimer();
     listeners.clear();
   };

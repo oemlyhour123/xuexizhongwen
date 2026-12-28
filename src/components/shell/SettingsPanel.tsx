@@ -1,12 +1,8 @@
 import {
   ChevronLeft,
   ChevronRight,
-  Cloud,
-  CloudOff,
   Download,
   HardDrive,
-  LogOut,
-  RefreshCw,
   ShieldCheck,
   Undo2,
   Upload,
@@ -14,7 +10,16 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type RefObject } from 'react';
+import { extractInitials, type AccountProfile } from '../../lib/accountProfile.ts';
 import type { AppSettings } from '../../lib/db.ts';
+import type { StudyDataSummary } from '../../lib/studyDataSummary.ts';
+import type { SyncStatus } from '../../lib/syncCoordinator.ts';
+import {
+  AccountProfileCard,
+  StudyDataSummaryCard,
+  type AccountBusyAction,
+} from '../account/index.ts';
+import { ConfirmAction } from '../ConfirmAction.tsx';
 import { Sheet } from '../Sheet.tsx';
 import { Button } from '../ui/Button.tsx';
 import { DisclosureRow } from '../ui/DisclosureRow.tsx';
@@ -77,8 +82,8 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
   },
   {
     key: 'sync',
-    label: 'Account & sync',
-    description: 'Cloud sign-in and sync status',
+    label: 'Account & Study Data',
+    description: 'Google sign-in, linked account, and synced study progress',
     anchorId: 'settings-section-sync',
   },
   {
@@ -160,6 +165,21 @@ export interface SettingsPanelProps {
   onMagicLink: (e: FormEvent) => void;
   onGoogleLogin: () => void;
 
+  // Account & Study Data (optional; backward-compatible with App.tsx)
+  accountProfile?: AccountProfile | null;
+  studyDataSummary?: StudyDataSummary | null;
+  syncDirtyCount?: number;
+  syncStatus?: SyncStatus;
+  accountBusy?: boolean;
+  accountBusyAction?: AccountBusyAction | null;
+  accountError?: string | null;
+  accountNotice?: string | null;
+  magicLinkSentTo?: string | null;
+  onSignInGoogle?: () => void;
+  onSignInMagicLink?: (email: string) => void;
+  onLinkGoogle?: () => void;
+  onUnlinkGoogle?: () => Promise<void> | void;
+
   // Backup & WebDAV
   encryptBackups: boolean;
   setEncryptBackups: (val: boolean) => void;
@@ -226,6 +246,19 @@ export function SettingsPanel({
   authNotice,
   onMagicLink,
   onGoogleLogin,
+  accountProfile = null,
+  studyDataSummary = null,
+  syncDirtyCount = 0,
+  syncStatus,
+  accountBusy,
+  accountBusyAction = null,
+  accountError = null,
+  accountNotice = null,
+  magicLinkSentTo = null,
+  onSignInGoogle,
+  onSignInMagicLink,
+  onLinkGoogle,
+  onUnlinkGoogle,
   encryptBackups,
   setEncryptBackups,
   passphrase,
@@ -243,10 +276,52 @@ export function SettingsPanel({
   quarantinedCount,
 }: SettingsPanelProps) {
   const [activeSection, setActiveSection] = useState<SettingsSectionKey>('appearance');
+  // Track which pane is actually visible so only one pane renders section content
+  // (and its section/input IDs) at a time — avoids duplicate DOM IDs.
+  const [isDesktop, setIsDesktop] = useState(
+    () =>
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(min-width: 640px)').matches
+        : true
+  );
   // Mobile drill-in state: null shows the index list; non-null shows that section.
   const [mobileSection, setMobileSection] = useState<SettingsSectionKey | null>(null);
   const mobileIndexScrollRef = useRef(0);
   const mobileIndexContainerRef = useRef<HTMLDivElement | null>(null);
+  const [unlinkConfirmOpen, setUnlinkConfirmOpen] = useState(false);
+  const [unlinkBusy, setUnlinkBusy] = useState(false);
+  const [unlinkError, setUnlinkError] = useState<string | null>(null);
+
+  // Fallback profile for legacy callers that only supply `cloudEmail`.
+  const fallbackEmail = (cloudEmail ?? '').trim();
+  const effectiveProfile: AccountProfile | null =
+    accountProfile ??
+    (fallbackEmail
+      ? {
+          userId: '',
+          email: fallbackEmail,
+          displayName: fallbackEmail.split('@')[0]?.trim() || 'Learner',
+          avatarUrl: null,
+          initials: extractInitials('', fallbackEmail),
+          providers: ['email'],
+          hasGoogle: false,
+          hasEmail: true,
+          canLinkGoogle: false,
+          canUnlinkGoogle: false,
+          googleIdentityId: null,
+          identitiesKnown: false,
+        }
+      : null);
+
+  // Keep the active-pane flag in sync with the Tailwind `sm` breakpoint (640px).
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mediaQuery = window.matchMedia('(min-width: 640px)');
+    const handleChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    setIsDesktop(mediaQuery.matches);
+    mediaQuery.addEventListener('change', handleChange);
+    return () => mediaQuery.removeEventListener('change', handleChange);
+  }, []);
 
   // Respect deep-links like `zhongwen5-open-sync-settings`.
   useEffect(() => {
@@ -257,6 +332,37 @@ export function SettingsPanel({
       setMobileSection(target);
     }
   }, [open, focusSectionId]);
+
+  // Close any pending unlink confirmation when the settings panel closes.
+  useEffect(() => {
+    if (!open) {
+      setUnlinkConfirmOpen(false);
+    }
+  }, [open]);
+
+  const handleConfirmUnlink = async () => {
+    if (unlinkBusy) return;
+    const runUnlink = onUnlinkGoogle;
+    if (!runUnlink) {
+      setUnlinkConfirmOpen(false);
+      return;
+    }
+    setUnlinkBusy(true);
+    setUnlinkError(null);
+    try {
+      await runUnlink();
+      setUnlinkConfirmOpen(false);
+    } catch (err) {
+      setUnlinkConfirmOpen(false);
+      setUnlinkError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Could not unlink Google right now. Please try again.'
+      );
+    } finally {
+      setUnlinkBusy(false);
+    }
+  };
 
   // Restore mobile index scroll position when returning from a section.
   useEffect(() => {
@@ -271,6 +377,11 @@ export function SettingsPanel({
     }
     setActiveSection(key);
     setMobileSection(key);
+  };
+
+  const handleOpenBackupSection = () => {
+    setActiveSection('backup');
+    setMobileSection('backup');
   };
 
   const handleCloseSheet = () => {
@@ -613,123 +724,86 @@ export function SettingsPanel({
 
       case 'sync':
         return (
-          <div id="settings-section-sync" className="space-y-5 scroll-mt-4">
-            <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--divider)]">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {cloudEmail ? (
-                  <Cloud className="w-5 h-5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
-                ) : (
-                  <CloudOff className="w-5 h-5 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
-                )}
+          <>
+            <div id="settings-section-sync" className="space-y-5 scroll-mt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-muted)] px-3.5 py-2.5">
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[var(--ink)]">{syncPres.label}</div>
+                  <div className="text-sm font-medium text-[var(--ink)]">{syncPres.label}</div>
                   <div className="text-xs text-[var(--ink-muted)] mt-0.5 break-words [overflow-wrap:anywhere]">
-                    {cloudEmail ? cloudEmail : 'Local IndexedDB · Guest mode'}
+                    {effectiveProfile ? effectiveProfile.email : 'Local IndexedDB · Guest mode'}
                   </div>
                 </div>
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-muted)] shrink-0">
+                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  {storagePersisted ? 'Persisted' : 'Browser-managed'}
+                </span>
               </div>
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-muted)] shrink-0">
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                {storagePersisted ? 'Persisted' : 'Browser-managed'}
-              </span>
+
+              {quarantinedCount > 0 && (
+                <InlineNotice tone="warning" title="Quarantined legacy records">
+                  {quarantinedCount} study record{quarantinedCount === 1 ? '' : 's'} with
+                  unrecognized IDs {quarantinedCount === 1 ? 'was' : 'were'} moved outside the active
+                  FSRS queue and preserved safely in your backups.
+                </InlineNotice>
+              )}
+
+              <AccountProfileCard
+                isConfigured={supabaseEnabled}
+                profile={effectiveProfile}
+                busy={Boolean(accountBusy ?? (authLoading || cloudSyncing))}
+                busyAction={accountBusyAction}
+                syncStatus={syncStatus ?? syncPres.status}
+                lastSyncedAt={cloudLastSynced}
+                dirtyCount={syncDirtyCount}
+                syncError={cloudError}
+                error={
+                  accountError ??
+                  unlinkError ??
+                  (authNotice?.tone === 'error' ? authNotice.text : null)
+                }
+                notice={
+                  accountNotice ??
+                  (authNotice && authNotice.tone !== 'error' ? authNotice.text : null)
+                }
+                magicLinkSentTo={magicLinkSentTo}
+                onSignInGoogle={onSignInGoogle ?? onGoogleLogin}
+                onSignInMagicLink={
+                  onSignInMagicLink ??
+                  ((email: string) => {
+                    const target = email.trim() || authEmail.trim();
+                    setAuthEmail(target);
+                    if (!target) return;
+                    onMagicLink({
+                      preventDefault: () => {},
+                      target: { value: target },
+                    } as unknown as FormEvent);
+                  })
+                }
+                onLinkGoogle={onLinkGoogle}
+                onRequestUnlinkGoogle={
+                  onUnlinkGoogle
+                    ? () => {
+                        setUnlinkError(null);
+                        setUnlinkConfirmOpen(true);
+                      }
+                    : undefined
+                }
+                onSyncNow={onCloudSyncNow}
+                onSignOut={onCloudSignOut}
+                onOpenBackup={handleOpenBackupSection}
+              />
+
+              {studyDataSummary && (
+                <StudyDataSummaryCard
+                  summary={studyDataSummary}
+                  isSignedIn={Boolean(effectiveProfile)}
+                  lastSyncedAt={cloudLastSynced}
+                  dirtyCount={syncDirtyCount}
+                  onOpenBackup={handleOpenBackupSection}
+                />
+              )}
             </div>
-
-            {quarantinedCount > 0 && (
-              <InlineNotice tone="warning" title="Quarantined legacy records">
-                {quarantinedCount} study record{quarantinedCount === 1 ? '' : 's'} with
-                unrecognized IDs {quarantinedCount === 1 ? 'was' : 'were'} moved outside the active
-                FSRS queue and preserved safely in your backups.
-              </InlineNotice>
-            )}
-
-            {!supabaseEnabled ? (
-              <div className="text-sm text-[var(--ink-secondary-text)] leading-[var(--leading-body)] space-y-2">
-                <p>
-                  This build is running in local-only mode. Your progress stays in IndexedDB on this
-                  device.
-                </p>
-                <p className="text-xs text-[var(--ink-muted)]">
-                  To enable cross-device sync, configure{' '}
-                  <code className="font-mono">VITE_SUPABASE_URL</code> and{' '}
-                  <code className="font-mono">VITE_SUPABASE_ANON_KEY</code>.
-                </p>
-              </div>
-            ) : cloudEmail ? (
-              <div className="space-y-4">
-                <div className="text-[0.8125rem] text-[var(--ink-muted)]">
-                  {cloudLastSynced
-                    ? `Last successful sync: ${new Date(cloudLastSynced).toLocaleString()}`
-                    : 'Not synced in this session yet.'}
-                </div>
-                <div className="flex flex-wrap gap-2.5">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    busy={cloudSyncing}
-                    busyLabel="Syncing…"
-                    leadingIcon={<RefreshCw className="w-4 h-4" />}
-                    onClick={() => onCloudSyncNow?.()}
-                  >
-                    Sync now
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    leadingIcon={<LogOut className="w-4 h-4" />}
-                    onClick={() => onCloudSignOut?.()}
-                  >
-                    Sign out
-                  </Button>
-                </div>
-                {cloudError && <StatusLine tone="danger" message={cloudError} />}
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <p className="text-[0.8125rem] text-[var(--ink-muted)] leading-relaxed">
-                  Sign in optionally to sync FSRS cards, quiz attempts, and study records across
-                  devices.
-                </p>
-                <form onSubmit={onMagicLink} className="flex flex-col sm:flex-row gap-2">
-                  <label htmlFor="settings-magic-link-email" className="sr-only">
-                    Magic Link Email
-                  </label>
-                  <TextInput
-                    id="settings-magic-link-email"
-                    type="email"
-                    required
-                    inputMode="email"
-                    enterKeyHint="send"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    placeholder="you@example.com"
-                    autoComplete="email"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    className="flex-1"
-                  />
-                  <Button type="submit" variant="primary" size="sm" disabled={authLoading}>
-                    Magic Link
-                  </Button>
-                </form>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  fullWidth
-                  disabled={authLoading}
-                  onClick={onGoogleLogin}
-                >
-                  Continue with Google
-                </Button>
-                {authNotice && (
-                  <StatusLine
-                    tone={noticeToneToStatus(authNotice.tone)}
-                    message={authNotice.text}
-                  />
-                )}
-              </div>
-            )}
-          </div>
+          </>
         );
 
       case 'backup':
@@ -961,8 +1035,9 @@ export function SettingsPanel({
   };
 
   return (
-    <Sheet
-      open={open}
+    <>
+      <Sheet
+        open={open}
       onClose={handleCloseSheet}
       titleId="settings-title"
       backdropLabel="Close settings"
@@ -1039,7 +1114,7 @@ export function SettingsPanel({
               {SETTINGS_SECTIONS.find((s) => s.key === activeSection)?.description}
             </p>
           </div>
-          {renderSectionContent(activeSection)}
+          {isDesktop ? renderSectionContent(activeSection) : null}
         </div>
       </div>
 
@@ -1073,10 +1148,34 @@ export function SettingsPanel({
           </div>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pl-[calc(1.25rem+var(--safe-left))] pr-[calc(1.25rem+var(--safe-right))] py-5 pb-[calc(1.75rem+var(--safe-bottom))]">
-            {renderSectionContent(mobileSection)}
+            {!isDesktop && mobileSection !== null ? renderSectionContent(mobileSection) : null}
           </div>
         )}
       </div>
-    </Sheet>
+      </Sheet>
+
+      {unlinkConfirmOpen && (
+        <ConfirmAction
+          open
+          tone="danger"
+          title="Unlink Google account?"
+          description="Your local study data stays safe on this device and is not deleted. Your email sign-in and active cloud sync remain intact. Keep Google linked if it is your only sign-in method so you do not lose access to this account."
+          details={
+            effectiveProfile?.email ? (
+              <span className="break-words [overflow-wrap:anywhere]">
+                {effectiveProfile.email}
+              </span>
+            ) : undefined
+          }
+          confirmLabel="Unlink Google"
+          cancelLabel="Keep linked"
+          busy={unlinkBusy || Boolean(accountBusy && accountBusyAction === 'unlink-google')}
+          onConfirm={() => void handleConfirmUnlink()}
+          onDismiss={() => {
+            if (!unlinkBusy) setUnlinkConfirmOpen(false);
+          }}
+        />
+      )}
+    </>
   );
 }

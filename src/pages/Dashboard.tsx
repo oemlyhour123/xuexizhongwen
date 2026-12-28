@@ -1594,15 +1594,17 @@ export function Dashboard({
       <footer className="pt-4 border-t border-[var(--divider)]">
         <button
           type="button"
-          className="min-h-[44px] inline-flex items-center gap-2 px-2 -ml-2 rounded-[8px] text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[2px] focus-visible:outline-[var(--focus-ring)]"
+          className="min-h-[44px] max-w-full min-w-0 inline-flex items-center gap-2 px-2 -ml-2 rounded-[8px] text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] transition-colors text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[2px] focus-visible:outline-[var(--focus-ring)]"
           aria-label={`${syncTitle}. Open sync and storage settings`}
           title={syncTitle}
           onClick={openSyncSettings}
         >
           <span className={`w-2 h-2 rounded-full shrink-0 ${sync.dotClass}`} aria-hidden="true" />
-          <span className={`font-medium ${sync.textClass}`}>{sync.label}</span>
+          <span className={`font-medium shrink-0 ${sync.textClass}`}>{sync.label}</span>
           {cloudEmail && (
-            <span className="hidden sm:inline text-[var(--ink-muted)]">· {cloudEmail}</span>
+            <span className="hidden sm:inline truncate min-w-0 text-[var(--ink-muted)]">
+              · {cloudEmail}
+            </span>
           )}
         </button>
       </footer>

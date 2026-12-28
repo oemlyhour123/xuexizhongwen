@@ -1,9 +1,11 @@
-import { ArrowLeftRight, Check, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
+import { ArrowLeftRight, Check, PanelLeftClose, PanelLeftOpen, Settings, User } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { getBookNumberFromId, getBookVolumeMeta } from '../../data/bookCatalog.ts';
+import type { AccountProfile } from '../../lib/accountProfile.ts';
 import { buildAppPath, type AppTab } from '../../lib/router.ts';
 import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
 import type { BookId } from '../../types/curriculum.ts';
+import { AccountAvatar } from '../account/index.ts';
 import { STUDIO_NAV_ITEMS, type SyncPresentation } from './navConfig.ts';
 
 const VOLUME_NUMERALS = ['一', '二', '三', '四', '五'] as const;
@@ -22,6 +24,10 @@ export interface StudioSidebarProps {
   onOpenBookChooser: () => void;
   onNavClick: (tab: AppTab) => (e: MouseEvent<HTMLAnchorElement>) => void;
   onOpenSettings: (sectionId?: string) => void;
+  /** Optional account profile; when omitted the sidebar shows a guest sign-in entry if `onOpenAccount` is set. */
+  accountProfile?: AccountProfile | null;
+  /** Opens Settings at "Account & Study Data". */
+  onOpenAccount?: () => void;
 }
 
 export function StudioSidebar({
@@ -38,7 +44,15 @@ export function StudioSidebar({
   onOpenBookChooser,
   onNavClick,
   onOpenSettings,
+  accountProfile = null,
+  onOpenAccount,
 }: StudioSidebarProps) {
+  const accountLabel = accountProfile
+    ? accountProfile.displayName.trim() || accountProfile.email.trim() || 'Account'
+    : '';
+  const accountSubLabel = accountProfile?.email.trim() || 'Account & Study Data';
+  const showAccountTrigger = Boolean(accountProfile || onOpenAccount);
+  const handleOpenAccount = onOpenAccount ?? (() => onOpenSettings('settings-section-sync'));
   const primaryItems = STUDIO_NAV_ITEMS.filter((i) => i.group === 'primary');
   const toolItems = STUDIO_NAV_ITEMS.filter((i) => i.group === 'tools');
   const bookNumber = getBookNumberFromId(activeBookId);
@@ -250,6 +264,54 @@ export function StudioSidebar({
           collapsed ? 'px-2 py-2 flex flex-col items-center gap-1' : 'px-3 py-2.5 space-y-0.5'
         }`}
       >
+        {showAccountTrigger && (
+          <button
+            type="button"
+            onClick={handleOpenAccount}
+            aria-label={
+              accountProfile
+                ? `Account & Study Data: ${accountLabel}${accountProfile.email ? ` (${accountProfile.email})` : ''}`
+                : 'Sign in or open Account & Study Data'
+            }
+            title={
+              collapsed
+                ? accountProfile
+                  ? accountLabel
+                  : 'Sign in or account'
+                : undefined
+            }
+            className={`min-w-[44px] min-h-[44px] flex items-center rounded-[10px] text-sm font-medium text-[var(--ink-secondary-text)] hover:bg-[var(--ink)]/[0.04] hover:text-[var(--ink)] transition-colors cursor-pointer ${
+              collapsed ? 'justify-center px-2' : 'w-full px-3 gap-2.5 text-left'
+            }`}
+          >
+            {accountProfile ? (
+              <>
+                <AccountAvatar
+                  size="sm"
+                  avatarUrl={accountProfile.avatarUrl}
+                  initials={accountProfile.initials}
+                  label={accountLabel}
+                />
+                {!collapsed && (
+                  <span className="min-w-0 leading-tight">
+                    <span className="block truncate text-sm font-medium text-[var(--ink)]">
+                      {accountLabel}
+                    </span>
+                    <span className="block truncate text-xs text-[var(--ink-muted)]">
+                      {accountSubLabel}
+                    </span>
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <User className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {!collapsed && <span className="min-w-0 truncate">Sign in &amp; sync</span>}
+              </>
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onOpenSettings()}

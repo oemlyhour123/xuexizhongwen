@@ -9,6 +9,7 @@ import {
   unlockMobileAudio,
   type AudioErrorDetail,
 } from '../lib/audio.ts';
+import type { AccountProfile } from '../lib/accountProfile.ts';
 import { decryptBackupText, encryptBackupText, isEncryptedBackup } from '../lib/backupCrypto.ts';
 import type { BackupSummary } from '../lib/backupValidation.ts';
 import { downloadBackupFromWebdav, uploadBackupToWebdav } from '../lib/cloudSync.ts';
@@ -23,6 +24,7 @@ import {
   type AppSettings,
 } from '../lib/db.ts';
 import { type AppTab } from '../lib/router.ts';
+import type { StudyDataSummary } from '../lib/studyDataSummary.ts';
 import {
   isSupabaseConfigured,
   signInWithGoogle,
@@ -31,6 +33,7 @@ import {
 import type { SyncStatus } from '../lib/syncCoordinator.ts';
 import { useVisualViewport } from '../lib/useVisualViewport.ts';
 import type { BookId } from '../types/curriculum.ts';
+import type { AccountBusyAction } from './account/index.ts';
 import { ConfirmAction } from './ConfirmAction.tsx';
 import { MobileHeader } from './shell/MobileHeader.tsx';
 import { MobileTabBar } from './shell/MobileTabBar.tsx';
@@ -82,6 +85,32 @@ interface LayoutProps {
   quarantinedCount?: number;
   onCloudSyncNow?: () => void;
   onCloudSignOut?: () => void;
+  /** Normalized account profile for the Account & Study Data UI (optional). */
+  accountProfile?: AccountProfile | null;
+  /** Local study-data summary rendered beside the account card (optional). */
+  studyDataSummary?: StudyDataSummary | null;
+  /** Number of local changes waiting to sync (optional). */
+  syncDirtyCount?: number;
+  /** True while any account action (sign-in, link, unlink, sync, sign-out) is in flight. */
+  accountBusy?: boolean;
+  /** Identifies the in-flight account action so only its control shows a spinner. */
+  accountBusyAction?: AccountBusyAction | null;
+  /** Account-level error message (optional). */
+  accountError?: string | null;
+  /** Calm informational account notice (optional). */
+  accountNotice?: string | null;
+  /** Address a Magic Link was just sent to, when known (optional). */
+  magicLinkSentTo?: string | null;
+  /** Starts Google sign-in (optional; falls back to the built-in handler). */
+  onGoogleSignIn?: () => void;
+  /** Sends a Magic Link to the provided email (optional; falls back to the built-in handler). */
+  onMagicLinkSignIn?: (email: string) => void;
+  /** Starts linking a Google identity to the signed-in account (optional). */
+  onLinkGoogle?: () => void;
+  /** Unlinks Google from the signed-in account (optional). */
+  onUnlinkGoogle?: () => Promise<void> | void;
+  /** Increment to open Settings at "Account & Study Data" (optional). */
+  openAccountRequestKey?: number;
   /** Hide the mobile bottom navigation (e.g. immersive study screens). */
   hideMobileNav?: boolean;
   /** Distraction-free exam/focus mode: hides desktop sidebar, mobile header & bottom nav. */
@@ -124,6 +153,19 @@ export function Layout({
   quarantinedCount = 0,
   onCloudSyncNow,
   onCloudSignOut,
+  accountProfile = null,
+  studyDataSummary = null,
+  syncDirtyCount = 0,
+  accountBusy,
+  accountBusyAction = null,
+  accountError = null,
+  accountNotice = null,
+  magicLinkSentTo = null,
+  onGoogleSignIn,
+  onMagicLinkSignIn,
+  onLinkGoogle,
+  onUnlinkGoogle,
+  openAccountRequestKey = 0,
   hideMobileNav = false,
   immersiveMode = false,
   children,
@@ -184,6 +226,7 @@ export function Layout({
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readInitialSidebarCollapsed);
   const userPinnedSidebarRef = useRef(false);
+  const lastOpenAccountRequestRef = useRef(0);
 
   const supabaseEnabled = isSupabaseConfigured();
   const isMoreActive = MORE_MOBILE_TABS.includes(activeTab) || moreOpen;
@@ -523,11 +566,21 @@ export function Layout({
     setSettingsOpen(true);
   };
 
+  const openAccountSection = () => openSettingsAt('settings-section-sync');
+
   useEffect(() => {
     const onOpenSyncSettings = () => openSettingsAt('settings-section-sync');
     window.addEventListener('zhongwen5-open-sync-settings', onOpenSyncSettings);
     return () => window.removeEventListener('zhongwen5-open-sync-settings', onOpenSyncSettings);
   }, []);
+
+  // Open Settings → Account & Study Data when the parent bumps `openAccountRequestKey`.
+  useEffect(() => {
+    if (openAccountRequestKey > 0 && openAccountRequestKey !== lastOpenAccountRequestRef.current) {
+      lastOpenAccountRequestRef.current = openAccountRequestKey;
+      openSettingsAt('settings-section-sync');
+    }
+  }, [openAccountRequestKey]);
 
   const syncPres = getSyncPresentation(
     syncStatus,
@@ -564,12 +617,20 @@ export function Layout({
     }
   };
 
-  const handleMagicLink = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const sendMagicLink = async (rawEmail: string) => {
+    const email = rawEmail.trim();
+    if (!email) {
+      setAuthNotice({
+        tone: 'error',
+        text: 'Enter your email address to receive a sign-in link.',
+      });
+      return;
+    }
+    setAuthEmail(email);
     setAuthLoading(true);
     setAuthNotice(null);
     try {
-      await signInWithMagicLink(authEmail);
+      await signInWithMagicLink(email);
       setAuthNotice({
         tone: 'success',
         text: 'Magic link sent. Check your email and open the link on this device.',
@@ -582,6 +643,13 @@ export function Layout({
     } finally {
       setAuthLoading(false);
     }
+  };
+
+  const handleMagicLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = e.target as { value?: unknown } | null;
+    const fromEvent = typeof target?.value === 'string' ? target.value : '';
+    await sendMagicLink(fromEvent || authEmail);
   };
 
   const handleGoogleLogin = async () => {
@@ -839,6 +907,8 @@ export function Layout({
           onOpenBookChooser={onOpenBookChooser}
           onNavClick={handleNavClick}
           onOpenSettings={openSettingsAt}
+          accountProfile={accountProfile}
+          onOpenAccount={openAccountSection}
         />
       )}
 
@@ -851,6 +921,8 @@ export function Layout({
           scriptMode={settings.scriptMode}
           onOpenBookChooser={onOpenBookChooser}
           onOpenSettings={() => openSettingsAt()}
+          accountProfile={accountProfile}
+          onOpenAccount={openAccountSection}
         />
       )}
 
@@ -978,6 +1050,8 @@ export function Layout({
         onOpenBookChooser={onOpenBookChooser}
         onLinkClick={handleMoreLinkClick}
         onOpenSettingsAt={openSettingsAt}
+        accountProfile={accountProfile}
+        onOpenAccount={openAccountSection}
       />
 
       <SettingsPanel
@@ -1029,6 +1103,19 @@ export function Layout({
         authNotice={authNotice}
         onMagicLink={handleMagicLink}
         onGoogleLogin={() => void handleGoogleLogin()}
+        accountProfile={accountProfile}
+        studyDataSummary={studyDataSummary}
+        syncDirtyCount={syncDirtyCount}
+        syncStatus={syncStatus}
+        accountBusy={accountBusy}
+        accountBusyAction={accountBusyAction}
+        accountError={accountError}
+        accountNotice={accountNotice}
+        magicLinkSentTo={magicLinkSentTo}
+        onSignInGoogle={onGoogleSignIn ?? (() => void handleGoogleLogin())}
+        onSignInMagicLink={onMagicLinkSignIn ?? ((email) => void sendMagicLink(email))}
+        onLinkGoogle={onLinkGoogle}
+        onUnlinkGoogle={onUnlinkGoogle}
         encryptBackups={encryptBackups}
         setEncryptBackups={setEncryptBackups}
         passphrase={passphrase}

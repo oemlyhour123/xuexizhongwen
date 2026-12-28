@@ -43,6 +43,7 @@ import {
   reconcileIncrementalRowsByClientId,
   type SyncSnapshot,
 } from './syncMerge.ts';
+import { isSeedOnlyStudyRecords } from './activeBook.ts';
 import type { LintIssue } from './zaojuLinter.ts';
 
 export type PrereqKnowledgeStatus = 'unknown' | 'known' | 'needs-review';
@@ -269,6 +270,16 @@ let settingsWriteChain: Promise<AppSettings> = Promise.resolve({ ...DEFAULT_SETT
 const PRE_RESTORE_SNAPSHOT_KEY = 'zhongwen5-pre-restore-snapshot-v1';
 let memoryPreRestoreSnapshot: string | null = null;
 
+export function clearPreRestoreSnapshot(): void {
+  memoryPreRestoreSnapshot = null;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PRE_RESTORE_SNAPSHOT_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 export function hasPreRestoreSnapshot(): boolean {
   if (memoryPreRestoreSnapshot) return true;
   if (typeof window === 'undefined') return false;
@@ -364,38 +375,70 @@ export async function getLocalAccountOwner(): Promise<string | null> {
 }
 
 export async function setLocalAccountOwner(userId: string | null): Promise<void> {
-  if (!userId) {
+  const normalized = userId && userId.trim() ? userId.trim() : null;
+  const prevOwner = await getLocalAccountOwner();
+  if (!normalized) {
     await db.settings.delete('accountOwnerUserId');
   } else {
-    await db.settings.put({ key: 'accountOwnerUserId', value: userId });
+    await db.settings.put({ key: 'accountOwnerUserId', value: normalized });
+  }
+  if (prevOwner !== null && prevOwner !== normalized) {
+    clearPreRestoreSnapshot();
   }
 }
 
-export async function getLocalLearnerSummary(): Promise<{
+export interface LocalLearnerSummary {
   studyRecords: number;
   reviewedRecords: number;
+  nonSeedStudyRecords: number;
   prereqStatus: number;
   reviewLogs: number;
   zaojuEntries: number;
+  totalZaojuEntries: number;
   quizAttempts: number;
-}> {
-  const [studyRecords, prereqStatus, reviewLogs, zaojuEntries, quizAttempts] = await Promise.all([
-    db.studyRecords.toArray(),
-    db.prereqStatus.count(),
-    db.reviewLogs.count(),
-    db.zaojuEntries.filter((e) => !e.deletedAt).count(),
-    db.quizAttempts.count(),
-  ]);
+  itemFlags: number;
+  hasTransferableData: boolean;
+}
+
+export async function getLocalLearnerSummary(): Promise<LocalLearnerSummary> {
+  const [studyRecords, prereqStatus, reviewLogs, allZaojuEntries, quizAttempts, itemFlags] =
+    await Promise.all([
+      db.studyRecords.toArray(),
+      db.prereqStatus.count(),
+      db.reviewLogs.count(),
+      db.zaojuEntries.toArray(),
+      db.quizAttempts.count(),
+      db.itemFlags.count(),
+    ]);
   const reviewedRecords = studyRecords.filter(
     (r) => (r.fsrsCard?.reps ?? 0) > 0 || (r.writingFsrsCard?.reps ?? 0) > 0
   ).length;
+  const nonSeedStudyRecords =
+    studyRecords.length > 0 && isSeedOnlyStudyRecords(studyRecords, [])
+      ? 0
+      : studyRecords.length;
+  const totalZaojuEntries = allZaojuEntries.length;
+  const zaojuEntries = allZaojuEntries.filter((e) => !e.deletedAt).length;
+  const hasTransferableData =
+    nonSeedStudyRecords > 0 ||
+    reviewedRecords > 0 ||
+    prereqStatus > 0 ||
+    reviewLogs > 0 ||
+    totalZaojuEntries > 0 ||
+    quizAttempts > 0 ||
+    itemFlags > 0;
+
   return {
     studyRecords: studyRecords.length,
     reviewedRecords,
+    nonSeedStudyRecords,
     prereqStatus,
     reviewLogs,
     zaojuEntries,
+    totalZaojuEntries,
     quizAttempts,
+    itemFlags,
+    hasTransferableData,
   };
 }
 
@@ -419,6 +462,169 @@ export async function resetLocalLearnerDataForAccountSwitch(): Promise<void> {
       await db.itemFlags.clear();
     }
   );
+  clearPreRestoreSnapshot();
+}
+
+export interface CloudAccountSnapshotInput {
+  studyRecords: StudyRecord[];
+  prereqStatus: PrereqStatusRecord[];
+  reviewLogs: ReviewLogEntry[];
+  zaojuEntries: ZaojuEntry[];
+  quizAttempts: QuizAttemptRecord[];
+  itemFlags: ItemFlagRecord[];
+  settings?: Partial<AppSettings>;
+  settingsUpdatedAt?: string | null;
+}
+
+/**
+ * Atomically replaces all 6 learner tables, merges settings while preserving device-local
+ * secrets/endpoints, updates settingsUpdatedAt from remote (never leaking the previous
+ * owner's timestamp), sets accountOwnerUserId, and clears preRestoreSnapshot.
+ * Throws before mutating/committing if opts.isCurrentSession() returns false.
+ */
+export async function replaceLocalAccountSnapshotFromCloud(
+  userId: string,
+  remoteSnapshot: CloudAccountSnapshotInput,
+  opts?: { isCurrentSession?: () => boolean }
+): Promise<SyncSnapshot> {
+  const normalizedUserId = userId.trim();
+  if (!normalizedUserId) {
+    throw new Error('Cannot replace local account snapshot without a valid user ID.');
+  }
+  const assertCurrent = () => {
+    if (opts?.isCurrentSession && !opts.isCurrentSession()) {
+      throw new Error('Account replace cancelled because the session changed.');
+    }
+  };
+
+  assertCurrent();
+
+  const revivedRecords: StudyRecord[] = remoteSnapshot.studyRecords.map((r) => ({
+    ...r,
+    fsrsCard: reviveFsrsCard(r.fsrsCard),
+    ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
+  }));
+
+  const preparedLogs: ReviewLogEntry[] = remoteSnapshot.reviewLogs.map((row) => {
+    const copy: ReviewLogEntry = {
+      ...row,
+      clientId: row.clientId && row.clientId.trim() ? row.clientId.trim() : makeClientId(),
+    };
+    delete copy.id;
+    return copy;
+  });
+
+  const preparedZaoju: ZaojuEntry[] = remoteSnapshot.zaojuEntries.map((row) => {
+    const copy: ZaojuEntry = {
+      ...row,
+      clientId: row.clientId && row.clientId.trim() ? row.clientId.trim() : makeClientId(),
+    };
+    delete copy.id;
+    return copy;
+  });
+
+  const preparedQuiz: QuizAttemptRecord[] = remoteSnapshot.quizAttempts.map((row) => {
+    const copy: QuizAttemptRecord = {
+      ...row,
+      clientId: row.clientId && row.clientId.trim() ? row.clientId.trim() : makeClientId(),
+    };
+    delete copy.id;
+    return copy;
+  });
+
+  const preparedFlags: ItemFlagRecord[] = remoteSnapshot.itemFlags.map((row) => {
+    const copy: ItemFlagRecord = {
+      ...row,
+      clientId: row.clientId && row.clientId.trim() ? row.clientId.trim() : makeClientId(),
+    };
+    delete copy.id;
+    return copy;
+  });
+
+  const nextSettingsUpdatedAt =
+    typeof remoteSnapshot.settingsUpdatedAt === 'string' &&
+    remoteSnapshot.settingsUpdatedAt.trim() &&
+    Number.isFinite(Date.parse(remoteSnapshot.settingsUpdatedAt))
+      ? remoteSnapshot.settingsUpdatedAt
+      : new Date(0).toISOString();
+
+  let committedSettings: AppSettings = { ...DEFAULT_SETTINGS };
+
+  await db.transaction(
+    'rw',
+    [
+      db.studyRecords,
+      db.prereqStatus,
+      db.reviewLogs,
+      db.zaojuEntries,
+      db.quizAttempts,
+      db.itemFlags,
+      db.settings,
+    ],
+    async () => {
+      assertCurrent();
+
+      const appRow = await db.settings.get('app');
+      assertCurrent();
+
+      const currentSettings: AppSettings =
+        appRow && typeof appRow.value === 'object' && appRow.value !== null
+          ? ({ ...DEFAULT_SETTINGS, ...(appRow.value as Partial<AppSettings>) } as AppSettings)
+          : { ...DEFAULT_SETTINGS };
+
+      const incomingSettings = remoteSnapshot.settings
+        ? sanitizeNumericSettings(
+            sanitizeSettingsForBackup(
+              remoteSnapshot.settings as unknown as Record<string, unknown>
+            )
+          )
+        : undefined;
+
+      const mergedSettings = mergeImportedSettings(
+        currentSettings as unknown as Record<string, unknown>,
+        incomingSettings
+      );
+      committedSettings = {
+        ...DEFAULT_SETTINGS,
+        ...sanitizeNumericSettings(mergedSettings),
+      } as AppSettings;
+
+      await db.studyRecords.clear();
+      await db.prereqStatus.clear();
+      await db.reviewLogs.clear();
+      await db.zaojuEntries.clear();
+      await db.quizAttempts.clear();
+      await db.itemFlags.clear();
+
+      if (revivedRecords.length > 0) await db.studyRecords.bulkPut(revivedRecords);
+      if (remoteSnapshot.prereqStatus.length > 0) {
+        await db.prereqStatus.bulkPut(remoteSnapshot.prereqStatus);
+      }
+      if (preparedLogs.length > 0) await db.reviewLogs.bulkPut(preparedLogs);
+      if (preparedZaoju.length > 0) await db.zaojuEntries.bulkPut(preparedZaoju);
+      if (preparedQuiz.length > 0) await db.quizAttempts.bulkPut(preparedQuiz);
+      if (preparedFlags.length > 0) await db.itemFlags.bulkPut(preparedFlags);
+
+      await db.settings.bulkPut([
+        { key: 'app', value: committedSettings },
+        { key: 'settingsUpdatedAt', value: nextSettingsUpdatedAt },
+        { key: 'accountOwnerUserId', value: normalizedUserId },
+      ]);
+    }
+  );
+
+  clearPreRestoreSnapshot();
+
+  return {
+    studyRecords: revivedRecords,
+    prereqStatus: remoteSnapshot.prereqStatus,
+    reviewLogs: preparedLogs,
+    zaojuEntries: preparedZaoju,
+    quizAttempts: preparedQuiz,
+    itemFlags: preparedFlags,
+    settings: committedSettings,
+    settingsUpdatedAt: nextSettingsUpdatedAt,
+  };
 }
 
 /**
@@ -1274,6 +1480,11 @@ export async function applyMergedSyncSnapshot(
         db.settings.get('app'),
         db.settings.get('settingsUpdatedAt'),
       ]);
+
+      if (opts?.isCurrentSession && !opts.isCurrentSession()) {
+        finalMerged = null;
+        return;
+      }
 
       const liveSettings: AppSettings =
         appRow && typeof appRow.value === 'object' && appRow.value !== null

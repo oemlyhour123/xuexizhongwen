@@ -4,7 +4,7 @@ import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
 import { ConfirmAction } from './components/ConfirmAction.tsx';
 import { Layout, type NavTab } from './components/Layout.tsx';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner.tsx';
-import { Button } from './components/ui/index.ts';
+import { Button, InlineNotice } from './components/ui/index.ts';
 import {
   getBookIdFromNumber,
   getBookNumberFromId,
@@ -18,6 +18,13 @@ import {
   resolveBootBookContext,
   updateActiveBookPreference,
 } from './lib/activeBook.ts';
+import {
+  consumeAuthReturnPath,
+  formatFriendlyAuthError,
+  parseAuthCallbackLocation,
+  validateSafeReturnPath,
+  type AccountProfile,
+} from './lib/accountProfile.ts';
 import { stopAllAudio } from './lib/audio.ts';
 import {
   db,
@@ -27,8 +34,8 @@ import {
   getLocalAccountOwner,
   getLocalLearnerSummary,
   loadSettings,
+  replaceLocalAccountSnapshotFromCloud,
   requestPersistentStorage,
-  resetLocalLearnerDataForAccountSwitch,
   saveSettings,
   setLocalAccountOwner,
   type AppSettings,
@@ -36,6 +43,8 @@ import {
   type PrereqStatusRecord,
   type ZaojuEntry,
 } from './lib/db.ts';
+import type { AccountBusyAction } from './components/account/index.ts';
+import { computeStudyDataSummary } from './lib/studyDataSummary.ts';
 import { buildDailyQueue, type ReviewLogEntry, type StudyRecord } from './lib/fsrs.ts';
 import type { QuizAttemptRecord } from './lib/quizEngine.ts';
 import {
@@ -60,10 +69,18 @@ import {
   type StudyUnitNumber,
 } from './lib/studyContext.ts';
 import {
+  getAuthCallbackErrorOrSession,
+  getSupabaseAccountProfile,
   getSupabaseSession,
+  isSupabaseConfigured,
+  linkGoogleAccount,
   onSupabaseAuthChange,
+  pullCloudSnapshotForUser,
+  signInWithGoogle,
+  signInWithMagicLink,
   signOutSupabase,
   syncWithSupabase,
+  unlinkGoogleAccount,
 } from './lib/supabaseSync.ts';
 import {
   createSyncCoordinator,
@@ -103,15 +120,33 @@ const isWritableLexeme = (id: string) =>
 export function App() {
   const initialLocation = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { pathname: '/', search: '' };
+      return { pathname: '/', search: '', hash: '' };
     }
-    return { pathname: window.location.pathname, search: window.location.search };
+    return {
+      pathname: window.location.pathname,
+      search: window.location.search,
+      hash: window.location.hash,
+    };
   }, []);
+
+  const initialCallbackInfo = useMemo(
+    () =>
+      parseAuthCallbackLocation(
+        initialLocation.pathname,
+        initialLocation.search,
+        initialLocation.hash
+      ),
+    [initialLocation]
+  );
 
   const initialResolution = useMemo(
     () => resolveCanonicalRoute(initialLocation.pathname, initialLocation.search),
     [initialLocation]
   );
+  const isInitialAuthCallback =
+    Boolean(initialResolution.isAuthCallback) ||
+    initialCallbackInfo.isCallbackPath ||
+    initialCallbackInfo.status !== 'none';
   const initialRoute = initialResolution.route;
   const initialBookId: BookId = isValidBookId(initialRoute.bookId)
     ? initialRoute.bookId
@@ -176,6 +211,13 @@ export function App() {
 
   const [storagePersisted, setStoragePersisted] = useState(false);
   const [cloudEmail, setCloudEmail] = useState<string | null>(null);
+  const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountBusyAction, setAccountBusyAction] = useState<AccountBusyAction | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [magicLinkSentTo, setMagicLinkSentTo] = useState<string | null>(null);
+  const [openAccountRequestKey, setOpenAccountRequestKey] = useState(0);
   const [syncState, setSyncState] = useState<SyncCoordinatorState>({
     status: 'local',
     userId: null,
@@ -190,10 +232,16 @@ export function App() {
     email: string;
     previousOwner: string | null;
     reviewedRecords: number;
+    nonSeedStudyRecords: number;
+    prereqStatus: number;
+    reviewLogs: number;
     zaojuEntries: number;
+    totalZaojuEntries: number;
     quizAttempts: number;
+    itemFlags: number;
   } | null>(null);
   const [adoptingAccount, setAdoptingAccount] = useState(false);
+  const [accountAdoptError, setAccountAdoptError] = useState<string | null>(null);
   const [discardLocalConfirmOpen, setDiscardLocalConfirmOpen] = useState(false);
 
   const pendingScrollTimerRef = useRef<number | null>(null);
@@ -204,6 +252,12 @@ export function App() {
   const prevSettledOwnerRef = useRef<string | null>(null);
   const userNavigatedRef = useRef(false);
   const chooserReturnScopeRef = useRef<string | null>(null);
+  const authActivationGenRef = useRef(0);
+  const latestActivationPromiseRef = useRef<Promise<void> | null>(null);
+  const activeCloudUserIdRef = useRef<string | null>(null);
+  const pendingReturnPathRef = useRef<string | null>(null);
+  const accountAdoptPromptRef = useRef(accountAdoptPrompt);
+  accountAdoptPromptRef.current = accountAdoptPrompt;
   const accountAdoptOpenRef = useRef(false);
   accountAdoptOpenRef.current = Boolean(accountAdoptPrompt);
   const hadAccountAdoptPromptRef = useRef(false);
@@ -284,7 +338,12 @@ export function App() {
   useEffect(() => {
     const coord = createSyncCoordinator({
       performSync: (userId, isCurrentSession) =>
-        syncWithSupabase(userId, { isCurrentSession }),
+        syncWithSupabase(userId, {
+          isCurrentSession,
+          onLocalMerged: async () => {
+            await readDataFromDb();
+          },
+        }),
       onSynced: async () => {
         await readDataFromDb();
       },
@@ -331,50 +390,117 @@ export function App() {
     void initStudio();
   }, [initStudio]);
 
-  // Helper to activate a Supabase session cleanly with explicit guest/account-switch guard
-  const activateCloudSession = useCallback(async (userId: string, email: string) => {
-    const owner = await getLocalAccountOwner();
-    if (owner === userId) {
-      setCloudEmail(email);
-      coordinatorRef.current?.setSession(userId);
-      void coordinatorRef.current?.syncNow();
-      return;
-    }
+  // Helper to activate a Supabase session cleanly with monotonic generation & adoption guard
+  const activateCloudSession = useCallback(
+    async (userId: string, email: string, preloadedProfile?: AccountProfile | null) => {
+      const currentPromise = (async () => {
+        const myGen = ++authActivationGenRef.current;
 
-    const summary = await getLocalLearnerSummary();
-    const hasMeaningfulLocalProgress =
-      summary.reviewedRecords > 0 ||
-      summary.zaojuEntries > 0 ||
-      summary.quizAttempts > 0 ||
-      summary.prereqStatus > 0;
+        // Immediately suspend any in-flight/debounced sync when switching accounts before any await
+        if (activeCloudUserIdRef.current !== userId) {
+          activeCloudUserIdRef.current = null;
+          coordinatorRef.current?.setSession(null);
+        }
 
-    if (hasMeaningfulLocalProgress && owner !== userId) {
-      setCloudEmail(email);
-      setAccountAdoptPrompt({
-        userId,
-        email,
-        previousOwner: owner,
-        reviewedRecords: summary.reviewedRecords,
-        zaojuEntries: summary.zaojuEntries,
-        quizAttempts: summary.quizAttempts,
-      });
-      return;
-    }
+        const owner = await getLocalAccountOwner();
+        if (authActivationGenRef.current !== myGen) return;
 
-    await setLocalAccountOwner(userId);
-    setCloudEmail(email);
-    coordinatorRef.current?.setSession(userId);
-    void coordinatorRef.current?.syncNow();
-  }, []);
+        const refreshProfile = async () => {
+          const resolvedProfile =
+            preloadedProfile !== undefined
+              ? preloadedProfile
+              : await getSupabaseAccountProfile().catch(() => null);
+          if (authActivationGenRef.current !== myGen) return;
+          if (resolvedProfile) {
+            setAccountProfile(resolvedProfile);
+          }
+        };
+
+        if (owner === userId) {
+          activeCloudUserIdRef.current = userId;
+          setCloudEmail(email);
+          setDiscardLocalConfirmOpen(false);
+          setAccountAdoptPrompt(null);
+          setAccountAdoptError(null);
+          setMagicLinkSentTo(null);
+          coordinatorRef.current?.setSession(userId);
+          void coordinatorRef.current?.syncNow();
+          await refreshProfile();
+          return;
+        }
+
+        const summary = await getLocalLearnerSummary();
+        if (authActivationGenRef.current !== myGen) return;
+
+        if (summary.hasTransferableData) {
+          activeCloudUserIdRef.current = null;
+          coordinatorRef.current?.setSession(null);
+          setCloudEmail(email);
+          setAccountAdoptError(null);
+          setMagicLinkSentTo(null);
+          setAccountAdoptPrompt({
+            userId,
+            email,
+            previousOwner: owner,
+            reviewedRecords: summary.reviewedRecords,
+            nonSeedStudyRecords: summary.nonSeedStudyRecords,
+            prereqStatus: summary.prereqStatus,
+            reviewLogs: summary.reviewLogs,
+            zaojuEntries: summary.zaojuEntries,
+            totalZaojuEntries: summary.totalZaojuEntries,
+            quizAttempts: summary.quizAttempts,
+            itemFlags: summary.itemFlags,
+          });
+          await refreshProfile();
+          return;
+        }
+
+        await setLocalAccountOwner(userId);
+        if (authActivationGenRef.current !== myGen) return;
+        activeCloudUserIdRef.current = userId;
+        setCloudEmail(email);
+        setDiscardLocalConfirmOpen(false);
+        setAccountAdoptPrompt(null);
+        setAccountAdoptError(null);
+        setMagicLinkSentTo(null);
+        coordinatorRef.current?.setSession(userId);
+        void coordinatorRef.current?.syncNow();
+        await refreshProfile();
+      })();
+
+      latestActivationPromiseRef.current = currentPromise;
+      try {
+        await currentPromise;
+      } finally {
+        if (latestActivationPromiseRef.current === currentPromise) {
+          latestActivationPromiseRef.current = null;
+        }
+      }
+    },
+    []
+  );
 
   const handleConfirmMergeLocalToAccount = useCallback(async () => {
     if (!accountAdoptPrompt || adoptingAccount) return;
     setAdoptingAccount(true);
+    setAccountAdoptError(null);
+    const myGen = authActivationGenRef.current;
+    const targetUid = accountAdoptPrompt.userId;
     try {
-      await setLocalAccountOwner(accountAdoptPrompt.userId);
-      coordinatorRef.current?.setSession(accountAdoptPrompt.userId);
+      await setLocalAccountOwner(targetUid);
+      if (authActivationGenRef.current !== myGen) return;
+      activeCloudUserIdRef.current = targetUid;
+      setDiscardLocalConfirmOpen(false);
       setAccountAdoptPrompt(null);
+      coordinatorRef.current?.setSession(targetUid);
       void coordinatorRef.current?.syncNow();
+    } catch (err) {
+      if (authActivationGenRef.current !== myGen) return;
+      setAccountAdoptError(
+        err instanceof Error && err.message.trim()
+          ? `Could not merge local progress. Your local study data is safe. (${err.message})`
+          : 'Could not merge local progress. Your local study data is safe. Please try again.'
+      );
     } finally {
       setAdoptingAccount(false);
     }
@@ -388,39 +514,114 @@ export function App() {
   const handleStartFreshFromCloud = useCallback(async () => {
     if (!accountAdoptPrompt || adoptingAccount) return;
     setAdoptingAccount(true);
+    setAccountAdoptError(null);
+    const myGen = authActivationGenRef.current;
+    const targetUid = accountAdoptPrompt.userId;
+    const isCurrentSession = () =>
+      authActivationGenRef.current === myGen &&
+      accountAdoptPromptRef.current?.userId === targetUid;
     try {
-      await resetLocalLearnerDataForAccountSwitch();
-      await setLocalAccountOwner(accountAdoptPrompt.userId);
+      // Pull and validate remote cloud data FIRST before touching local IndexedDB
+      const remoteSnapshot = await pullCloudSnapshotForUser(targetUid, {
+        isCurrentSession,
+      });
+      if (!isCurrentSession()) return;
+      await replaceLocalAccountSnapshotFromCloud(targetUid, remoteSnapshot, {
+        isCurrentSession,
+      });
+      if (!isCurrentSession()) return;
       await readDataFromDb();
-      coordinatorRef.current?.setSession(accountAdoptPrompt.userId);
+      if (!isCurrentSession()) return;
+      activeCloudUserIdRef.current = targetUid;
+      setAccountAdoptError(null);
       setDiscardLocalConfirmOpen(false);
       setAccountAdoptPrompt(null);
+      coordinatorRef.current?.setSession(targetUid);
       void coordinatorRef.current?.syncNow();
+    } catch (err) {
+      if (!isCurrentSession()) return;
+      setAccountAdoptError(
+        err instanceof Error && err.message.trim()
+          ? `Could not load cloud progress. Your local study data is untouched. (${err.message})`
+          : 'Could not load cloud progress. Your local study data is untouched. Please retry, merge local progress, or sign out.'
+      );
     } finally {
       setAdoptingAccount(false);
     }
   }, [accountAdoptPrompt, adoptingAccount, readDataFromDb]);
 
-  // Listen for Supabase session & browser online/offline transitions
+  // Listen for Supabase session, handle PKCE callback once, and watch online/offline transitions
   useEffect(() => {
     let active = true;
-    void getSupabaseSession()
-      .then((sess) => {
-        if (!active || !sess) return;
-        return activateCloudSession(sess.user.id, sess.user.email ?? sess.user.id);
-      })
-      .finally(() => {
-        if (active) setAuthChecked(true);
-      });
+    const initAuthPromise = isInitialAuthCallback
+      ? getAuthCallbackErrorOrSession()
+          .then(async (cb) => {
+            if (!active) return;
+            if (cb.cleanUrl && typeof window !== 'undefined') {
+              const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+              if (currentUrl !== cb.cleanUrl) {
+                window.history.replaceState(null, '', cb.cleanUrl);
+              }
+            }
+            if (cb.error) {
+              setAccountError(cb.error);
+              setOpenAccountRequestKey((k) => k + 1);
+            }
+            if (cb.session) {
+              const cbOwnerScope = getBookPreferenceOwnerScope(cb.session.user.id);
+              const rawReturnPath = consumeAuthReturnPath(cbOwnerScope);
+              const safeReturnPath = validateSafeReturnPath(rawReturnPath);
+              if (safeReturnPath) {
+                pendingReturnPathRef.current = safeReturnPath;
+              }
+              await activateCloudSession(
+                cb.session.user.id,
+                cb.session.user.email ?? cb.session.user.id,
+                cb.profile
+              );
+            } else {
+              consumeAuthReturnPath();
+            }
+          })
+          .catch((err) => {
+            if (!active) return;
+            consumeAuthReturnPath();
+            setAccountError(formatFriendlyAuthError(err, 'sign-in'));
+            setOpenAccountRequestKey((k) => k + 1);
+          })
+      : getSupabaseSession().then((sess) => {
+          if (!active || !sess) return;
+          return activateCloudSession(sess.user.id, sess.user.email ?? sess.user.id);
+        });
+
+    void (async () => {
+      try {
+        await initAuthPromise;
+      } catch {
+        // Ignore unexpected rejection so boot auth check still settles
+      }
+      while (latestActivationPromiseRef.current) {
+        const p = latestActivationPromiseRef.current;
+        await p.catch(() => {});
+        if (latestActivationPromiseRef.current === p) break;
+      }
+      if (active) setAuthChecked(true);
+    })();
+
     const unsubscribe = onSupabaseAuthChange((sess) => {
       if (!active) return;
       if (sess) {
         void activateCloudSession(sess.user.id, sess.user.email ?? sess.user.id);
       } else {
+        authActivationGenRef.current += 1;
+        activeCloudUserIdRef.current = null;
+        pendingReturnPathRef.current = null;
+        coordinatorRef.current?.setSession(null);
         setCloudEmail(null);
+        setAccountProfile(null);
         setDiscardLocalConfirmOpen(false);
         setAccountAdoptPrompt(null);
-        coordinatorRef.current?.setSession(null);
+        setAccountAdoptError(null);
       }
     });
     const onOnline = () => coordinatorRef.current?.handleOnlineChange(true);
@@ -433,7 +634,7 @@ export function App() {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [activateCloudSession]);
+  }, [activateCloudSession, isInitialAuthCallback]);
 
   // One-time boot book resolution after IndexedDB and initial auth check settle.
   // Never writes preferences while accountAdoptPrompt is open; never overrides explicit routes.
@@ -445,6 +646,7 @@ export function App() {
 
     if (hadAccountAdoptPromptRef.current) {
       hadAccountAdoptPromptRef.current = false;
+      pendingReturnPathRef.current = null;
       prevSettledOwnerRef.current = ownerScope;
       const pref = readBookPreference(ownerScope);
       if (pref) {
@@ -464,6 +666,88 @@ export function App() {
         setInvalidRouteNotice(false);
         pushRouteUrl({ tab: 'books', bookId: DEFAULT_BOOK_ID }, true);
       }
+      return;
+    }
+
+    if (isInitialAuthCallback) {
+      const returnPath = pendingReturnPathRef.current;
+      pendingReturnPathRef.current = null;
+      if (returnPath && returnPath !== '/') {
+        const parsedUrl = new URL(returnPath, 'https://zhongwen-return.invalid');
+        const returnRes = resolveCanonicalRoute(parsedUrl.pathname, parsedUrl.search);
+        if (!returnRes.invalidRoute && !returnRes.isAuthCallback && !returnRes.isEntryRoot) {
+          const r = returnRes.route;
+          const pref = readBookPreference(ownerScope);
+          const isGlobal =
+            !returnRes.explicitBook &&
+            (r.tab === 'review' || r.tab === 'books' || r.tab === 'diagnostic');
+          const nextBook: BookId = isGlobal
+            ? pref?.activeBook ?? DEFAULT_BOOK_ID
+            : isValidBookId(r.bookId)
+              ? r.bookId
+              : DEFAULT_BOOK_ID;
+          const nextLesson = r.lessonId
+            ? parseCanonicalLessonId(r.lessonId, nextBook).canonicalLessonId
+            : getCanonicalLessonId(nextBook, pref?.lastLessonByBook[nextBook] ?? 1);
+
+          setInvalidRouteNotice(false);
+          setActiveBookId(nextBook);
+          setActiveTab(r.tab);
+          if (r.tab === 'books') setChooserMeta({ reason: 'switch' });
+          setLessonId(nextLesson);
+          setLessonMode(r.lessonMode);
+          setQuizId(r.tab === 'quiz' ? r.quizId : undefined);
+          setQuizBook(
+            r.tab === 'quiz'
+              ? (r.quizBook ?? getBookNumberFromId(nextBook))
+              : getBookNumberFromId(nextBook)
+          );
+          setHanziChar(r.char);
+          if (r.hanziMode) setHanziMode(r.hanziMode);
+          if (r.hanziContrastSubTab) setHanziContrastSubTab(r.hanziContrastSubTab);
+          if (r.workshopTab) setWorkshopTab(r.workshopTab);
+          if (r.reviewId) setReviewId(r.reviewId);
+          setDiagnosticLessonFilter(
+            r.tab === 'diagnostic' && r.lessonId
+              ? parseCanonicalLessonId(r.lessonId, nextBook).canonicalLessonId
+              : undefined
+          );
+          setDiagnosticReturnLessonId(
+            r.tab === 'diagnostic' && r.lessonId
+              ? parseCanonicalLessonId(r.lessonId, nextBook).canonicalLessonId
+              : undefined
+          );
+          if (typeof window !== 'undefined') {
+            window.history.replaceState(null, '', returnRes.canonicalPath);
+          }
+          return;
+        }
+      }
+
+      const resolvedCallbackBoot = resolveBootBookContext({
+        pathname: '/',
+        search: '',
+        ownerScope,
+        records,
+        logs,
+        quizAttempts,
+        zaojuEntries,
+        prereqs,
+      });
+      if (resolvedCallbackBoot.kind === 'chooser') {
+        setActiveTab('books');
+        setChooserMeta({
+          suggestedBook: resolvedCallbackBoot.suggestedBook,
+          reason: resolvedCallbackBoot.reason,
+        });
+        return;
+      }
+      const nextLessonNum = resolvedCallbackBoot.lessonNumber ?? 1;
+      setActiveBookId(resolvedCallbackBoot.bookId);
+      setQuizBook(getBookNumberFromId(resolvedCallbackBoot.bookId));
+      setLessonId(getCanonicalLessonId(resolvedCallbackBoot.bookId, nextLessonNum));
+      setActiveTab('dashboard');
+      setInvalidRouteNotice(false);
       return;
     }
 
@@ -537,6 +821,7 @@ export function App() {
     ready,
     authChecked,
     accountAdoptPrompt,
+    isInitialAuthCallback,
     initialResolution,
     initialLocation,
     ownerScope,
@@ -803,7 +1088,10 @@ export function App() {
 
   const recordStudyLocation = useCallback((loc: LastStudyLocation) => {
     void saveSettings({ lastStudyLocation: loc })
-      .then((updated) => setSettings(updated))
+      .then((updated) => {
+        setSettings(updated);
+        coordinatorRef.current?.markDirty(true);
+      })
       .catch(() => {});
   }, []);
 
@@ -1372,12 +1660,108 @@ export function App() {
     void coordinatorRef.current?.syncNow();
   }, []);
 
-  const handleCloudSignOut = useCallback(() => {
-    coordinatorRef.current?.setSession(null);
-    setCloudEmail(null);
-    setDiscardLocalConfirmOpen(false);
-    setAccountAdoptPrompt(null);
-    void signOutSupabase();
+  const handleCloudSignOut = useCallback(async () => {
+    setAccountBusy(true);
+    setAccountBusyAction('sign-out');
+    setAccountError(null);
+    setAccountNotice(null);
+    try {
+      await signOutSupabase();
+      authActivationGenRef.current += 1;
+      activeCloudUserIdRef.current = null;
+      pendingReturnPathRef.current = null;
+      coordinatorRef.current?.setSession(null);
+      setAccountProfile(null);
+      setCloudEmail(null);
+      setMagicLinkSentTo(null);
+      setDiscardLocalConfirmOpen(false);
+      setAccountAdoptPrompt(null);
+      setAccountAdoptError(null);
+      setAccountNotice('Signed out. Your study data remains saved on this device.');
+    } catch (err) {
+      setAccountError(formatFriendlyAuthError(err, 'sign-out'));
+    } finally {
+      setAccountBusy(false);
+      setAccountBusyAction(null);
+    }
+  }, []);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    const currentReturnPath =
+      typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}`
+        : '/';
+    setAccountBusy(true);
+    setAccountBusyAction('google');
+    setAccountError(null);
+    setAccountNotice(null);
+    try {
+      await signInWithGoogle(currentReturnPath);
+    } catch (err) {
+      setAccountError(formatFriendlyAuthError(err, 'sign-in'));
+      setAccountBusy(false);
+      setAccountBusyAction(null);
+    }
+  }, []);
+
+  const handleMagicLinkSignIn = useCallback(async (email: string) => {
+    const currentReturnPath =
+      typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}`
+        : '/';
+    setAccountBusy(true);
+    setAccountBusyAction('magic-link');
+    setAccountError(null);
+    setAccountNotice(null);
+    try {
+      await signInWithMagicLink(email, currentReturnPath);
+      setMagicLinkSentTo(email);
+      setAccountNotice('Check your email for a one-time sign-in link.');
+    } catch (err) {
+      setAccountError(formatFriendlyAuthError(err, 'magic-link'));
+    } finally {
+      setAccountBusy(false);
+      setAccountBusyAction(null);
+    }
+  }, []);
+
+  const handleLinkGoogle = useCallback(async () => {
+    const currentReturnPath =
+      typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}`
+        : '/';
+    setAccountBusy(true);
+    setAccountBusyAction('link-google');
+    setAccountError(null);
+    setAccountNotice(null);
+    try {
+      await linkGoogleAccount(currentReturnPath);
+    } catch (err) {
+      setAccountError(formatFriendlyAuthError(err, 'link'));
+      setAccountBusy(false);
+      setAccountBusyAction(null);
+    }
+  }, []);
+
+  const handleUnlinkGoogle = useCallback(async () => {
+    setAccountBusy(true);
+    setAccountBusyAction('unlink-google');
+    setAccountError(null);
+    setAccountNotice(null);
+    try {
+      const updatedProfile = await unlinkGoogleAccount();
+      setAccountProfile(updatedProfile);
+      setAccountNotice('Google account unlinked.');
+    } catch (err) {
+      setAccountError(formatFriendlyAuthError(err, 'unlink'));
+    } finally {
+      setAccountBusy(false);
+      setAccountBusyAction(null);
+    }
+  }, []);
+
+  const handleOpenAccount = useCallback(() => {
+    setOpenAccountRequestKey((k) => k + 1);
   }, []);
 
   const handleReturnHome = useCallback(() => {
@@ -1396,6 +1780,33 @@ export function App() {
   const parsedActiveLesson = useMemo(
     () => parseCanonicalLessonId(lessonId, activeBookId),
     [lessonId, activeBookId]
+  );
+
+  const hasChosenBookForSummary = !(activeTab === 'books' && chooserMeta.reason !== 'switch');
+  const studyDataSummary = useMemo(
+    () =>
+      computeStudyDataSummary({
+        activeBookId: hasChosenBookForSummary ? activeBookId : undefined,
+        activeLessonNumber: hasChosenBookForSummary
+          ? parsedActiveLesson.lessonNumber
+          : undefined,
+        hasChosenBook: hasChosenBookForSummary,
+        records,
+        prereqs,
+        quizAttempts,
+        zaojuEntries,
+        logs,
+      }),
+    [
+      hasChosenBookForSummary,
+      activeBookId,
+      parsedActiveLesson.lessonNumber,
+      records,
+      prereqs,
+      quizAttempts,
+      zaojuEntries,
+      logs,
+    ]
   );
 
   if (startupError) {
@@ -1468,6 +1879,19 @@ export function App() {
       quarantinedCount={quarantinedIds.length}
       onCloudSyncNow={handleCloudSyncNow}
       onCloudSignOut={handleCloudSignOut}
+      accountProfile={accountProfile}
+      studyDataSummary={studyDataSummary}
+      syncDirtyCount={syncState.dirtyCount}
+      accountBusy={accountBusy}
+      accountBusyAction={accountBusyAction}
+      accountError={accountError}
+      accountNotice={accountNotice}
+      magicLinkSentTo={magicLinkSentTo}
+      onGoogleSignIn={handleGoogleSignIn}
+      onMagicLinkSignIn={handleMagicLinkSignIn}
+      onLinkGoogle={handleLinkGoogle}
+      onUnlinkGoogle={handleUnlinkGoogle}
+      openAccountRequestKey={openAccountRequestKey}
       hideMobileNav={studyFocusMode}
       immersiveMode={studyFocusMode}
     >
@@ -1490,6 +1914,9 @@ export function App() {
               onSelectBook={(nextBookId) => handleSwitchBook(nextBookId, { tab: 'dashboard' })}
               onOpenPlacement={handleOpenPlacement}
               onOpenSettings={handleOpenSettingsFromChooser}
+              accountProfile={accountProfile}
+              supabaseEnabled={isSupabaseConfigured()}
+              onOpenAccount={handleOpenAccount}
             />
           )}
 
@@ -1755,16 +2182,41 @@ export function App() {
         alternateTone="secondary"
         dismissLabel="Sign out & keep local"
         tone="primary"
-        busy={adoptingAccount}
+        busy={adoptingAccount || accountBusy}
         onConfirm={() => void handleConfirmMergeLocalToAccount()}
         onAlternateAction={() => setDiscardLocalConfirmOpen(true)}
         onDismiss={handleCloudSignOut}
         details={
           accountAdoptPrompt ? (
-            <div className="space-y-1 font-mono tabular-nums text-[var(--ink)]">
-              <div>Reviewed FSRS cards: {accountAdoptPrompt.reviewedRecords}</div>
-              <div>Saved 造句 entries: {accountAdoptPrompt.zaojuEntries}</div>
-              <div>Quiz attempts: {accountAdoptPrompt.quizAttempts}</div>
+            <div className="space-y-2.5">
+              <div className="space-y-1 font-mono tabular-nums text-[var(--ink)]">
+                <div>Reviewed FSRS cards: {accountAdoptPrompt.reviewedRecords}</div>
+                {accountAdoptPrompt.nonSeedStudyRecords > accountAdoptPrompt.reviewedRecords && (
+                  <div>Enrolled study cards: {accountAdoptPrompt.nonSeedStudyRecords}</div>
+                )}
+                {accountAdoptPrompt.reviewLogs > 0 && (
+                  <div>Activity / review log entries: {accountAdoptPrompt.reviewLogs}</div>
+                )}
+                {accountAdoptPrompt.prereqStatus > 0 && (
+                  <div>Foundation checks: {accountAdoptPrompt.prereqStatus}</div>
+                )}
+                <div>Saved 造句 entries: {accountAdoptPrompt.zaojuEntries}</div>
+                {accountAdoptPrompt.totalZaojuEntries > accountAdoptPrompt.zaojuEntries && (
+                  <div>
+                    Deleted 造句 records:{' '}
+                    {accountAdoptPrompt.totalZaojuEntries - accountAdoptPrompt.zaojuEntries}
+                  </div>
+                )}
+                <div>Quiz attempts: {accountAdoptPrompt.quizAttempts}</div>
+                {accountAdoptPrompt.itemFlags > 0 && (
+                  <div>Flagged quiz items: {accountAdoptPrompt.itemFlags}</div>
+                )}
+              </div>
+              {accountAdoptError && (
+                <InlineNotice tone="danger" role="alert">
+                  {accountAdoptError}
+                </InlineNotice>
+              )}
             </div>
           ) : null
         }
@@ -1778,9 +2230,16 @@ export function App() {
         confirmLabel="Discard local & load cloud"
         cancelLabel="Go back"
         tone="danger"
-        busy={adoptingAccount}
+        busy={adoptingAccount || accountBusy}
         onConfirm={() => void handleStartFreshFromCloud()}
         onDismiss={() => setDiscardLocalConfirmOpen(false)}
+        details={
+          accountAdoptError ? (
+            <InlineNotice tone="danger" role="alert">
+              {accountAdoptError}
+            </InlineNotice>
+          ) : null
+        }
       />
     </Layout>
   );

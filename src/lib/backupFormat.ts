@@ -26,16 +26,28 @@ function asArray(value: unknown): unknown[] {
  * - schemaVersion 1 (original backup format, no quizAttempts) is accepted.
  * - schemaVersion 2 adds itemFlags and per-question quiz results.
  */
-/** Removes secrets (AI key, WebDAV password) before a backup is written. */
+export const DEVICE_LOCAL_SETTING_KEYS = [
+  'aiApiKey',
+  'aiEndpoint',
+  'syncPassword',
+  'syncEndpoint',
+  'syncUsername',
+] as const;
+
+/** Removes device-local secrets and credential-bearing endpoints before a backup is written or synced. */
 export function sanitizeSettingsForBackup(
   settings: Record<string, unknown>
 ): Record<string, unknown> {
-  return { ...settings, aiApiKey: '', syncPassword: '' };
+  const sanitized = { ...settings };
+  for (const key of DEVICE_LOCAL_SETTING_KEYS) {
+    sanitized[key] = '';
+  }
+  return sanitized;
 }
 
 /**
- * Applies imported settings but keeps the current browser's local secrets.
- * Secrets from an imported file are ignored.
+ * Applies imported settings but keeps the current browser's device-local secrets
+ * and credential-bearing endpoints. Incoming values for those keys are ignored.
  */
 export function mergeImportedSettings(
   current: Record<string, unknown> | undefined,
@@ -43,11 +55,11 @@ export function mergeImportedSettings(
 ): Record<string, unknown> {
   const cur = current ?? {};
   const inc = incoming ?? {};
-  return {
-    ...inc,
-    aiApiKey: typeof cur.aiApiKey === 'string' ? cur.aiApiKey : '',
-    syncPassword: typeof cur.syncPassword === 'string' ? cur.syncPassword : '',
-  };
+  const merged: Record<string, unknown> = { ...inc };
+  for (const key of DEVICE_LOCAL_SETTING_KEYS) {
+    merged[key] = typeof cur[key] === 'string' ? cur[key] : '';
+  }
+  return merged;
 }
 
 export {

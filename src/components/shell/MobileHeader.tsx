@@ -1,9 +1,11 @@
-import { Settings } from 'lucide-react';
+import { Settings, User } from 'lucide-react';
 import type { RefObject } from 'react';
 import { getBookNumberFromId, getBookVolumeMeta } from '../../data/bookCatalog.ts';
+import type { AccountProfile } from '../../lib/accountProfile.ts';
 import type { AppTab } from '../../lib/router.ts';
 import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
 import type { BookId } from '../../types/curriculum.ts';
+import { AccountAvatar } from '../account/index.ts';
 import { getDestinationTitle } from './navConfig.ts';
 
 export interface MobileHeaderProps {
@@ -14,6 +16,10 @@ export interface MobileHeaderProps {
   scriptMode?: ScriptMode;
   onOpenBookChooser: () => void;
   onOpenSettings: () => void;
+  /** Optional account profile; shows an avatar button when present. */
+  accountProfile?: AccountProfile | null;
+  /** Optional account entry point; shows a sign-in button when signed out. */
+  onOpenAccount?: () => void;
 }
 
 export function MobileHeader({
@@ -24,12 +30,18 @@ export function MobileHeader({
   scriptMode = 'simplified',
   onOpenBookChooser,
   onOpenSettings,
+  accountProfile = null,
+  onOpenAccount,
 }: MobileHeaderProps) {
   const title = getDestinationTitle(activeTab);
   const bookNumber = getBookNumberFromId(activeBookId);
   const volumeMeta = getBookVolumeMeta(bookNumber);
   const shortZh = formatScript(volumeMeta.shortZh, scriptMode);
   const zhLang = scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans';
+  const accountLabel = accountProfile
+    ? accountProfile.displayName.trim() || accountProfile.email.trim() || 'Account'
+    : '';
+  const showAccountTrigger = Boolean(accountProfile || onOpenAccount);
 
   return (
     <header
@@ -70,6 +82,29 @@ export function MobileHeader({
             <span className="hidden min-[380px]:inline font-mono tabular-nums text-[var(--ink-secondary-text)]">
               B{bookNumber}
             </span>
+          </button>
+        )}
+        {showAccountTrigger && (
+          <button
+            type="button"
+            onClick={onOpenAccount ?? onOpenSettings}
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[10px] text-[var(--ink-secondary-text)] hover:bg-[var(--ink)]/[0.05] hover:text-[var(--ink)] shrink-0 cursor-pointer"
+            aria-label={
+              accountProfile
+                ? `Account & Study Data: ${accountLabel}`
+                : 'Sign in or open Account & Study Data'
+            }
+          >
+            {accountProfile ? (
+              <AccountAvatar
+                size="sm"
+                avatarUrl={accountProfile.avatarUrl}
+                initials={accountProfile.initials}
+                label={accountLabel}
+              />
+            ) : (
+              <User className="w-5 h-5" aria-hidden="true" />
+            )}
           </button>
         )}
         <button

@@ -31,6 +31,7 @@ export interface AppRouteState {
   workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
   reviewId?: UnitReviewData['id'];
   invalidBookRequested?: boolean;
+  isAuthCallback?: boolean;
 }
 
 export interface CanonicalRouteResolution {
@@ -40,6 +41,7 @@ export interface CanonicalRouteResolution {
   explicitBook: boolean;
   wasLegacyAlias: boolean;
   invalidRoute: boolean;
+  isAuthCallback?: boolean;
 }
 
 const VALID_REVIEW_IDS = new Set<UnitReviewData['id']>([
@@ -120,6 +122,10 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
 
   if (segments.length === 0) {
     return { tab: 'dashboard', bookId: DEFAULT_BOOK_ID };
+  }
+
+  if (segments[0] === 'auth' && segments[1] === 'callback' && segments.length === 2) {
+    return { tab: 'dashboard', bookId: DEFAULT_BOOK_ID, isAuthCallback: true };
   }
 
   // Top-level book-agnostic destinations
@@ -320,6 +326,18 @@ export function resolveCanonicalRoute(pathname: string, search = ''): CanonicalR
       explicitBook: false,
       wasLegacyAlias: false,
       invalidRoute: false,
+    };
+  }
+
+  if (segments[0] === 'auth' && segments[1] === 'callback' && segments.length === 2) {
+    return {
+      route: { tab: 'dashboard', bookId: DEFAULT_BOOK_ID, isAuthCallback: true },
+      canonicalPath: '/auth/callback',
+      isEntryRoot: false,
+      explicitBook: false,
+      wasLegacyAlias: false,
+      invalidRoute: false,
+      isAuthCallback: true,
     };
   }
 

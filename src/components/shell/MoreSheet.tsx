@@ -2,22 +2,23 @@ import {
   ArrowLeftRight,
   BookMarked,
   ChevronRight,
-  Cloud,
-  CloudOff,
   Compass,
   ListChecks,
   Moon,
   PenTool,
   Sun,
+  User,
   Volume2,
   X,
 } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { getBookNumberFromId, getBookVolumeMeta } from '../../data/bookCatalog.ts';
+import { extractInitials, type AccountProfile } from '../../lib/accountProfile.ts';
 import type { AppSettings } from '../../lib/db.ts';
 import { buildAppPath, type AppTab } from '../../lib/router.ts';
 import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
 import type { BookId } from '../../types/curriculum.ts';
+import { AccountAvatar } from '../account/index.ts';
 import { Sheet } from '../Sheet.tsx';
 import type { SyncPresentation } from './navConfig.ts';
 
@@ -42,6 +43,10 @@ export interface MoreSheetProps {
   onOpenBookChooser: () => void;
   onLinkClick: (tab: AppTab, opts?: MoreNavOpts) => (e: MouseEvent<HTMLAnchorElement>) => void;
   onOpenSettingsAt: (sectionId: string) => void;
+  /** Optional normalized account profile for the Account & Study Data row. */
+  accountProfile?: AccountProfile | null;
+  /** Opens Settings at "Account & Study Data". */
+  onOpenAccount?: () => void;
 }
 
 export function MoreSheet({
@@ -59,6 +64,8 @@ export function MoreSheet({
   onOpenBookChooser,
   onLinkClick,
   onOpenSettingsAt,
+  accountProfile = null,
+  onOpenAccount,
 }: MoreSheetProps) {
   const rowBase =
     'w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60 cursor-pointer';
@@ -67,6 +74,12 @@ export function MoreSheet({
   const isFoundation = activeBookId !== 'b5';
   const zhLang = scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans';
   const volumeTitleZh = formatScript(volumeMeta.titleZh, scriptMode);
+  const fallbackEmail = (cloudEmail ?? '').trim();
+  const accountEmail = accountProfile?.email.trim() || fallbackEmail;
+  const isSignedIn = Boolean(accountProfile || accountEmail);
+  const accountName =
+    accountProfile?.displayName.trim() || accountEmail.split('@')[0] || accountEmail || 'Signed in';
+  const accountInitials = accountProfile?.initials || extractInitials('', accountEmail);
 
   return (
     <Sheet
@@ -323,18 +336,39 @@ export function MoreSheet({
             <div className="bg-[var(--surface)] rounded-[14px] border border-[var(--border)] divide-y divide-[var(--divider)] overflow-hidden">
               <button
                 type="button"
-                onClick={() => onOpenSettingsAt('settings-section-sync')}
+                onClick={onOpenAccount ?? (() => onOpenSettingsAt('settings-section-sync'))}
+                aria-label={
+                  isSignedIn
+                    ? `Account & Study Data: ${accountName}${accountEmail ? ` (${accountEmail})` : ''}. ${syncPres.label}`
+                    : 'Account & Study Data. Sign in with Google or email'
+                }
                 className={rowBase}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  {cloudEmail ? (
-                    <Cloud className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                  {isSignedIn ? (
+                    <AccountAvatar
+                      size="md"
+                      avatarUrl={accountProfile?.avatarUrl ?? null}
+                      initials={accountInitials}
+                      label={accountName}
+                    />
                   ) : (
-                    <CloudOff className="w-5 h-5 shrink-0 text-[var(--ink-muted)]" />
+                    <span
+                      className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                      aria-hidden="true"
+                    >
+                      <User className="w-4 h-4" />
+                    </span>
                   )}
                   <div className="min-w-0">
-                    <div className="text-sm font-medium text-[var(--ink)]">Sync &amp; backup</div>
-                    <div className={`text-xs truncate ${syncPres.textClass}`}>{syncPres.label}</div>
+                    <div className="text-sm font-medium text-[var(--ink)] truncate">
+                      {isSignedIn ? accountName : 'Account & Study Data'}
+                    </div>
+                    <div className="text-xs text-[var(--ink-muted)] truncate">
+                      {isSignedIn
+                        ? accountEmail || syncPres.label
+                        : 'Sign in with Google or email'}
+                    </div>
                   </div>
                 </div>
                 <ChevronRight className="w-4 h-4 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
