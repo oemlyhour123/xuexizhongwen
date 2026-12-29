@@ -5,16 +5,30 @@ import {
   __resetAudioStateForTests,
   AUDIO_ERROR_EVENT,
   BUNDLED_POLYPHONE_CHARS,
+  buildIosCharacterCandidates,
+  buildIosTtsCandidates,
+  buildTtsAudioUrl,
   canUseBundledCharacterClip,
   configurePlaybackAudioSession,
   createShadowingRecorder,
   createSilentWavDataUri,
   initMobileAudioLifecycle,
+  IOS_TTS_MAX_CHARS,
   playMandarinAudio,
   preparePlaybackAudioElement,
+  splitTextForTts,
   stopAllAudio,
+  TTS_CACHE_VERSION,
+  TTS_API_PATH,
   unlockMobileAudio,
 } from '../src/lib/audio.ts';
+import ttsHandler, {
+  escapeSsmlText,
+  parseTtsQuery,
+  TTS_API_VERSION,
+  TTS_MAX_TEXT_LENGTH,
+  TTS_VOICES,
+} from '../api/tts.mjs';
 import {
   createRecallAutoplayController,
   isEligibleRecallRetryEvent,
@@ -658,7 +672,11 @@ test('Web Speech keepalive starts on Apple WebKit, respects token ownership, and
   await withMockBrowser(
     {
       disableAudioContext: true,
-      onAudioPlay: () => Promise.resolve(),
+      // Fail iOS HTMLAudio media candidates fast so this test reaches the Web Speech fallback.
+      onAudioPlay: (el) =>
+        String(el.src).startsWith('data:')
+          ? Promise.resolve()
+          : Promise.reject(new Error('media unavailable')),
       onSpeak: () => {},
     },
     async (ctx) => {
@@ -667,6 +685,7 @@ test('Web Speech keepalive starts on Apple WebKit, respects token ownership, and
       await new Promise((r) => setTimeout(r, 5));
 
       const p1 = playMandarinAudio({ text: '你好', voice: 'female' });
+      await new Promise((r) => setTimeout(r, 15));
       assert.equal(ctx.speechCalls.length, 1);
       const utt1 = ctx.speechCalls[0];
       assert.equal(utt1.volume, 1);
@@ -734,9 +753,12 @@ test('onAutoplayBlocked fires on not-allowed even with silentOnAutoplayBlock wit
   await withMockBrowser(
     {
       disableAudioContext: true,
-      onAudioPlay: () => Promise.resolve(),
-      onSpeak: (utt) => {
-        setTimeout(() => utt.onerror?.({ error: 'not-allowed' }), 5);
+      onAudioPlay: (el) => {
+        if (String(el.src).startsWith('data:')) return Promise.resolve();
+        return Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));
+      },
+      onSpeak: () => {
+        throw new Error('iOS media path must not fall through to speechSynthesis after NotAllowedError');
       },
     },
     async (ctx) => {
@@ -750,6 +772,7 @@ test('onAutoplayBlocked fires on not-allowed even with silentOnAutoplayBlock wit
       assert.deepEqual(blockedCodes, ['not-allowed']);
       assert.equal(errors.length, 0);
       assert.equal(ctx.dispatchedAudioErrors.length, 0);
+      assert.equal(ctx.speechCalls.length, 0);
     }
   );
 });
@@ -758,13 +781,18 @@ test('stopAllAudio stops keepalive immediately on cancel', async () => {
   await withMockBrowser(
     {
       disableAudioContext: true,
-      onAudioPlay: () => Promise.resolve(),
+      // Fail iOS media candidates so speechSynthesis (and its keepalive) starts.
+      onAudioPlay: (el) =>
+        String(el.src).startsWith('data:')
+          ? Promise.resolve()
+          : Promise.reject(new Error('media unavailable')),
       onSpeak: () => {},
     },
     async (ctx) => {
       unlockMobileAudio();
       await new Promise((r) => setTimeout(r, 5));
       const p = playMandarinAudio({ text: '写字', voice: 'female' });
+      await new Promise((r) => setTimeout(r, 15));
       const keepalive = ctx.audioInstances[0];
       assert.equal(keepalive.loop, true);
       stopAllAudio();
@@ -1167,9 +1195,13 @@ test('P1.2: subsequent unlockMobileAudio does not clobber an active Apple WebKit
       this.attrs[k] = v;
     }
     play() {
-      if (rejectNextUnlock && !this.loop) {
+      if (rejectNextUnlock && !this.loop && String(this.src).startsWith('data:')) {
         rejectNextUnlock = false;
         return Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));
+      }
+      // Fail iOS HTMLAudio media sources so playback reaches the Web Speech keepalive path.
+      if (!this.loop && !String(this.src).startsWith('data:')) {
+        return Promise.reject(new Error('media unavailable'));
       }
       this.paused = false;
       return Promise.resolve();
@@ -1601,4 +1633,439 @@ test('Phase 4b regressions: Reader same-sentence restart race (recordSeqRef), Ha
     globalThis.document = prevDoc;
     globalThis.MediaRecorder = prevMR;
   }
+});
+
+// ---------------------------------------------------------------- iOS silent-mode HTMLAudio TTS playback
+
+test('iOS TTS helpers: chunk long text at punctuation, encode URLs, and skip unspeakable chunks', async () => {
+  const chunks = splitTextForTts('你好，世界。', 3);
+  assert.deepEqual(
+    chunks.map((c) => c.text),
+    ['你好，', '世界。']
+  );
+  assert.deepEqual(
+    chunks.map((c) => [c.startChar, c.endChar]),
+    [
+      [0, 3],
+      [3, 6],
+    ]
+  );
+
+  const long = '我喜欢学习中文，'.repeat(30);
+  const longChunks = splitTextForTts(long);
+  assert.ok(longChunks.length >= 2);
+  for (const chunk of longChunks) {
+    assert.ok(chunk.text.length <= IOS_TTS_MAX_CHARS);
+    assert.ok(chunk.startChar >= 0 && chunk.endChar <= long.length);
+    assert.equal(long.slice(chunk.startChar, chunk.endChar).trim(), chunk.text);
+  }
+  assert.equal(longChunks.map((c) => c.text).join(''), long);
+  assert.deepEqual(splitTextForTts('，。！  '), []);
+
+  const url = buildTtsAudioUrl('你好，世界。', 'male');
+  assert.ok(url.startsWith(`${TTS_API_PATH}?`));
+  const parsed = new URL(url, 'https://example.test');
+  assert.equal(parsed.pathname, '/api/tts');
+  assert.equal(parsed.searchParams.get('text'), '你好，世界。');
+  assert.equal(parsed.searchParams.get('voice'), 'male');
+  assert.equal(parsed.searchParams.get('v'), TTS_CACHE_VERSION);
+
+  const chars = buildIosCharacterCandidates('你文，A文𠀀');
+  assert.deepEqual(
+    chars.map((c) => c.src),
+    ['/mandarin/20320.mp3', '/mandarin/25991.mp3', '/mandarin/25991.mp3', '/mandarin/131072.mp3']
+  );
+  assert.deepEqual(
+    chars.map((c) => [c.startChar, c.endChar]),
+    [
+      [0, 1],
+      [1, 2],
+      [4, 5],
+      [5, 7],
+    ]
+  );
+
+  // Unverified polyphones are skipped rather than risk playing the wrong reading.
+  assert.deepEqual(
+    buildIosCharacterCandidates('你好，银行').map((c) => c.src),
+    ['/mandarin/20320.mp3', '/mandarin/38134.mp3']
+  );
+  assert.deepEqual(buildIosCharacterCandidates('好', { expectedPinyin: 'hǎo' }), []);
+  assert.deepEqual(buildIosCharacterCandidates('好'), []);
+  assert.equal(buildIosCharacterCandidates('文', { expectedPinyin: 'wén' }).length, 1);
+  assert.equal(TTS_CACHE_VERSION, TTS_API_VERSION);
+
+  await withMockBrowser({}, (ctx) => {
+    const online = buildIosTtsCandidates('你好', 'female');
+    assert.equal(online.length, 1);
+    assert.equal(online[0].kind, 'tts');
+    assert.deepEqual([online[0].startChar, online[0].endChar], [0, 2]);
+    ctx.navigator.onLine = false;
+    assert.deepEqual(buildIosTtsCandidates('你好', 'female'), []);
+  });
+});
+
+test('iOS silent-mode playback uses HTMLAudio TTS MP3 and never speechSynthesis', async () => {
+  const progress = [];
+  const errors = [];
+  const playedSrcs = [];
+  let starts = 0;
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      onAudioPlay: (el) => {
+        const src = String(el.src);
+        if (src.startsWith('data:')) return Promise.resolve();
+        playedSrcs.push(src);
+        if (!src.startsWith('/api/tts?')) return Promise.reject(new Error('unexpected source'));
+        setTimeout(() => {
+          el.currentTime = 0.5;
+          el.onplaying?.();
+          el.currentTime = 1;
+          el.ended = true;
+          el.onended?.();
+        }, 5);
+        return Promise.resolve();
+      },
+      onSpeak: () => {
+        throw new Error('iOS media playback must not call speechSynthesis');
+      },
+    },
+    async (ctx) => {
+      await playMandarinAudio({
+        text: '你好，世界。',
+        voice: 'female',
+        rate: 0.9,
+        onStart: () => {
+          starts += 1;
+        },
+        onProgress: (info) => progress.push(info),
+        onError: (code, message) => errors.push({ code, message }),
+      });
+      assert.deepEqual(errors, []);
+      assert.equal(starts, 1);
+      assert.equal(ctx.speechCalls.length, 0);
+      assert.equal(playedSrcs.length, 1);
+      const ttsUrl = new URL(playedSrcs[0], 'https://example.test');
+      assert.equal(ttsUrl.pathname, '/api/tts');
+      assert.equal(ttsUrl.searchParams.get('text'), '你好，世界。');
+      assert.equal(ttsUrl.searchParams.get('voice'), 'female');
+
+      const shared = ctx.audioInstances.find((el) => String(el.src).startsWith('/api/tts?'));
+      assert.ok(shared, 'shared HTMLAudioElement should carry the TTS clip');
+      assert.equal(shared.muted, false);
+      assert.equal(shared.volume, 1);
+      assert.equal(shared.playbackRate, 0.9);
+      assert.equal(shared.getAttribute('playsinline'), 'true');
+      assert.equal(shared.getAttribute('webkit-playsinline'), 'true');
+      assert.ok(progress.some((p) => p.charIndex === 0 && p.timingSource === 'estimate'));
+      assert.ok(progress.some((p) => p.charIndex === 6 && p.fraction === 1));
+    }
+  );
+});
+
+test('iOS silent-mode fallback plays bundled character clips sequentially when /api/tts fails', async () => {
+  const played = [];
+  const progress = [];
+  let starts = 0;
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      onAudioPlay: (el) => {
+        const src = String(el.src);
+        if (src.startsWith('data:')) return Promise.resolve();
+        played.push(src);
+        if (src.startsWith('/api/tts?')) {
+          setTimeout(() => el.onerror?.(), 0);
+          return Promise.resolve();
+        }
+        if (src === '/mandarin/26379.mp3' || src === '/mandarin/21451.mp3') {
+          setTimeout(() => {
+            el.currentTime = 1;
+            el.onplaying?.();
+            setTimeout(() => {
+              el.ended = true;
+              el.onended?.();
+            }, 0);
+          }, 0);
+          return Promise.resolve();
+        }
+        setTimeout(() => el.onerror?.(), 0);
+        return Promise.resolve();
+      },
+      onSpeak: () => {
+        throw new Error('character clips played, speechSynthesis must not run');
+      },
+    },
+    async (ctx) => {
+      await playMandarinAudio({
+        text: '朋友',
+        voice: 'female',
+        onStart: () => {
+          starts += 1;
+        },
+        onProgress: (info) => progress.push(info),
+      });
+      assert.equal(played[0].startsWith('/api/tts?'), true);
+      assert.equal(played[1], '/mandarin/26379.mp3');
+      assert.equal(played[2], '/mandarin/21451.mp3');
+      assert.equal(starts, 1);
+      assert.equal(ctx.speechCalls.length, 0);
+      assert.ok(progress.some((p) => p.charIndex === 2 && p.fraction === 1));
+    }
+  );
+});
+
+test('iOS speechSynthesis is a last resort after /api/tts and character clips both fail', async () => {
+  const played = [];
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      onAudioPlay: (el) => {
+        const src = String(el.src);
+        if (src.startsWith('data:')) return Promise.resolve();
+        played.push(src);
+        return Promise.reject(new Error('media unavailable'));
+      },
+      onSpeak: (utt) => setTimeout(() => utt.onend?.(), 5),
+    },
+    async (ctx) => {
+      await playMandarinAudio({ text: '朋友', voice: 'female' });
+      assert.equal(played.length, 3);
+      assert.equal(played[0].startsWith('/api/tts?'), true);
+      assert.equal(played[1], '/mandarin/26379.mp3');
+      assert.equal(played[2], '/mandarin/21451.mp3');
+      assert.equal(ctx.speechCalls.length, 1);
+    }
+  );
+});
+
+test('iOS multi-chunk TTS ignores pause events queued while switching sources', async () => {
+  const text = '我喜欢学习中文，'.repeat(30);
+  const played = [];
+  const errors = [];
+  let starts = 0;
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      onAudioPlay: (el) => {
+        const src = String(el.src);
+        if (src.startsWith('data:')) return Promise.resolve();
+        played.push(src);
+        const index = played.length;
+        if (!src.startsWith('/api/tts?')) {
+          setTimeout(() => el.onerror?.(), 0);
+          return Promise.resolve();
+        }
+        if (index === 2) {
+          // Browsers queue a pause event when src changes; it may fire before
+          // the new clip starts and must not be treated as a system pause.
+          setTimeout(() => el.onpause?.(), 0);
+        }
+        setTimeout(
+          () => {
+            el.currentTime = 1;
+            el.onplaying?.();
+            setTimeout(() => {
+              el.ended = true;
+              el.onended?.();
+              if (index === 1) {
+                // Queued pause from the previous clip after src was replaced.
+                setTimeout(() => el.onpause?.(), 0);
+              }
+            }, 0);
+          },
+          index === 1 ? 0 : 5
+        );
+        return Promise.resolve();
+      },
+      onSpeak: () => {
+        throw new Error('multi-chunk TTS should finish without speechSynthesis');
+      },
+    },
+    async (ctx) => {
+      await playMandarinAudio({
+        text,
+        voice: 'female',
+        onStart: () => {
+          starts += 1;
+        },
+        onError: (code, message) => errors.push({ code, message }),
+      });
+      assert.deepEqual(errors, []);
+      assert.equal(starts, 1);
+      assert.ok(played.length >= 2, 'long text should produce multiple TTS chunks');
+      for (const src of played) assert.ok(src.startsWith('/api/tts?'));
+      assert.equal(ctx.speechCalls.length, 0);
+    }
+  );
+});
+
+test('iOS TTS playback reports interrupted when the app moves to the background', async () => {
+  const errors = [];
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      onAudioPlay: (el) => {
+        if (String(el.src).startsWith('data:')) return Promise.resolve();
+        setTimeout(() => el.onplaying?.(), 0);
+        return Promise.resolve();
+      },
+      onSpeak: () => {
+        throw new Error('background interruption must not fall back to speechSynthesis');
+      },
+    },
+    async (ctx) => {
+      const p = playMandarinAudio({
+        text: '朋友',
+        voice: 'female',
+        onError: (code, message) => errors.push({ code, message }),
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      const shared = ctx.audioInstances.find((el) => String(el.src).startsWith('/api/tts?'));
+      assert.ok(shared);
+      ctx.document.visibilityState = 'hidden';
+      ctx.document.dispatchEvent({ type: 'visibilitychange' });
+      await p;
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0].code, 'interrupted');
+      assert.equal(shared.paused, true);
+      assert.equal(ctx.speechCalls.length, 0);
+      assert.equal(ctx.dispatchedAudioErrors.length, 0);
+    }
+  );
+});
+
+test('stopAllAudio cancels an in-flight iOS TTS playback without falling back', async () => {
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      onAudioPlay: (el) => {
+        if (String(el.src).startsWith('data:')) return Promise.resolve();
+        setTimeout(() => el.onplaying?.(), 30);
+        return Promise.resolve();
+      },
+      onSpeak: () => {
+        throw new Error('cancelled playback must not fall back to speechSynthesis');
+      },
+    },
+    async (ctx) => {
+      const p = playMandarinAudio({ text: '你好', voice: 'female' });
+      await new Promise((r) => setTimeout(r, 5));
+      stopAllAudio();
+      await p;
+      const shared = ctx.audioInstances.find((el) => String(el.src).startsWith('/api/tts?'));
+      assert.ok(shared);
+      assert.equal(shared.paused, true);
+      assert.equal(shared.currentTime, 0);
+      assert.equal(ctx.speechCalls.length, 0);
+    }
+  );
+});
+
+test('/api/tts validates text, voice, method, and escapes SSML in plain text', async () => {
+  assert.equal(IOS_TTS_MAX_CHARS, TTS_MAX_TEXT_LENGTH);
+  const ok = parseTtsQuery(
+    new URLSearchParams({ text: '  你好\n世界  ', voice: 'male', v: TTS_API_VERSION })
+  );
+  assert.equal(ok.ok, true);
+  assert.equal(ok.text, '你好 世界');
+  assert.equal(ok.voiceName, TTS_VOICES.male);
+  assert.equal(
+    parseTtsQuery(new URLSearchParams({ text: '', voice: 'female', v: TTS_API_VERSION })).error,
+    'missing_text'
+  );
+  assert.equal(
+    parseTtsQuery(
+      new URLSearchParams({
+        text: 'a'.repeat(TTS_MAX_TEXT_LENGTH + 1),
+        voice: 'female',
+        v: TTS_API_VERSION,
+      })
+    ).error,
+    'text_too_long'
+  );
+  assert.equal(
+    parseTtsQuery(new URLSearchParams({ text: '，。！', voice: 'female', v: TTS_API_VERSION })).error,
+    'unsupported_text'
+  );
+  assert.equal(
+    parseTtsQuery(new URLSearchParams({ text: '你好', voice: 'evil', v: TTS_API_VERSION })).error,
+    'invalid_voice'
+  );
+  assert.equal(
+    parseTtsQuery(new URLSearchParams({ text: '你好', voice: 'female' })).error,
+    'invalid_version'
+  );
+  assert.equal(
+    parseTtsQuery(new URLSearchParams({ text: '你好', voice: 'female', v: '2' })).error,
+    'invalid_version'
+  );
+  assert.equal(
+    parseTtsQuery(new URLSearchParams({ text: '你好', voice: 'female', v: TTS_API_VERSION, extra: '1' }))
+      .error,
+    'invalid_params'
+  );
+  assert.equal(
+    parseTtsQuery(new URLSearchParams('text=a&text=b&voice=female&v=1')).error,
+    'invalid_params'
+  );
+  assert.equal(
+    escapeSsmlText('<voice name="x">&</voice>'),
+    '&lt;voice name=&quot;x&quot;&gt;&amp;&lt;/voice&gt;'
+  );
+
+  const call = async (method, url) => {
+    const res = {
+      statusCode: 0,
+      headers: {},
+      body: '',
+      setHeader(k, v) {
+        this.headers[k] = v;
+      },
+      end(body) {
+        this.body = String(body ?? '');
+      },
+    };
+    await ttsHandler({ method, url }, res);
+    return res;
+  };
+  const post = await call('POST', '/api/tts?text=hi&voice=female');
+  assert.equal(post.statusCode, 405);
+  assert.equal(post.headers.Allow, 'GET');
+  const bad = await call('GET', `/api/tts?text=%E4%BD%A0%E5%A5%BD&voice=evil&v=${TTS_API_VERSION}`);
+  assert.equal(bad.statusCode, 400);
+  assert.equal(JSON.parse(bad.body).error, 'invalid_voice');
+  assert.equal(bad.headers['Cache-Control'], 'no-store');
+  const tooLong = await call(
+    'GET',
+    `/api/tts?text=${'a'.repeat(TTS_MAX_TEXT_LENGTH + 1)}&voice=female&v=${TTS_API_VERSION}`
+  );
+  assert.equal(tooLong.statusCode, 400);
+  assert.equal(JSON.parse(tooLong.body).error, 'text_too_long');
+  const junk = await call(
+    'GET',
+    `/api/tts?text=%E4%BD%A0%E5%A5%BD&voice=female&v=${TTS_API_VERSION}&cachebust=1`
+  );
+  assert.equal(junk.statusCode, 400);
+  assert.equal(JSON.parse(junk.body).error, 'invalid_params');
+  assert.equal(junk.headers['Cache-Control'], 'no-store');
+  const stale = await call('GET', '/api/tts?text=%E4%BD%A0%E5%A5%BD&voice=female&v=old');
+  assert.equal(stale.statusCode, 400);
+  assert.equal(JSON.parse(stale.body).error, 'invalid_version');
+});
+
+test('iOS TTS routing: Vercel serves mandarin/api directly and PWA caches /api/tts clips', () => {
+  const vercel = JSON.parse(read('vercel.json'));
+  const rewriteSource = vercel.rewrites[0].source;
+  assert.ok(rewriteSource.includes('mandarin/'), 'SPA rewrite must not swallow /mandarin/*.mp3');
+  assert.ok(rewriteSource.includes('api/'), 'SPA rewrite must not swallow /api/tts');
+  assert.ok(
+    vercel.headers.some((h) => h.source === '/mandarin/(.*)'),
+    'bundled mandarin clips should be immutable-cached'
+  );
+  const vite = read('vite.config.ts');
+  assert.ok(vite.includes('/\\/api\\/tts\\?/'), 'PWA should runtime-cache /api/tts MP3s');
+  assert.ok(vite.includes('tts-audio-cache-v1'));
+  assert.ok(vite.includes('/^\\/mandarin\\//'), 'navigate fallback should exclude mandarin clips');
 });

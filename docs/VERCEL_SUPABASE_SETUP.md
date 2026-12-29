@@ -68,8 +68,12 @@ In **Vercel → Project → Settings → Environment Variables** (and optionally
 | `VITE_SUPABASE_URL` | Supabase **Project Settings → API → Project URL** | Required to enable account sign-in and cloud sync |
 | `VITE_SUPABASE_ANON_KEY` | Supabase **Project Settings → API → anon / publishable key** | Browser-safe public key; protected by RLS |
 | `VITE_AUDIO_BASE_URL` | Output of `npm run upload:audio` (Step 5) | Optional; pre-rendered neural audio CDN base URL |
+| `AZURE_SPEECH_KEY` | Azure Portal → Speech resource → Keys | Optional server-side; enables Azure Speech for `/api/tts` and `npm run generate:audio` |
+| `AZURE_SPEECH_REGION` | Azure Portal → Speech resource → Region | Optional server-side; required with `AZURE_SPEECH_KEY` |
 
 Then trigger a **Redeploy** in Vercel so Vite bundles the `VITE_*` values into the client build.
+
+> **iOS/iPadOS silent-mode audio:** Safari runs Web Speech (`speechSynthesis`) on a system audio session that the hardware Ring/Silent switch mutes, even when the page sets `navigator.audioSession.type = 'playback'`. On iPhone/iPad, the app therefore plays real MP3 media through `HTMLAudioElement`: first via the same-origin serverless function `/api/tts?text=…&voice=female|male` (chunks ≤ 180 characters, cached immutably by the CDN and PWA), then via bundled `/mandarin/{codePoint}.mp3` character clips if synthesis is unavailable, and only uses Web Speech as a last resort. `/api/tts` uses Azure Speech when `AZURE_SPEECH_KEY` + `AZURE_SPEECH_REGION` are set on the Vercel project; otherwise it uses the `msedge-tts` dependency at runtime (no extra credentials). Other browsers keep their existing clip/Web Speech behavior. The endpoint rejects unknown/duplicate query parameters and stale cache versions, but it is intentionally unauthenticated (the browser audio element sends no credentials). If you connect a paid Azure Speech key, consider adding a Vercel Firewall rate-limit rule for `/api/tts` to cap synthesis spend.
 
 > **Security warning:** Vite inlines every `VITE_*` variable into the public browser bundle. **Never** put `GOOGLE_CLIENT_SECRET`, the Supabase `service_role` key, `BLOB_READ_WRITE_TOKEN`, `AZURE_SPEECH_KEY`, or any other secret in a `VITE_*` variable. The Google Client Secret belongs only in the Supabase Dashboard; service-role and storage/TTS secrets belong only in server-side or local CLI environments.
 
@@ -83,7 +87,7 @@ Book 5 ships 266 sentences (`532` MP3s + `532` timing JSONs for female + male vo
 2. Copy the store's **Read/Write Token** (`BLOB_READ_WRITE_TOKEN`) into `.env.local` only — never commit it and never prefix it with `VITE_`.
 3. Generate the neural MP3s and word-boundary manifests:
    - **Option A — Official Azure Speech free tier** (500k neural characters/month free): set `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` in `.env.local`.
-   - **Option B — Free `msedge-tts`:** `npm install -D msedge-tts`
+   - **Option B — Free `msedge-tts`:** already installed as a runtime dependency for `/api/tts`; the generator uses it when Azure keys are absent.
    - Run `npm run generate:audio`.
 4. Upload `public/audio/` to Vercel Blob:
 

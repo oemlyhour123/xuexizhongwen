@@ -90,6 +90,144 @@ export function canUseBundledCharacterClip(
   );
 }
 
+/** Same-origin endpoint that renders a real MP3 for on-demand playback on iOS. */
+export const TTS_API_PATH = '/api/tts';
+/** Bump when the endpoint contract or voice mapping changes to bust CDN/SW caches. */
+export const TTS_CACHE_VERSION = '1';
+/** Maximum characters sent to /api/tts per request (matches api/tts.mjs). */
+export const IOS_TTS_MAX_CHARS = 180;
+/** How long a single HTMLAudioElement candidate may load before we try the next source. */
+export const IOS_MEDIA_LOAD_TIMEOUT_MS = 8000;
+
+export interface IosAudioCandidate {
+  kind: 'tts' | 'character';
+  src: string;
+  /** UTF-16 offset in the original text where this candidate starts. */
+  startChar: number;
+  /** UTF-16 offset in the original text where this candidate ends. */
+  endChar: number;
+}
+
+export interface TtsTextChunk {
+  text: string;
+  startChar: number;
+  endChar: number;
+}
+
+const TTS_BREAK_CHARS = new Set([
+  '。', '！', '？', '!', '?', '；', ';', '，', ',', '、', '：', ':', '\n',
+]);
+
+export function hasSpeakableText(text: string): boolean {
+  return /[\p{Script=Han}A-Za-z0-9\u00C0-\u024F]/u.test(text);
+}
+
+/**
+ * Split arbitrary text into <= maxChars pieces at punctuation boundaries so
+ * `/api/tts` can speak long sentences/passages without exceeding URL limits.
+ * Offsets always refer to the original text so karaoke progress stays aligned.
+ */
+export function splitTextForTts(
+  text: string,
+  maxChars: number = IOS_TTS_MAX_CHARS
+): TtsTextChunk[] {
+  const limit = Math.max(1, Math.floor(maxChars));
+  const chunks: TtsTextChunk[] = [];
+  const length = text.length;
+  let start = 0;
+  while (start < length) {
+    while (start < length && /\s/.test(text[start])) start += 1;
+    if (start >= length) break;
+    let end = Math.min(length, start + limit);
+    if (end < length) {
+      // Never cut a surrogate pair in half.
+      const lastCode = text.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff && end - 1 > start) end -= 1;
+      const minBreak = start + Math.ceil(limit * 0.4);
+      for (let i = end - 1; i >= minBreak; i -= 1) {
+        if (TTS_BREAK_CHARS.has(text[i])) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    const raw = text.slice(start, end);
+    if (hasSpeakableText(raw)) {
+      const leading = raw.length - raw.trimStart().length;
+      const trimmed = raw.trim();
+      if (trimmed) chunks.push({ text: trimmed, startChar: start + leading, endChar: end });
+    }
+    start = end;
+  }
+  return chunks;
+}
+
+/** Build the cacheable URL for one TTS chunk. */
+export function buildTtsAudioUrl(text: string, voice: VoiceGender): string {
+  const params = new URLSearchParams();
+  params.set('text', text);
+  params.set('voice', voice);
+  params.set('v', TTS_CACHE_VERSION);
+  return `${TTS_API_PATH}?${params.toString()}`;
+}
+
+/**
+ * Primary iOS/iPadOS real-media source: neural MP3 clips served by /api/tts.
+ * Uses HTMLAudioElement, which ignores the hardware Ring/Silent switch.
+ */
+export function buildIosTtsCandidates(text: string, voice: VoiceGender): IosAudioCandidate[] {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
+  return splitTextForTts(text).map((chunk) => ({
+    kind: 'tts',
+    src: buildTtsAudioUrl(chunk.text, voice),
+    startChar: chunk.startChar,
+    endChar: chunk.endChar,
+  }));
+}
+
+/**
+ * Last-resort offline real-media source: bundled `/mandarin/{codePoint}.mp3`
+ * character clips played one after another. Only used when /api/tts cannot
+ * produce a clip (offline/static hosting), never as the first choice because
+ * isolated character clips lose tone sandhi and natural prosody.
+ *
+ * Polyphone characters without an audited bundled reading are skipped rather
+ * than risk playing the wrong reading (same gate as the single-character clip
+ * path). For a single-character request `expectedPinyin` is honored; multi-
+ * character requests have no per-character pinyin, so only verified polyphone
+ * readings are included.
+ */
+export function buildIosCharacterCandidates(
+  text: string,
+  opts?: { expectedPinyin?: string }
+): IosAudioCandidate[] {
+  const candidates: IosAudioCandidate[] = [];
+  const singleChar = /^\p{Script=Han}$/u.test(text);
+  let index = 0;
+  while (index < text.length) {
+    const codePoint = text.codePointAt(index);
+    if (codePoint === undefined) break;
+    const ch = String.fromCodePoint(codePoint);
+    const next = index + ch.length;
+    if (
+      /^\p{Script=Han}$/u.test(ch) &&
+      canUseBundledCharacterClip(ch, {
+        lessonCharacter: true,
+        expectedPinyin: singleChar ? opts?.expectedPinyin : VERIFIED_BUNDLED_POLYPHONE_READINGS[ch],
+      })
+    ) {
+      candidates.push({
+        kind: 'character',
+        src: `/mandarin/${codePoint}.mp3`,
+        startChar: index,
+        endChar: next,
+      });
+    }
+    index = next;
+  }
+  return candidates;
+}
+
 export type AudioErrorCode =
   | 'interrupted'
   | 'not-allowed'
@@ -1084,6 +1222,224 @@ function speakWithWebSpeech(
   });
 }
 
+type IosSequenceOutcome = 'played' | 'failed' | 'blocked' | 'cancelled';
+
+/**
+ * Play a list of real audio URLs (TTS chunks or bundled character clips)
+ * sequentially through the shared HTMLAudioElement. HTML media is routed
+ * through the page's playback audio session, so iOS/iPadOS Safari outputs it
+ * even when the Ring/Silent switch is on.
+ */
+function playIosAudioSequence(
+  candidates: readonly IosAudioCandidate[],
+  opts: {
+    rate: number;
+    token: number;
+    onStart?: () => void;
+    onCharProgress?: (charPosition: number) => void;
+    /** Shared error reporter; also stored in activeOnError for background stop notices. */
+    onError: (code: AudioErrorCode, message: string) => void;
+  }
+): Promise<IosSequenceOutcome> {
+  if (candidates.length === 0) return Promise.resolve('failed');
+  return new Promise((resolve) => {
+    const el = getSharedAudioElement();
+    let cursor = 0;
+    let settled = false;
+    let playedAny = false;
+    let sequenceStarted = false;
+    let candidate: IosAudioCandidate = candidates[0];
+    let candidateStart = 0;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimers = () => {
+      if (interval !== null) {
+        clearInterval(interval);
+        interval = null;
+      }
+      if (watchdog !== null) {
+        clearTimeout(watchdog);
+        watchdog = null;
+      }
+    };
+    const detachHandlers = () => {
+      el.onplaying = null;
+      el.onended = null;
+      el.onerror = null;
+      el.onpause = null;
+    };
+    const settle = (outcome: IosSequenceOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      detachHandlers();
+      // When stopAllAudioInternal() cancels us it has already advanced the token
+      // and still needs activeAudioEl set so it can pause the shared element.
+      if (activeToken === opts.token) {
+        activeAudioEl = null;
+        activeCleanup = null;
+        activeOnError = null;
+      }
+      resolve(outcome);
+    };
+    const reportChar = (charPosition: number) => {
+      if (!opts.onCharProgress || settled || activeToken !== opts.token) return;
+      opts.onCharProgress(charPosition);
+    };
+    const reportCurrentTime = () => {
+      if (settled || activeToken !== opts.token) return;
+      const span = Math.max(0, candidate.endChar - candidate.startChar);
+      let local = 0;
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        local = Math.max(0, Math.min(1, el.currentTime / el.duration));
+      } else {
+        const estimateMs = Math.max(220, span * 230) / Math.max(0.6, Math.min(1.5, opts.rate));
+        local = Math.max(0, Math.min(1, (performance.now() - candidateStart) / estimateMs));
+      }
+      reportChar(candidate.startChar + local * span);
+    };
+
+    const loadCandidate = () => {
+      if (settled) return;
+      if (activeToken !== opts.token) {
+        settle('cancelled');
+        return;
+      }
+      if (cursor >= candidates.length) {
+        settle(playedAny ? 'played' : 'failed');
+        return;
+      }
+      candidate = candidates[cursor];
+      const current = candidate;
+      let candidateDone = false;
+      let candidateStarted = false;
+
+      configurePlaybackAudioSession('playback');
+      applyPlaybackElementProps(el);
+      detachHandlers();
+      el.src = current.src;
+      el.playbackRate = opts.rate;
+      if ('preservesPitch' in el) {
+        (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
+      }
+      activeAudioEl = el;
+
+      const stopInterval = () => {
+        if (interval !== null) {
+          clearInterval(interval);
+          interval = null;
+        }
+      };
+      const stopWatchdog = () => {
+        if (watchdog !== null) {
+          clearTimeout(watchdog);
+          watchdog = null;
+        }
+      };
+      const advance = (completed: boolean) => {
+        if (candidateDone || settled) return;
+        candidateDone = true;
+        stopInterval();
+        stopWatchdog();
+        detachHandlers();
+        // Only advance karaoke progress for clips that actually finished; a
+        // failed chunk must not jump the highlight to its end (or to 100%).
+        if (completed) reportChar(current.endChar);
+        cursor += 1;
+        loadCandidate();
+      };
+
+      el.onplaying = () => {
+        if (candidateDone || settled || activeToken !== opts.token) return;
+        stopWatchdog();
+        if (!candidateStarted) {
+          candidateStarted = true;
+          candidateStart = performance.now();
+        }
+        if (!sequenceStarted) {
+          sequenceStarted = true;
+          opts.onStart?.();
+        }
+        playedAny = true;
+        reportChar(current.startChar);
+        stopInterval();
+        interval = setInterval(reportCurrentTime, 90);
+      };
+      el.onended = () => {
+        if (candidateDone || settled) return;
+        stopInterval();
+        advance(true);
+      };
+      el.onerror = () => {
+        if (candidateDone || settled) return;
+        stopInterval();
+        advance(false);
+      };
+      el.onpause = () => {
+        // Assigning a new src (or pausing a timed-out candidate) can queue a
+        // pause event that fires after the next candidate's handlers are
+        // attached. Ignore pauses until this candidate has actually started
+        // playing; only a pause during active playback is a system interruption.
+        if (!candidateStarted) return;
+        if (candidateDone || settled) return;
+        if (!el.ended && activeToken === opts.token) {
+          candidateDone = true;
+          stopInterval();
+          stopWatchdog();
+          opts.onError('interrupted', 'Audio playback was paused by the system.');
+          settle('cancelled');
+        }
+      };
+      watchdog = setTimeout(() => {
+        watchdog = null;
+        if (!candidateStarted && !candidateDone && !settled) {
+          detachHandlers();
+          try {
+            el.pause();
+          } catch {
+            // ignore pause errors on unloaded elements
+          }
+          advance(false);
+        }
+      }, IOS_MEDIA_LOAD_TIMEOUT_MS);
+
+      let playResult: Promise<void> | void;
+      try {
+        playResult = el.play();
+      } catch {
+        advance(false);
+        return;
+      }
+      if (playResult && typeof playResult.then === 'function') {
+        playResult.catch((err) => {
+          if (candidateDone || settled || activeToken !== opts.token) return;
+          const name = err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
+          if (name === 'NotAllowedError') {
+            candidateDone = true;
+            stopWatchdog();
+            stopInterval();
+            detachHandlers();
+            opts.onError('not-allowed', 'Audio playback was blocked. Tap Play to allow sound.');
+            settle('blocked');
+            return;
+          }
+          stopInterval();
+          advance(false);
+        });
+      }
+    };
+
+    activeOnError = opts.onError;
+    activeCleanup = () => {
+      // stopAllAudioInternal() advances activeToken before running cleanup, so
+      // settle() leaves activeAudioEl set for it to pause right afterwards.
+      settle('cancelled');
+    };
+    loadCandidate();
+  });
+}
+
 export async function playMandarinAudio(options: PlayMandarinAudioOptions): Promise<void> {
   const {
     text,
@@ -1257,6 +1613,42 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   }
 
   if (activeToken !== token) return;
+  if (isAppleWebKit()) {
+    // iOS/iPadOS Safari runs speechSynthesis on a separate audio session that
+    // the hardware Ring/Silent switch mutes regardless of navigator.audioSession.
+    // Play real HTMLAudio media (neural MP3 via /api/tts, then bundled character
+    // clips) before ever falling back to Web Speech.
+    const reportCharProgress = onProgress
+      ? (charPosition: number) => {
+          if (activeToken !== token) return;
+          const clamped = Math.max(0, Math.min(text.length, charPosition));
+          onProgress({
+            charIndex: Math.floor(clamped),
+            fraction: text.length > 0 ? Math.min(1, clamped / text.length) : 1,
+            timingSource: 'estimate',
+          });
+        }
+      : undefined;
+    const sequenceOptions = {
+      rate,
+      token,
+      onStart,
+      onCharProgress: reportCharProgress,
+      onError: handleError,
+    };
+    const ttsOutcome = await playIosAudioSequence(
+      buildIosTtsCandidates(text, voice),
+      sequenceOptions
+    );
+    if (ttsOutcome !== 'failed') return;
+    if (activeToken !== token) return;
+    const characterOutcome = await playIosAudioSequence(
+      buildIosCharacterCandidates(text, { expectedPinyin }),
+      sequenceOptions
+    );
+    if (characterOutcome !== 'failed') return;
+    if (activeToken !== token) return;
+  }
   await speakWithWebSpeech(text, voice, rate, token, didCancelSpeech, {
     onStart,
     onError: handleError,

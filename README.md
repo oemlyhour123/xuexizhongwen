@@ -45,6 +45,8 @@ npm run dev
 | `npm run generate:audio` | Optional: pre-render `zh-CN` neural MP3s + timing JSONs into `public/audio/` (supports `AZURE_SPEECH_KEY` or `msedge-tts`; falls back to Web Speech API otherwise) |
 | `npm run upload:audio` | Optional: upload `public/audio/` to Vercel Blob and print `VITE_AUDIO_BASE_URL` |
 
+**iOS/iPadOS silent-mode audio:** Safari's `speechSynthesis` is muted by the hardware Ring/Silent switch, so iPhone/iPad playback uses real HTML audio instead: the serverless `/api/tts` endpoint (`api/tts.mjs`, using `AZURE_SPEECH_KEY`/`AZURE_SPEECH_REGION` when set or the bundled `msedge-tts` dependency otherwise), then bundled `/mandarin/{codePoint}.mp3` character clips, with Web Speech only as a last resort. `/api/tts` responses are cached immutably by the CDN and PWA. See [`docs/VERCEL_SUPABASE_SETUP.md`](docs/VERCEL_SUPABASE_SETUP.md#step-4-set-vercel-environment-variables--redeploy).
+
 ## Generated Files
 
 `public/hanzi-data/`, `public/audio/`, `node_modules/`, and `dist/` are intentionally ignored in Git and generated locally as needed.

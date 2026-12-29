@@ -13,7 +13,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,webmanifest}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/hanzi-data\//, /^\/illustrations\//, /^\/covers\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/mandarin\//, /^\/hanzi-data\//, /^\/illustrations\//, /^\/covers\//],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         runtimeCaching: [
@@ -21,6 +21,19 @@ export default defineConfig({
             urlPattern: /\/mandarin\/\d+\.mp3$/,
             handler: 'CacheFirst',
             options: { cacheName: 'mandarin-v1', rangeRequests: true, cacheableResponse: { statuses: [200] } },
+          },
+          {
+            urlPattern: /\/api\/tts\?/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'tts-audio-cache-v1',
+              rangeRequests: true,
+              expiration: {
+                maxEntries: 400,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: { statuses: [200] },
+            },
           },
           {
             urlPattern: /\/illustrations\/.*\.(?:webp|png|jpg|jpeg)$/i,

@@ -54,8 +54,8 @@ Impact levels are editorial judgments about how much an issue can affect learnin
 
 ### High impact
 
-- **TTS quality and voice availability vary by browser and OS.** Sentence playback first tries `/audio/{voice}/{audioKey}.mp3` and then falls back to the browser’s `zh-CN` Web Speech voice. Availability, pronunciation quality, and Chinese voice support differ across Chrome, Edge, Safari, iOS, and Linux; rate is clamped to 0.6–1.5×.
-  *Mitigation:* Voice A/B selection, graceful fallback, and the optional `npm run generate:audio` script for consistent neural MP3s.
+- **TTS quality and voice availability vary by browser and OS.** Sentence playback first tries `/audio/{voice}/{audioKey}.mp3`; on iPhone/iPad it then uses real HTMLAudio media from `/api/tts` (neural MP3) and bundled `/mandarin/{codePoint}.mp3` character clips before Web Speech, because iOS runs `speechSynthesis` on a separate audio session that the hardware Ring/Silent switch mutes. Other browsers fall back to the browser’s `zh-CN` Web Speech voice. Availability, pronunciation quality, and Chinese voice support differ across Chrome, Edge, Safari, iOS, and Linux; rate is clamped to 0.6–1.5×. `/api/tts` depends on either Azure Speech credentials or the unofficial `msedge-tts` Edge endpoint; if both are unavailable, iOS still plays the bundled character clips (audible in silent mode, though less natural).
+  *Mitigation:* Voice A/B selection, iOS real-media fallback chain (`/api/tts` → character clips → Web Speech), graceful fallback, and the optional `npm run generate:audio` script for consistent neural MP3s.
 
 ### Medium impact
 
