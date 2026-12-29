@@ -1,6 +1,7 @@
 import { Volume2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
+import { useRecallAutoplay } from '../lib/useRecallAutoplay.ts';
 import type { AppSettings } from '../lib/db.ts';
 import type { GuidedPracticeStep } from '../lib/hanziGuidedPractice.ts';
 import { GuidedBuildStep } from './GuidedBuildStep.tsx';
@@ -43,7 +44,7 @@ function CompoundText({ step }: { step: GuidedPracticeStep }) {
         return step.kind === 'trace' ? (
           <span
             key={key}
-            className="text-[var(--accent-text)] underline decoration-[var(--accent)]/55 underline-offset-[6px]"
+            className="text-[var(--accent-text)] underline decoration-[var(--accent)] underline-offset-[6px]"
           >
             {ch}
           </span>
@@ -75,10 +76,32 @@ export function GuidedHanziSession({
   const [recallSummaries, setRecallSummaries] = useState<GuidedRecallSummary[]>([]);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
+  const activeStep = index < steps.length ? steps[index] : null;
+  const activeStepId = activeStep?.id;
+  const activeWord = activeStep?.contextWord;
+
+  const {
+    notifyManualPlayback: notifyGuidedManualPlayback,
+    cancelPendingAutoplay: cancelGuidedAutoplay,
+  } = useRecallAutoplay({
+    enabled: Boolean(activeStepId && activeWord),
+    occurrenceKey: activeStepId && activeWord ? `${activeStepId}::${activeWord}` : null,
+    play: (onBlocked) => {
+      if (!activeWord) return;
+      void playMandarinAudio({
+        text: activeWord,
+        voice: voiceGender,
+        silentOnAutoplayBlock: true,
+        onAutoplayBlocked: onBlocked,
+      });
+    },
+  });
+
   const handleExit = useCallback(() => {
+    cancelGuidedAutoplay();
     stopAllAudio();
     onExit();
-  }, [onExit]);
+  }, [cancelGuidedAutoplay, onExit]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -94,17 +117,14 @@ export function GuidedHanziSession({
 
   useEffect(() => () => stopAllAudio(), []);
 
-  const activeStep = index < steps.length ? steps[index] : null;
-  const activeStepId = activeStep?.id;
-  const activeWord = activeStep?.contextWord;
+  // Keep heading focus strictly independent from audio cleanup.
   useEffect(() => {
-    if (!activeStepId || !activeWord) return;
-    void playMandarinAudio({ text: activeWord, voice: voiceGender, silentOnAutoplayBlock: true });
+    if (!activeStepId) return;
     const frame = window.requestAnimationFrame(() => {
       headingRef.current?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [activeStepId, activeWord, voiceGender]);
+  }, [activeStepId]);
 
   const handleAdvance = useCallback(() => setIndex((i) => i + 1), []);
   const handleRecallSaved = useCallback(
@@ -255,7 +275,11 @@ export function GuidedHanziSession({
           <IconButton
             label="Play word audio"
             variant="quiet"
-            onClick={() => void playMandarinAudio({ text: step.contextWord, voice: voiceGender })}
+            data-recall-replay="true"
+            onClick={() => {
+              notifyGuidedManualPlayback();
+              void playMandarinAudio({ text: step.contextWord, voice: voiceGender });
+            }}
           >
             <Volume2 className="w-5 h-5 text-[var(--accent-text)]" aria-hidden="true" />
           </IconButton>
@@ -292,6 +316,7 @@ export function GuidedHanziSession({
           theme={theme}
           voiceGender={voiceGender}
           desiredRetention={desiredRetention}
+          onStepComplete={cancelGuidedAutoplay}
           onRecallSaved={handleRecallSaved}
           onAdvance={handleAdvance}
         />

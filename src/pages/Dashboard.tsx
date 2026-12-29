@@ -141,28 +141,28 @@ const STRAND_META: Array<{
     label: 'Meaning-Focused Input',
     short: 'Input',
     targetTab: 'reader',
-    colorVar: '--jade-fill',
+    colorVar: '--jade',
   },
   {
     key: 'language',
     label: 'Language-Focused Study',
     short: 'Study',
     targetTab: 'review',
-    colorVar: '--tone-4',
+    colorVar: '--accent',
   },
   {
     key: 'output',
     label: 'Meaning-Focused Output',
     short: 'Output',
     targetTab: 'workshop',
-    colorVar: '--seal-fill',
+    colorVar: '--book-4',
   },
   {
     key: 'fluency',
     label: 'Fluency Development',
     short: 'Fluency',
     targetTab: 'reader',
-    colorVar: '--amber-fill',
+    colorVar: '--book-2',
   },
 ];
 
@@ -923,7 +923,7 @@ export function Dashboard({
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm tabular-nums text-[var(--ink-secondary-text)]">
                   <span className="inline-flex items-center gap-1.5">
                     <span
-                      className="w-2 h-2 rounded-full bg-[var(--jade-fill)] shrink-0"
+                      className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0"
                       aria-hidden="true"
                     />
                     Recognition:{' '}
@@ -933,7 +933,7 @@ export function Dashboard({
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span
-                      className="w-2 h-2 rounded-xs bg-[var(--seal-fill)] shrink-0"
+                      className="w-2 h-2 rounded-xs bg-[var(--ink-secondary-text)] shrink-0"
                       aria-hidden="true"
                     />
                     Writing:{' '}
@@ -1168,7 +1168,7 @@ export function Dashboard({
               return (
                 <div
                   key={lesson.canonicalLessonId}
-                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[var(--bg)]/60 transition-colors duration-[var(--dur-fast)]"
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[var(--bg)] transition-colors duration-[var(--dur-fast)]"
                 >
                   <button
                     type="button"
@@ -1281,7 +1281,6 @@ export function Dashboard({
                         variant="secondary"
                         size="sm"
                         disabled={enrollBusyKey !== null}
-                        className="text-[var(--seal-text)] border-[var(--seal)]/35 hover:bg-[var(--seal-soft)]"
                         onClick={() =>
                           void handleSafeEnrollLesson(lesson.canonicalLessonId, lessonLabel)
                         }
@@ -1295,7 +1294,7 @@ export function Dashboard({
             })}
 
             {/* Unit Review Row */}
-            <div className="px-4 py-3.5 bg-[var(--surface-muted)]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="px-4 py-3.5 bg-[var(--surface-muted)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-center gap-3 min-w-0">
                 <ListChecks
                   className="w-5 h-5 text-[var(--ink-muted)] shrink-0"
@@ -1496,7 +1495,7 @@ export function Dashboard({
                   key={s.key}
                   type="button"
                   onClick={() => onNavigate(s.targetTab)}
-                  className="w-full min-h-[48px] py-2 px-1 -mx-1 rounded-[8px] hover:bg-[var(--surface-muted)]/50 text-left group space-y-1.5 flex flex-col justify-center cursor-pointer transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-[2px] focus-visible:outline-[var(--focus-ring)]"
+                  className="w-full min-h-[48px] py-2 px-1 -mx-1 rounded-[8px] hover:bg-[var(--surface-muted)] text-left group space-y-1.5 flex flex-col justify-center cursor-pointer transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-[2px] focus-visible:outline-[var(--focus-ring)]"
                 >
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-sm font-medium text-[var(--ink)] group-hover:text-[var(--accent-text)] transition-colors">
@@ -1522,7 +1521,7 @@ export function Dashboard({
                       }}
                     />
                     <div
-                      className="absolute inset-y-0 w-px bg-[var(--ink-muted)]/60"
+                      className="absolute inset-y-0 w-px bg-[var(--ink-muted)]"
                       style={{ left: '25%' }}
                       aria-hidden="true"
                     />

@@ -51,10 +51,10 @@ export function ExamQuestionMap({
     if (isChecked) {
       stateClass = item.correct
         ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
-        : 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]';
+        : 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger-text)]';
     } else if (item.answered) {
       stateClass =
-        'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent-text)]';
+        'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]';
     }
 
     const currentRing = isCurrent
@@ -90,7 +90,7 @@ export function ExamQuestionMap({
       ) : (
         <X
           aria-hidden="true"
-          className="w-2.5 h-2.5 absolute top-1 right-1 text-[var(--seal-text)]"
+          className="w-2.5 h-2.5 absolute top-1 right-1 text-[var(--danger-text)]"
           strokeWidth={3}
         />
       );
@@ -118,7 +118,7 @@ export function ExamQuestionMap({
       <span className="inline-flex items-center gap-1.5">
         <span
           aria-hidden="true"
-          className="w-2.5 h-2.5 rounded-[3px] border border-[var(--accent)]/60 bg-[var(--accent-soft)] inline-flex items-center justify-center"
+          className="w-2.5 h-2.5 rounded-[3px] border border-[var(--accent)] bg-[var(--accent-soft)] inline-flex items-center justify-center"
         >
           <span className="w-1 h-1 rounded-full bg-[var(--accent-fill)]" />
         </span>
@@ -136,7 +136,7 @@ export function ExamQuestionMap({
           <span className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
-              className="w-2.5 h-2.5 rounded-[3px] border border-[var(--seal)] bg-[var(--seal-soft)]"
+              className="w-2.5 h-2.5 rounded-[3px] border border-[var(--danger)] bg-[var(--danger-soft)]"
             />
             Incorrect
           </span>

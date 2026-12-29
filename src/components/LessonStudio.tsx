@@ -8,6 +8,7 @@ import {
   ListChecks,
   PenLine,
   Plus,
+  Volume2,
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 import { ALL_LESSONS, LEXEME_MAP, PREREQS_CATALOG, resolveCharacterLexemeId } from '../data/curriculum.ts';
@@ -16,7 +17,13 @@ import {
   ZHONGWEN_BOOK_VOLUMES,
   type ZhongwenBookNumber,
 } from '../data/bookCatalog.ts';
-import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
+import {
+  canUseBundledCharacterClip,
+  playMandarinAudio,
+  stopAllAudio,
+} from '../lib/audio.ts';
+import { isLessonStudioRecallActive } from '../lib/recallAutoplay.ts';
+import { useRecallAutoplay } from '../lib/useRecallAutoplay.ts';
 import {
   db,
   enrollLessonIntoFsrs,
@@ -393,6 +400,7 @@ function Practice({
   const [msg, status] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [writeMode, setWriteMode] = useState<'guided' | 'recall'>('guided');
+  const [recallOccurrence, setRecallOccurrence] = useState(0);
   const [savingRead, setSavingRead] = useState(false);
   const [savingWrite, setSavingWrite] = useState(false);
   const [savingListen, setSavingListen] = useState(false);
@@ -470,6 +478,51 @@ function Practice({
   const q = round[i];
   const w = words[i] ?? words[0];
 
+  const recallAutoplayEnabled = isLessonStudioRecallActive(m, writeMode, Boolean(w));
+  const recallOccurrenceKey =
+    recallAutoplayEnabled && w ? `${lessonId}::${i}::${w.char}::${recallOccurrence}` : null;
+
+  const {
+    notifyManualPlayback: notifyStudioManualPlayback,
+    cancelPendingAutoplay: cancelStudioAutoplay,
+  } = useRecallAutoplay({
+    enabled: recallAutoplayEnabled,
+    occurrenceKey: recallOccurrenceKey,
+    play: (onBlocked) => {
+      if (!w) return;
+      void playMandarinAudio({
+        text: w.char,
+        lessonCharacter: canUseBundledCharacterClip(w.char, {
+          lessonCharacter: true,
+          expectedPinyin: w.pinyin,
+        }),
+        expectedPinyin: w.pinyin,
+        voice: settings.voiceGender,
+        silentOnAutoplayBlock: true,
+        onAutoplayBlocked: onBlocked,
+      });
+    },
+  });
+
+  function playCharacterPrompt() {
+    if (!w) return;
+    notifyStudioManualPlayback();
+    status('');
+    setErrorMsg(null);
+    void playMandarinAudio({
+      text: w.char,
+      lessonCharacter: canUseBundledCharacterClip(w.char, {
+        lessonCharacter: true,
+        expectedPinyin: w.pinyin,
+      }),
+      expectedPinyin: w.pinyin,
+      voice: settings.voiceGender,
+      onError: (code, s) => {
+        if (code !== 'interrupted') setErrorMsg(s);
+      },
+    });
+  }
+
   const activeCharRecord = useMemo(() => {
     if (!w) return undefined;
     const lexId = resolveCharacterLexemeId(w.char);
@@ -487,9 +540,14 @@ function Practice({
   function play(text: string, rate = 1, trackListenError = false) {
     status('');
     setErrorMsg(null);
+    const matchedWord = words.find((word) => word.char === text);
     void playMandarinAudio({
       text,
-      lessonCharacter: words.some((word) => word.char === text),
+      lessonCharacter: canUseBundledCharacterClip(text, {
+        lessonCharacter: Boolean(matchedWord),
+        expectedPinyin: matchedWord?.pinyin,
+      }),
+      expectedPinyin: matchedWord?.pinyin,
       rate,
       onStart: () => listen(true),
       onError: (code, s) => {
@@ -802,14 +860,23 @@ function Practice({
               <div className="ls-row">
                 <button
                   type="button"
-                  onClick={() => index((i + words.length - 1) % words.length)}
+                  onClick={() => {
+                    setRecallOccurrence((c) => c + 1);
+                    index((i + words.length - 1) % words.length);
+                  }}
                 >
                   ← Previous
                 </button>
                 <span className="ls-position">
                   {i + 1} / {words.length}
                 </span>
-                <button type="button" onClick={() => index((i + 1) % words.length)}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecallOccurrence((c) => c + 1);
+                    index((i + 1) % words.length);
+                  }}
+                >
                   Next →
                 </button>
               </div>
@@ -837,18 +904,34 @@ function Practice({
                   ) : null}
                 </p>
 
-                <div className="ls-row-actions" role="group" aria-label="Writing mode">
+                <div className="ls-row-actions flex-wrap" role="group" aria-label="Writing mode">
+                  <button
+                    type="button"
+                    aria-label="Play character pronunciation"
+                    data-recall-replay="true"
+                    className="min-h-[44px] inline-flex items-center gap-1.5"
+                    onClick={playCharacterPrompt}
+                  >
+                    <Volume2 size={16} aria-hidden="true" />
+                    <span>{writeMode === 'recall' ? 'Replay' : 'Listen'}</span>
+                  </button>
                   <button
                     type="button"
                     aria-pressed={writeMode === 'guided'}
-                    onClick={() => setWriteMode('guided')}
+                    onClick={() => {
+                      cancelStudioAutoplay();
+                      setWriteMode('guided');
+                    }}
                   >
                     Guided trace
                   </button>
                   <button
                     type="button"
                     aria-pressed={writeMode === 'recall'}
-                    onClick={() => setWriteMode('recall')}
+                    onClick={() => {
+                      if (writeMode === 'recall') setRecallOccurrence((c) => c + 1);
+                      setWriteMode('recall');
+                    }}
                   >
                     Recall quiz
                   </button>

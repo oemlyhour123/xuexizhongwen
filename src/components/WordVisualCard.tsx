@@ -48,7 +48,7 @@ export function WordVisualCard({
     const frame = hideWordText ? stripHanzi(rawFrame) : rawFrame;
     return (
       <div
-        className={`border-l-2 border-[var(--border-strong)] bg-[var(--surface-muted)]/60 rounded-r-[12px] ${
+        className={`border-l-2 border-[var(--border-strong)] bg-[var(--surface-muted)] rounded-r-[12px] ${
           compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
         } ${className}`}
       >
@@ -77,7 +77,7 @@ export function WordVisualCard({
 
   return (
     <div
-      className={`rounded-[14px] border border-[var(--divider)] bg-[var(--bg)]/80 ${
+      className={`rounded-[14px] border border-[var(--divider)] bg-[var(--bg)] ${
         compact ? 'px-3 py-2.5' : 'px-4 py-3'
       } ${className}`}
     >

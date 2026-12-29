@@ -801,7 +801,7 @@ export function WorkshopPage({
         </p>
 
         {/* Common pitfall callout */}
-        <div className="border-l-[3px] border-[var(--amber-fill)] bg-[var(--amber-soft)]/50 rounded-r-[10px] pl-4 pr-3.5 py-3 text-sm text-[var(--ink-secondary-text)] leading-relaxed">
+        <div className="border-l-[3px] border-[var(--amber-fill)] bg-[var(--amber-soft)] rounded-r-[10px] pl-4 pr-3.5 py-3 text-sm text-[var(--ink-secondary-text)] leading-relaxed">
           <strong className="text-[var(--amber-text)] font-semibold">Common pitfall: </strong>
           {g.l1Pitfall}
         </div>
@@ -844,7 +844,7 @@ export function WorkshopPage({
                             aria-current={active ? 'step' : undefined}
                             className={`min-w-[44px] min-h-[44px] px-2.5 rounded-[10px] text-xs font-mono tabular-nums border cursor-pointer transition-colors ${
                               active
-                                ? 'bg-[var(--surface-selected)] border-[var(--accent)]/40 text-[var(--accent-text)] font-semibold'
+                                ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
                                 : 'bg-transparent border-[var(--divider)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
                             }`}
                           >
@@ -877,7 +877,7 @@ export function WorkshopPage({
                             ? 'Reset snowball to step 1'
                             : `Expand snowball to step ${clampedStep + 1}`
                         }
-                        className="flex-1 min-h-[52px] text-left px-4 py-3 rounded-[12px] bg-[var(--surface-muted)]/60 border border-[var(--border)] hover:border-[var(--accent)] cursor-pointer transition-colors flex flex-col gap-1"
+                        className="flex-1 min-h-[52px] text-left px-4 py-3 rounded-[12px] bg-[var(--surface-muted)] border border-[var(--border)] hover:border-[var(--accent)] cursor-pointer transition-colors flex flex-col gap-1"
                       >
                         <span
                           lang="zh-Hans"
@@ -949,7 +949,7 @@ export function WorkshopPage({
                               }}
                               className={`px-3.5 py-2 min-h-[44px] rounded-[10px] text-sm border cursor-pointer transition-colors ${
                                 active
-                                  ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] border-[var(--accent)]/45 font-semibold'
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)] font-semibold'
                                   : 'bg-transparent border-[var(--border)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
                               }`}
                             >
@@ -1081,7 +1081,7 @@ export function WorkshopPage({
                           className={`block h-2.5 w-2.5 rounded-full transition-colors ${
                             idx === safeGrammarIndex
                               ? 'bg-[var(--accent-fill)] ring-2 ring-[var(--accent-soft)]'
-                              : 'bg-[var(--border-strong)]/40'
+                              : 'bg-[var(--border-strong)]'
                           }`}
                         />
                       </button>
@@ -1317,7 +1317,7 @@ export function WorkshopPage({
                         }}
                         className={`px-3.5 py-2 min-h-[44px] shrink-0 whitespace-nowrap rounded-[10px] text-sm border cursor-pointer transition-colors ${
                           active
-                            ? 'bg-[var(--surface-selected)] border-[var(--accent)]/40 text-[var(--accent-text)] font-semibold'
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
                             : 'bg-transparent border-[var(--border)] text-[var(--ink)] hover:bg-[var(--surface-muted)]'
                         }`}
                       >
@@ -1428,7 +1428,7 @@ export function WorkshopPage({
                       setSavedMsg(null);
                     }}
                     placeholder={`Write a Chinese sentence using “${activeTargetWord}”...`}
-                    className="w-full min-h-[144px] sm:min-h-[180px] rounded-[12px] border border-[var(--border)] bg-[var(--bg)] px-4 py-3.5 font-hanzi text-xl leading-[var(--leading-chinese)] text-[var(--ink)] placeholder:text-[var(--ink-muted)]/75 resize-y focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)] focus:border-[var(--accent)]"
+                    className="w-full min-h-[144px] sm:min-h-[180px] rounded-[12px] border border-[var(--border)] bg-[var(--bg)] px-4 py-3.5 font-hanzi text-xl leading-[var(--leading-chinese)] text-[var(--ink)] placeholder:text-[var(--ink-muted)] resize-y focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)] focus:border-[var(--accent)]"
                   />
                 </div>
 
@@ -1463,7 +1463,7 @@ export function WorkshopPage({
                         </div>
 
                         {diagnosticSegments.segments.some((seg) => seg.issueIndex !== undefined) && (
-                          <div className="rounded-[12px] bg-[var(--surface-muted)]/55 border border-[var(--divider)] px-4 py-3 font-hanzi text-xl leading-[var(--leading-chinese)] text-[var(--ink)]">
+                          <div className="rounded-[12px] bg-[var(--surface-muted)] border border-[var(--divider)] px-4 py-3 font-hanzi text-xl leading-[var(--leading-chinese)] text-[var(--ink)]">
                             {diagnosticSegments.segments.map((seg, sIdx) => {
                               if (seg.issueIndex === undefined) {
                                 return <span key={sIdx}>{seg.text}</span>;
@@ -1503,8 +1503,8 @@ export function WorkshopPage({
                           <div
                             className={`border-l-[3px] rounded-r-[10px] px-3.5 py-3 text-sm space-y-1 ${
                               selectedIssue.severity === 'error'
-                                ? 'border-[var(--danger-fill)] bg-[var(--danger-soft)]/55'
-                                : 'border-[var(--amber-fill)] bg-[var(--amber-soft)]/55'
+                                ? 'border-[var(--danger-fill)] bg-[var(--danger-soft)]'
+                                : 'border-[var(--amber-fill)] bg-[var(--amber-soft)]'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -1623,7 +1623,7 @@ export function WorkshopPage({
                 )}
 
                 {aiResult && (
-                  <div className="border-l-[3px] border-[var(--jade-fill)] bg-[var(--jade-soft)]/50 rounded-r-[10px] px-4 py-3 space-y-1.5 panel-reveal">
+                  <div className="border-l-[3px] border-[var(--jade-fill)] bg-[var(--jade-soft)] rounded-r-[10px] px-4 py-3 space-y-1.5 panel-reveal">
                     <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--jade-text)]">
                       <span>AI Coach feedback</span>
                       <span className="font-mono tabular-nums text-[var(--ink-muted)]">
@@ -1697,7 +1697,7 @@ export function WorkshopPage({
                   <button
                     type="button"
                     onClick={handleUndoDeleteZaoju}
-                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[10px] bg-[var(--surface)] text-[var(--ink)] font-semibold shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[10px] bg-[var(--surface)] text-[var(--ink)] font-semibold shrink-0 cursor-pointer hover:bg-[var(--surface-muted)] transition-colors"
                   >
                     <Undo2 className="w-4 h-4" aria-hidden="true" />
                     Undo
@@ -1729,7 +1729,7 @@ export function WorkshopPage({
                             }
                             className={`py-4 space-y-2.5 transition-colors ${
                               isEditing
-                                ? 'bg-[var(--amber-soft)]/35 -mx-2 px-2 rounded-[10px]'
+                                ? 'bg-[var(--amber-soft)] -mx-2 px-2 rounded-[10px]'
                                 : ''
                             }`}
                           >
@@ -1771,7 +1771,7 @@ export function WorkshopPage({
                             {hasRevision && (
                               <p className="text-xs text-[var(--ink-muted)] leading-snug">
                                 <span className="font-semibold">Previous: </span>
-                                <span lang="zh-Hans" className="font-hanzi line-through opacity-80">
+                                <span lang="zh-Hans" className="font-hanzi line-through">
                                   {entry.previousInput}
                                 </span>
                               </p>
@@ -1878,7 +1878,7 @@ export function WorkshopPage({
                               <IconButton
                                 label={`Delete saved 造句 for ${entry.targetWord}`}
                                 variant="quiet"
-                                className="ml-auto hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)]/70"
+                                className="ml-auto hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)]"
                                 onClick={() => void handleDeleteZaoju(entry)}
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -1971,7 +1971,7 @@ export function WorkshopPage({
                     }}
                     className={`min-h-[44px] px-3.5 rounded-[10px] text-sm border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       active
-                        ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] border-[var(--accent)]/40 font-semibold'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)] font-semibold'
                         : 'bg-transparent text-[var(--ink-secondary-text)] border-[var(--border)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -2030,7 +2030,7 @@ export function WorkshopPage({
                       }`}
                     >
                       <span>{group.label}</span>
-                      <span className="font-mono tabular-nums opacity-75">
+                      <span className="font-mono tabular-nums">
                         {formatCount(group.count)}
                       </span>
                     </button>
@@ -2201,7 +2201,7 @@ export function WorkshopPage({
                                       ? 'bg-[var(--jade-soft)] border-[var(--jade-fill)] text-[var(--jade-text)] font-semibold'
                                       : chosen
                                         ? 'bg-[var(--danger-soft)] border-[var(--danger-fill)] text-[var(--danger-text)]'
-                                        : 'border-[var(--divider)] text-[var(--ink-muted)] opacity-65'
+                                        : 'border-[var(--divider)] text-[var(--ink-muted)]'
                                     : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)]'
                                 }`}
                               >
@@ -2603,7 +2603,7 @@ export function WorkshopPage({
                                       ? 'bg-[var(--jade-soft)] border-[var(--jade-fill)] text-[var(--jade-text)] font-semibold'
                                       : chosen
                                         ? 'bg-[var(--danger-soft)] border-[var(--danger-fill)] text-[var(--danger-text)]'
-                                        : 'border-[var(--divider)] opacity-65'
+                                        : 'border-[var(--divider)] text-[var(--ink-muted)]'
                                     : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
                                 }`}
                               >
@@ -3028,7 +3028,7 @@ export function WorkshopPage({
                                       ? 'bg-[var(--jade-soft)] border-[var(--jade-fill)] text-[var(--jade-text)]'
                                       : picked === val
                                         ? 'bg-[var(--danger-soft)] border-[var(--danger-fill)] text-[var(--danger-text)]'
-                                        : 'border-[var(--divider)] opacity-55'
+                                        : 'border-[var(--divider)] text-[var(--ink-muted)]'
                                     : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
                                 }`}
                               >
@@ -3109,7 +3109,7 @@ export function WorkshopPage({
                                     ? 'bg-[var(--jade-soft)] border-[var(--jade-fill)] text-[var(--jade-text)]'
                                     : picked === val
                                       ? 'bg-[var(--danger-soft)] border-[var(--danger-fill)] text-[var(--danger-text)]'
-                                      : 'border-[var(--divider)] opacity-55'
+                                      : 'border-[var(--divider)] text-[var(--ink-muted)]'
                                   : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]'
                               }`}
                             >
@@ -3210,7 +3210,7 @@ export function WorkshopPage({
                       key={zw.word}
                       type="button"
                       onClick={() => handleJumpToZaojuWord(zw.word, zw.lessonId)}
-                      className="w-full min-h-[52px] py-3.5 text-left flex items-center justify-between gap-4 cursor-pointer hover:bg-[var(--surface-muted)]/40 px-2 rounded-[8px] transition-colors"
+                      className="w-full min-h-[52px] py-3.5 text-left flex items-center justify-between gap-4 cursor-pointer hover:bg-[var(--surface-muted)] px-2 rounded-[8px] transition-colors"
                     >
                       <div className="space-y-0.5 min-w-0">
                         <div

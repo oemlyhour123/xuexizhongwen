@@ -44,6 +44,7 @@ export interface GuidedTraceStepProps {
   theme: AppSettings['theme'];
   voiceGender: AppSettings['voiceGender'];
   desiredRetention: number;
+  onStepComplete?: () => void;
   onRecallSaved?: (summary: GuidedRecallSummary) => void;
   onAdvance: () => void;
 }
@@ -57,6 +58,7 @@ export function GuidedTraceStep({
   theme,
   voiceGender,
   desiredRetention,
+  onStepComplete,
   onRecallSaved,
   onAdvance,
 }: GuidedTraceStepProps) {
@@ -98,8 +100,22 @@ export function GuidedTraceStep({
   const startQuizRef = useRef<(startStrokeNum?: number, leniencyOverride?: number) => void>(
     () => {}
   );
-  const latestRef = useRef({ item, contextWord, voiceGender, desiredRetention, onRecallSaved });
-  latestRef.current = { item, contextWord, voiceGender, desiredRetention, onRecallSaved };
+  const latestRef = useRef({
+    item,
+    contextWord,
+    voiceGender,
+    desiredRetention,
+    onStepComplete,
+    onRecallSaved,
+  });
+  latestRef.current = {
+    item,
+    contextWord,
+    voiceGender,
+    desiredRetention,
+    onStepComplete,
+    onRecallSaved,
+  };
 
   useEffect(() => {
     if (theme !== 'system') return;
@@ -301,6 +317,7 @@ export function GuidedTraceStep({
           strokeIdxRef.current = totalStrokes;
           setCurrentStrokeIdx(totalStrokes);
           const latest = latestRef.current;
+          latest.onStepComplete?.();
           void playMandarinAudio({
             text: latest.contextWord,
             voice: latest.voiceGender,
@@ -470,13 +487,13 @@ export function GuidedTraceStep({
       {/* Reserved square calligraphy writing pad */}
       <div
         ref={canvasBoxRef}
-        className="max-w-[260px] sm:max-w-[280px] w-full aspect-square mx-auto rounded-[16px] border border-[var(--border-strong)]/45 bg-[var(--canvas-paper)] overflow-hidden relative"
+        className="max-w-[260px] sm:max-w-[280px] w-full aspect-square mx-auto rounded-[16px] border border-[var(--border-strong)] bg-[var(--canvas-paper)] overflow-hidden relative"
       >
         <svg
           viewBox="0 0 260 260"
           strokeDasharray="4 4"
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
+          className="absolute inset-0 w-full h-full pointer-events-none"
         >
           <line x1="130" y1="0" x2="130" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
           <line x1="0" y1="130" x2="260" y2="130" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
@@ -543,7 +560,7 @@ export function GuidedTraceStep({
               onClick={handleTogglePenOnly}
               className={`min-h-[44px] px-3.5 rounded-[10px] border text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
                 penOnly
-                  ? 'border-[var(--accent)] bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
                   : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]'
               }`}
             >

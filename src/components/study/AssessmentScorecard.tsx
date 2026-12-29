@@ -761,7 +761,7 @@ export function AssessmentScorecard({
                 <article
                   key={q.id}
                   className={`rounded-[16px] bg-[var(--surface)] border p-4 sm:p-5 space-y-3 ${
-                    ok ? 'border-[var(--border)]' : 'border-[var(--seal)]/50'
+                    ok ? 'border-[var(--border)]' : 'border-[var(--danger-fill)]'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -833,8 +833,8 @@ export function AssessmentScorecard({
                     <div
                       className={`rounded-[10px] border-l-[3px] px-3 py-2.5 ${
                         ok
-                          ? 'border-[var(--jade-fill)] bg-[var(--jade-soft)]/70'
-                          : 'border-[var(--seal-fill)] bg-[var(--seal-soft)]/70'
+                          ? 'border-[var(--jade-fill)] bg-[var(--jade-soft)]'
+                          : 'border-[var(--danger-fill)] bg-[var(--danger-soft)]'
                       }`}
                     >
                       <div className="text-xs font-medium text-[var(--ink-muted)]">Your answer</div>
@@ -848,7 +848,7 @@ export function AssessmentScorecard({
                         {userDisplay}
                       </div>
                     </div>
-                    <div className="rounded-[10px] border-l-[3px] border-[var(--jade-fill)] bg-[var(--jade-soft)]/70 px-3 py-2.5">
+                    <div className="rounded-[10px] border-l-[3px] border-[var(--jade-fill)] bg-[var(--jade-soft)] px-3 py-2.5">
                       <div className="text-xs font-medium text-[var(--ink-muted)]">
                         Correct answer
                       </div>

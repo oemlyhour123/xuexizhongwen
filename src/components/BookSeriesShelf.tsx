@@ -154,18 +154,11 @@ export function BookSeriesShelf({
               type="button"
               aria-pressed={active}
               onClick={() => onSelectBook(bookNum)}
-              style={
-                active
-                  ? {
-                      borderColor: `var(${meta.accentVar})`,
-                      backgroundColor: `var(${meta.softVar})`,
-                    }
-                  : undefined
-              }
-              className={`book-volume-card group relative flex min-w-[228px] shrink-0 snap-start flex-col rounded-[16px] border p-3 text-left cursor-pointer ${cardMinWidthClass} ${
+              style={active ? { borderColor: `var(${meta.accentVar})` } : undefined}
+              className={`book-volume-card group relative flex min-w-[228px] shrink-0 snap-start flex-col rounded-[16px] border bg-[var(--surface)] p-3 text-left cursor-pointer ${cardMinWidthClass} ${
                 active
                   ? ''
-                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]'
+                  : 'border-[var(--border)] hover:border-[var(--border-strong)]'
               }`}
             >
               <div className="relative">
@@ -199,8 +192,12 @@ export function BookSeriesShelf({
                       </span>
                     )}
                     {active && (
-                      <span className="inline-flex min-h-[24px] items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-fill)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--ink-on-fill)] shadow-[var(--shadow-subtle)]">
-                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="inline-flex min-h-[24px] items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--border-strong)] bg-[var(--surface)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--ink)] shadow-[var(--shadow-subtle)]">
+                        <Check
+                          className="w-3.5 h-3.5"
+                          style={{ color: `var(${meta.accentVar})` }}
+                          aria-hidden="true"
+                        />
                         Current
                       </span>
                     )}
@@ -244,7 +241,7 @@ export function BookSeriesShelf({
                     aria-valuemin={0}
                     aria-valuemax={progress?.total ?? 100}
                     aria-valuenow={progress?.completed ?? 0}
-                    className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--divider)]"
+                    className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-muted)]"
                   >
                     <div
                       className="h-full w-full origin-left rounded-full transition-transform duration-[var(--dur-progress)] ease-[var(--ease-out)] motion-reduce:transition-none"

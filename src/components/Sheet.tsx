@@ -416,7 +416,7 @@ export function Sheet({
             } ${dismissible ? '' : 'invisible'}`}
           >
             <span
-              className="w-9 h-[5px] rounded-full bg-[var(--ink-muted)]/35"
+              className="w-9 h-[5px] rounded-full bg-[var(--ink-muted)]"
               aria-hidden="true"
             />
           </div>

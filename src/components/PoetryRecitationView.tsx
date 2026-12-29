@@ -373,7 +373,7 @@ export function PoetryRecitationView({
               <section
                 key={stanza.sentence.id}
                 className={`relative rounded-[14px] px-3 py-2 transition-colors ${
-                  isPlaying ? 'bg-[var(--accent-soft)]/35' : ''
+                  isPlaying ? 'bg-[var(--accent-soft)]' : ''
                 }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
@@ -461,7 +461,7 @@ export function PoetryRecitationView({
                       aria-label={`Play audio for ${formatScript(activePoem.title, scriptMode)} couplet`}
                       className={`min-w-[44px] min-h-[44px] rounded-full inline-flex items-center justify-center cursor-pointer border transition-colors ${
                         isPlaying
-                          ? 'text-[var(--accent-text)] bg-[var(--surface-selected)] border-[var(--accent-fill)]/35'
+                          ? 'text-[var(--accent-text)] bg-[var(--accent-soft)] border-[var(--accent)]'
                           : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] border-transparent'
                       }`}
                     >

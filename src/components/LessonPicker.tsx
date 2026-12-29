@@ -152,7 +152,7 @@ export function LessonPicker({
               setBarOpen(true);
             }
           }}
-          className="w-full min-h-[44px] inline-flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 text-left hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]/50 transition-[background-color,border-color,color] duration-[var(--dur-fast)] cursor-pointer"
+          className="w-full min-h-[44px] inline-flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 text-left hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] transition-[background-color,border-color,color] duration-[var(--dur-fast)] cursor-pointer"
         >
           <span className="inline-flex min-w-0 items-baseline gap-2">
             <span className="font-mono tabular-nums text-xs font-semibold text-[var(--accent-text)]">
@@ -208,7 +208,7 @@ export function LessonPicker({
                       }}
                       className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-[10px] border px-2.5 py-1.5 text-left transition-[background-color,border-color,color] duration-[var(--dur-fast)] cursor-pointer ${
                         active
-                          ? 'border-[var(--accent)]/30 bg-[var(--surface-selected)] text-[var(--ink)]'
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]'
                           : 'border-transparent text-[var(--ink-secondary-text)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                       }`}
                     >
@@ -372,7 +372,7 @@ export function LessonPicker({
                     compact ? 'px-3 py-1.5 text-sm' : 'px-3.5 py-2 text-sm'
                   } ${
                     active
-                      ? 'bg-[var(--surface-selected)] text-[var(--ink)] border-[var(--accent)]/30 font-semibold'
+                      ? 'bg-[var(--accent-soft)] text-[var(--ink)] border-[var(--accent)] font-semibold'
                       : 'bg-transparent text-[var(--ink-secondary-text)] border-transparent hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] font-normal'
                   }`}
                 >

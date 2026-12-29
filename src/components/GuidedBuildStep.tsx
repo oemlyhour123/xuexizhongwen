@@ -72,13 +72,13 @@ export function GuidedBuildStep({
         : status === 'wrong' && placed && expected && placed.glyph !== expected.glyph
           ? SLOT_WRONG
           : placed
-            ? 'border-[var(--accent)]/40 bg-[var(--surface-selected)]/65 text-[var(--ink)]'
+            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]'
             : 'border-transparent text-[var(--ink-muted)]';
 
     const layout = surround
       ? idx === 0
         ? 'absolute inset-0 flex items-start justify-start p-4'
-        : 'absolute inset-12 rounded-[12px] border border-dashed border-[var(--border-strong)]/60 bg-[var(--canvas-paper)] flex items-center justify-center'
+        : 'absolute inset-12 rounded-[12px] border border-dashed border-[var(--border-strong)] bg-[var(--canvas-paper)] flex items-center justify-center'
       : 'h-full w-full flex items-center justify-center';
 
     return (
@@ -106,7 +106,7 @@ export function GuidedBuildStep({
             aria-hidden="true"
             className={`${
               slotCount >= 3 ? 'h-10 w-10' : idx === 0 ? 'h-12 w-12' : 'h-14 w-14'
-            } rounded-[10px] border-2 border-dashed border-[var(--border-strong)]/55 flex items-center justify-center text-xs font-mono tabular-nums`}
+            } rounded-[10px] border-2 border-dashed border-[var(--border-strong)] flex items-center justify-center text-xs font-mono tabular-nums`}
           >
             {idx + 1}
           </span>
@@ -118,7 +118,7 @@ export function GuidedBuildStep({
   return (
     <div className="flex flex-col gap-5">
       {/* Spatial component assembly grid */}
-      <div className="relative max-w-[260px] w-full aspect-square mx-auto rounded-[16px] border border-[var(--border-strong)]/45 bg-[var(--canvas-paper)] overflow-hidden editorial-sheet">
+      <div className="relative max-w-[260px] w-full aspect-square mx-auto rounded-[16px] border border-[var(--border-strong)] bg-[var(--canvas-paper)] overflow-hidden editorial-sheet">
         {slotCount >= 3 ? (
           puzzle.layout === 'top-bottom' ? (
             <div
@@ -177,9 +177,9 @@ export function GuidedBuildStep({
               disabled={used || locked}
               onClick={() => handleChoice(tile)}
               lang="zh-Hans"
-              className={`min-w-[54px] min-h-[54px] px-3.5 rounded-[12px] border font-hanzi text-2xl font-semibold flex items-center justify-center transition-[background-color,border-color,opacity] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
+              className={`min-w-[54px] min-h-[54px] px-3.5 rounded-[12px] border font-hanzi text-2xl font-semibold flex items-center justify-center transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
                 used
-                  ? 'border-[var(--divider)] bg-[var(--surface-muted)] text-[var(--ink-muted)] opacity-45 cursor-default'
+                  ? 'border-[var(--divider)] bg-[var(--surface-muted)] text-[var(--ink-muted)] cursor-default'
                   : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:bg-[var(--surface-selected)] cursor-pointer disabled:cursor-default'
               }`}
             >

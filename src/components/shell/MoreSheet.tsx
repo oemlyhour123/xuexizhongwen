@@ -68,7 +68,7 @@ export function MoreSheet({
   onOpenAccount,
 }: MoreSheetProps) {
   const rowBase =
-    'w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)]/60 cursor-pointer';
+    'w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors hover:bg-[var(--surface-muted)] cursor-pointer';
   const bookNumber = getBookNumberFromId(activeBookId);
   const volumeMeta = getBookVolumeMeta(bookNumber);
   const isFoundation = activeBookId !== 'b5';

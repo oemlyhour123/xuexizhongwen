@@ -25,7 +25,7 @@ export function EmptyState({
         <div
           lang="zh-Hans"
           aria-hidden="true"
-          className="font-songti text-4xl font-semibold text-[var(--ink-muted)]/70 leading-none select-none"
+          className="font-songti text-4xl font-semibold text-[var(--ink-muted)] leading-none select-none"
         >
           {chineseMark}
         </div>

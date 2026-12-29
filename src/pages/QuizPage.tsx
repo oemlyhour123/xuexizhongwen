@@ -103,6 +103,8 @@ import {
   type QuizQuestion,
   type QuizResult,
 } from '../lib/quizEngine.ts';
+import { isQuizStrokeRecallEligible } from '../lib/recallAutoplay.ts';
+import { useRecallAutoplay } from '../lib/useRecallAutoplay.ts';
 import { parseCanonicalLessonId } from '../lib/studyContext.ts';
 import type { BookId, UnitReviewData } from '../types/curriculum.ts';
 
@@ -196,7 +198,7 @@ function formatAttemptDate(iso: string): string {
 function scoreTone(pct: number): { color: string; label: string } {
   if (pct >= 85) return { color: 'var(--jade-text)', label: 'Strong mastery' };
   if (pct >= 65) return { color: 'var(--amber-text)', label: 'Solid, review misses' };
-  return { color: 'var(--seal-text)', label: 'Needs more practice' };
+  return { color: 'var(--danger-text)', label: 'Needs more practice' };
 }
 
 const HSK_SECTION_META: Record<
@@ -206,17 +208,17 @@ const HSK_SECTION_META: Record<
   listening: {
     label: 'Listening',
     zh: '听力',
-    badgeClass: 'bg-[var(--seal-soft)] text-[var(--seal-text)] border-[var(--seal)]/40',
+    badgeClass: 'bg-[var(--danger-soft)] text-[var(--danger-text)] border-[var(--danger)]',
   },
   reading: {
     label: 'Reading',
     zh: '阅读',
-    badgeClass: 'bg-[var(--jade-soft)] text-[var(--jade-text)] border-[var(--jade)]/40',
+    badgeClass: 'bg-[var(--jade-soft)] text-[var(--jade-text)] border-[var(--jade)]',
   },
   writing: {
     label: 'Writing',
     zh: '书写',
-    badgeClass: 'bg-[var(--amber-soft)] text-[var(--amber-text)] border-[var(--amber)]/40',
+    badgeClass: 'bg-[var(--amber-soft)] text-[var(--amber-text)] border-[var(--amber)]',
   },
 };
 
@@ -305,6 +307,7 @@ export function QuizPage({
   );
   const [activeQuizId, setActiveQuizId] = useState<string | null>(initialValidQuizId);
   const [activeVariant, setActiveVariant] = useState(0);
+  const [sessionOccurrence, setSessionOccurrence] = useState(0);
   const [sessionMode, setSessionMode] = useState<SessionMode>('study');
   const [manualFocus, setManualFocus] = useState(false);
   const [filter, setFilter] = useState<QuizFilter>('all');
@@ -348,6 +351,7 @@ export function QuizPage({
   const startedAtRef = useRef<number>(Date.now());
   const audioRunRef = useRef(0);
   const finishRef = useRef<() => void>(() => {});
+  const cancelQuizAutoplayRef = useRef<() => void>(() => {});
 
   const refreshAttempts = useCallback(async () => {
     try {
@@ -366,6 +370,7 @@ export function QuizPage({
   }, [refreshAttempts]);
 
   const stopAudio = useCallback(() => {
+    cancelQuizAutoplayRef.current();
     audioRunRef.current += 1;
     stopAllAudio();
     setSpeaking(false);
@@ -422,6 +427,7 @@ export function QuizPage({
       const mode: SessionMode =
         modeOverride ?? (canonical.kind === 'hsk-mock' ? 'exam' : 'study');
       setActiveVariant(nextVariant);
+      setSessionOccurrence((c) => c + 1);
       setSessionMode(mode);
       if (mode === 'exam' && canonical.timeLimitSec) {
         const deadline = createExamDeadlineMs(canonical.timeLimitSec, Date.now());
@@ -534,6 +540,17 @@ export function QuizPage({
   const question = activeQuiz?.questions[questionIndex];
   const totalQuestions = activeQuiz?.questions.length ?? 0;
   const isChecked = question ? !examMode && Boolean(checkedIds[question.id]) : false;
+  const activePinyinMode: PinyinInputMode = question ? pinyinModes[question.id] ?? 'type' : 'type';
+  const activeQuestionAllowAudio = question ? getExamPolicy(question, examMode).allowAudio : false;
+  const isStrokeRecallAutoplayEligible = isQuizStrokeRecallEligible({
+    screen,
+    sessionMode,
+    examMode,
+    question,
+    pinyinMode: activePinyinMode,
+    isChecked,
+    allowAudio: activeQuestionAllowAudio,
+  });
   const currentAnswer = question ? answers[question.id] ?? '' : '';
   const picks = question ? scramblePicks[question.id] ?? [] : [];
   const isLastQuestion = totalQuestions > 0 && questionIndex >= totalQuestions - 1;
@@ -640,39 +657,75 @@ export function QuizPage({
   );
 
   // ---------------------------------------------------------------- handlers
-  const handlePlayAudio = async () => {
-    if (!question?.audioText) return;
-    const policy = getExamPolicy(question, examMode);
-    if (!policy.allowAudio) return;
-    const limit = examMode ? question.maxAudioPlays : undefined;
-    const used = audioPlays[question.id] ?? 0;
-    if (limit !== undefined && used >= limit) return;
-    const runId = audioRunRef.current + 1;
-    audioRunRef.current = runId;
-    setAudioError(null);
-    setSpeaking(true);
-    let charged = false;
-    try {
-      await playMandarinAudio({
-        text: question.audioText,
-        voice: settings.voiceGender,
-        rate: 0.95,
-        onStart: () => {
-          // Charge play count ONLY after playback genuinely begins (F-10).
-          if (limit !== undefined && !charged && audioRunRef.current === runId) {
-            charged = true;
-            setAudioPlays((prev) => ({ ...prev, [question.id]: (prev[question.id] ?? 0) + 1 }));
-          }
-        },
-        onError: (_code, message) => {
-          if (audioRunRef.current === runId) {
-            setAudioError(message || 'Audio playback failed. Tap Retry to try again.');
-          }
-        },
-      });
-    } finally {
-      if (audioRunRef.current === runId) setSpeaking(false);
-    }
+  const runQuestionAudio = useCallback(
+    async (opts?: {
+      automatic?: boolean;
+      onAutoplayBlocked?: (code: 'not-allowed' | 'timeout') => void;
+    }) => {
+      if (!question?.audioText) return;
+      const policy = getExamPolicy(question, examMode);
+      if (!policy.allowAudio) return;
+      const automatic = Boolean(opts?.automatic);
+      // Defense-in-depth (F-05): never auto-play audio in timed Exam Mode.
+      if (automatic && examMode) return;
+      const limit = examMode ? question.maxAudioPlays : undefined;
+      const used = audioPlays[question.id] ?? 0;
+      if (limit !== undefined && used >= limit) return;
+      if (!automatic) {
+        cancelQuizAutoplayRef.current();
+      }
+      const runId = audioRunRef.current + 1;
+      audioRunRef.current = runId;
+      setAudioError(null);
+      setSpeaking(true);
+      let charged = false;
+      try {
+        await playMandarinAudio({
+          text: question.audioText,
+          voice: settings.voiceGender,
+          rate: 0.95,
+          silentOnAutoplayBlock: automatic,
+          onAutoplayBlocked: automatic ? opts?.onAutoplayBlocked : undefined,
+          onStart: () => {
+            // Charge play count ONLY after playback genuinely begins (F-10).
+            if (limit !== undefined && !charged && audioRunRef.current === runId) {
+              charged = true;
+              setAudioPlays((prev) => ({ ...prev, [question.id]: (prev[question.id] ?? 0) + 1 }));
+            }
+          },
+          onError: (_code, message) => {
+            if (audioRunRef.current === runId && !automatic) {
+              setAudioError(message || 'Audio playback failed. Tap Retry to try again.');
+            }
+          },
+        });
+      } finally {
+        if (audioRunRef.current === runId) setSpeaking(false);
+      }
+    },
+    [question, examMode, audioPlays, settings.voiceGender]
+  );
+
+  const quizRecallOccurrenceKey =
+    isStrokeRecallAutoplayEligible && activeQuizId && question
+      ? `${activeQuizId}::${activeVariant}::${sessionOccurrence}::${question.id}::${activePinyinMode}`
+      : null;
+
+  const {
+    notifyManualPlayback: notifyQuizManualPlayback,
+    cancelPendingAutoplay: cancelQuizAutoplay,
+  } = useRecallAutoplay({
+    enabled: isStrokeRecallAutoplayEligible,
+    occurrenceKey: quizRecallOccurrenceKey,
+    play: (onBlocked) => {
+      void runQuestionAudio({ automatic: true, onAutoplayBlocked: onBlocked });
+    },
+  });
+  cancelQuizAutoplayRef.current = cancelQuizAutoplay;
+
+  const handlePlayAudio = () => {
+    notifyQuizManualPlayback();
+    return runQuestionAudio({ automatic: false });
   };
 
   const handleCheck = () => {
@@ -772,6 +825,9 @@ export function QuizPage({
 
   const handlePinyinModeChange = (mode: PinyinInputMode) => {
     if (!question || isChecked) return;
+    if (mode !== 'write') {
+      cancelQuizAutoplayRef.current();
+    }
     // Preserve existing answers when toggling between Type and Write input modes (F-09).
     setPinyinModes((prev) => ({ ...prev, [question.id]: mode }));
   };
@@ -1058,7 +1114,7 @@ export function QuizPage({
       return (
         <div
           key={quiz.id}
-          className="py-3 px-2 -mx-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-[10px] hover:bg-[var(--surface-muted)]/50 transition-colors duration-[var(--dur-fast)]"
+          className="py-3 px-2 -mx-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-[10px] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)]"
         >
           <button
             type="button"
@@ -1157,7 +1213,7 @@ export function QuizPage({
           key={quiz.id}
           className={`rounded-[14px] border bg-[var(--surface)] p-4 sm:p-5 flex flex-col gap-3.5 ${
             isCapstone || !isHskMock
-              ? 'border-[var(--seal)]/45'
+              ? 'border-[var(--seal)]'
               : 'border-[var(--border)]'
           }`}
         >
@@ -1695,7 +1751,7 @@ export function QuizPage({
                 aria-label={`Time remaining ${formatClock(timeLeftSec ?? 0)}`}
                 className={`inline-flex items-center justify-center gap-1.5 min-w-[4.75rem] px-2.5 min-h-[38px] rounded-[10px] font-mono text-sm font-bold border tabular-nums ${
                   timerUrgent
-                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                    ? 'border-[var(--amber)] bg-[var(--amber-soft)] text-[var(--amber-text)]'
                     : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)]'
                 }`}
               >
@@ -1706,9 +1762,9 @@ export function QuizPage({
               {confirmSubmit ? (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[var(--seal)] bg-[var(--seal-soft)] px-2.5 py-1.5"
+                  className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[var(--amber)] bg-[var(--amber-soft)] px-2.5 py-1.5"
                 >
-                  <span className="text-xs font-semibold text-[var(--seal-text)]">
+                  <span className="text-xs font-semibold text-[var(--amber-text)]">
                     {formatCount(totalQuestions - examAnsweredCount)} blank — submit?
                   </span>
                   <button
@@ -1719,14 +1775,14 @@ export function QuizPage({
                     }}
                     disabled={saving}
                     data-quiz-submit="exam-confirm"
-                    className="min-h-[44px] px-3 py-2 rounded-lg bg-[var(--seal-fill)] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    className="min-h-[44px] px-3 py-2 rounded-lg bg-[var(--amber-fill)] text-[var(--ink-on-fill)] text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
                     {saving ? 'Scoring…' : 'Yes, submit'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmSubmit(false)}
-                    className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--seal)] text-xs font-semibold text-[var(--seal-text)] hover:bg-[var(--surface)] cursor-pointer"
+                    className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--amber)] text-xs font-semibold text-[var(--amber-text)] hover:bg-[var(--surface)] cursor-pointer"
                   >
                     Keep working
                   </button>
@@ -1737,7 +1793,7 @@ export function QuizPage({
                   onClick={requestExamSubmit}
                   disabled={saving}
                   data-quiz-submit="header"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-11 rounded-xl bg-[var(--seal-fill)] text-white text-xs font-semibold hover:opacity-95 cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-11 rounded-xl bg-[var(--accent-fill)] text-[var(--ink-on-fill)] text-xs font-semibold hover:bg-[var(--accent-hover)] active:bg-[var(--accent-pressed)] cursor-pointer disabled:opacity-60"
                 >
                   <Award className="w-3.5 h-3.5" aria-hidden="true" />
                   {saving ? 'Scoring…' : 'Submit Exam'}
@@ -1750,7 +1806,7 @@ export function QuizPage({
             value={answeredCount}
             max={totalQuestions}
             label="Quiz progress"
-            colorVar={timerUrgent ? '--seal-fill' : '--accent-fill'}
+            colorVar={timerUrgent ? '--amber-fill' : '--accent-fill'}
             size="thin"
             className="rounded-none"
           />
@@ -1853,12 +1909,13 @@ export function QuizPage({
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
+                  data-recall-replay="true"
                   onClick={() => void handlePlayAudio()}
                   disabled={audioExhausted}
                   className={`inline-flex items-center gap-2 px-4 min-h-[48px] rounded-[12px] border text-sm font-semibold cursor-pointer transition-colors duration-[var(--dur-fast)] disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
                     speaking
                       ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]'
-                      : 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] hover:border-[var(--accent)]'
+                      : 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:border-[var(--accent)]'
                   }`}
                   aria-label={
                     audioExhausted
@@ -1877,7 +1934,7 @@ export function QuizPage({
                   <span
                     className={`text-xs font-mono tabular-nums ${
                       audioExhausted
-                        ? 'text-[var(--seal-text)] font-semibold'
+                        ? 'text-[var(--amber-text)] font-semibold'
                         : 'text-[var(--ink-muted)]'
                     }`}
                   >
@@ -1897,6 +1954,7 @@ export function QuizPage({
                     <Button
                       variant="primary"
                       size="sm"
+                      data-recall-replay="true"
                       onClick={() => void handlePlayAudio()}
                     >
                       Retry audio
@@ -2017,20 +2075,20 @@ export function QuizPage({
                               isRightOption
                                 ? 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--ink)]'
                                 : isWrongPick
-                                  ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--ink)]'
+                                  ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--ink)]'
                                   : selected
                                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]'
-                                    : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]/60 text-[var(--ink)]'
+                                    : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] text-[var(--ink)]'
                             }`}
                           >
                             <span
                               className={`w-7 h-7 shrink-0 rounded-full border flex items-center justify-center text-xs font-mono font-semibold ${
                                 isRightOption
-                                  ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
+                                  ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-[var(--ink-on-fill)]'
                                   : isWrongPick
-                                    ? 'border-[var(--seal-fill)] bg-[var(--seal-fill)] text-white'
+                                    ? 'border-[var(--danger-fill)] bg-[var(--danger-fill)] text-[var(--ink-on-fill)]'
                                     : selected
-                                      ? 'border-[var(--accent-fill)] bg-[var(--accent-fill)] text-white'
+                                      ? 'border-[var(--accent-fill)] bg-[var(--accent-fill)] text-[var(--ink-on-fill)]'
                                       : 'border-[var(--border)] text-[var(--ink-muted)]'
                               }`}
                             >
@@ -2053,7 +2111,7 @@ export function QuizPage({
                               />
                             ) : isWrongPick ? (
                               <XCircle
-                                className="w-5 h-5 text-[var(--seal-text)] shrink-0"
+                                className="w-5 h-5 text-[var(--danger-text)] shrink-0"
                                 aria-hidden="true"
                               />
                             ) : selected ? (
@@ -2095,7 +2153,7 @@ export function QuizPage({
                             isRightOption
                               ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
                               : isWrongPick
-                                ? 'border-[var(--seal)] bg-[var(--seal-soft)]'
+                                ? 'border-[var(--danger)] bg-[var(--danger-soft)]'
                                 : selected
                                   ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                                   : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--border-strong)]'
@@ -2104,11 +2162,11 @@ export function QuizPage({
                           <span
                             className={`absolute top-2.5 left-2.5 w-6 h-6 rounded-full border flex items-center justify-center text-xs font-mono font-semibold ${
                               isRightOption
-                                ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
+                                ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-[var(--ink-on-fill)]'
                                 : isWrongPick
-                                  ? 'border-[var(--seal-fill)] bg-[var(--seal-fill)] text-white'
+                                  ? 'border-[var(--danger-fill)] bg-[var(--danger-fill)] text-[var(--ink-on-fill)]'
                                   : selected
-                                    ? 'border-[var(--accent-fill)] bg-[var(--accent-fill)] text-white'
+                                    ? 'border-[var(--accent-fill)] bg-[var(--accent-fill)] text-[var(--ink-on-fill)]'
                                     : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
                             }`}
                           >
@@ -2121,7 +2179,7 @@ export function QuizPage({
                             />
                           ) : isWrongPick ? (
                             <XCircle
-                              className="w-4 h-4 absolute top-2.5 right-2.5 text-[var(--seal-text)]"
+                              className="w-4 h-4 absolute top-2.5 right-2.5 text-[var(--danger-text)]"
                               aria-hidden="true"
                             />
                           ) : selected ? (
@@ -2170,10 +2228,10 @@ export function QuizPage({
                         isRightOption
                           ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
                           : isWrongPick
-                            ? 'border-[var(--seal)] bg-[var(--seal-soft)]'
+                            ? 'border-[var(--danger)] bg-[var(--danger-soft)]'
                             : selected
                               ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                              : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]/60'
+                              : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]'
                       }`}
                     >
                       <span lang="zh-Hans" className="font-hanzi text-2xl font-bold text-[var(--ink)]">
@@ -2244,8 +2302,8 @@ export function QuizPage({
                         lang="zh-Hans"
                         className={`px-3.5 py-2 min-h-[44px] rounded-[10px] border font-hanzi text-lg leading-snug cursor-pointer transition-[background-color,border-color] duration-[var(--dur-fast)] disabled:cursor-default ${
                           used
-                            ? 'border-[var(--divider)] bg-[var(--surface-muted)] text-[var(--ink-muted)] opacity-45'
-                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/50'
+                            ? 'border-[var(--divider)] bg-[var(--surface-muted)] text-[var(--ink-muted)]'
+                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]'
                         }`}
                       >
                         {chunk}
@@ -2287,12 +2345,12 @@ export function QuizPage({
                       const leftClass = isChecked
                         ? correctAfter
                           ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
-                          : 'border-[var(--seal)] bg-[var(--seal-soft)]'
+                          : 'border-[var(--danger)] bg-[var(--danger-soft)]'
                         : selected
                           ? 'border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
                           : paired
-                            ? 'border-[var(--jade)]/60 bg-[var(--jade-soft)]/40'
-                            : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]/60';
+                            ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
+                            : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]';
                       return (
                         <button
                           key={p.id}
@@ -2306,9 +2364,9 @@ export function QuizPage({
                           <span
                             className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-xs font-mono font-semibold ${
                               paired
-                                ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
+                                ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-[var(--ink-on-fill)]'
                                 : selected
-                                  ? 'border-[var(--accent-fill)] bg-[var(--accent-fill)] text-white'
+                                  ? 'border-[var(--accent-fill)] bg-[var(--accent-fill)] text-[var(--ink-on-fill)]'
                                   : 'border-[var(--border)] text-[var(--ink-muted)]'
                             }`}
                           >
@@ -2340,7 +2398,7 @@ export function QuizPage({
                             (correctAfter ? (
                               <CheckCircle2 className="w-4 h-4 text-[var(--jade-text)] shrink-0" aria-hidden="true" />
                             ) : (
-                              <XCircle className="w-4 h-4 text-[var(--seal-text)] shrink-0" aria-hidden="true" />
+                              <XCircle className="w-4 h-4 text-[var(--danger-text)] shrink-0" aria-hidden="true" />
                             ))}
                         </button>
                       );
@@ -2359,12 +2417,12 @@ export function QuizPage({
                       const rightClass = isChecked
                         ? correctAfter
                           ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
-                          : 'border-[var(--seal)] bg-[var(--seal-soft)]'
+                          : 'border-[var(--danger)] bg-[var(--danger-soft)]'
                         : paired
-                          ? 'border-[var(--jade)]/60 bg-[var(--jade-soft)]/40'
+                          ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
                           : selectedLeftId
-                            ? 'border-[var(--accent)]/60 bg-[var(--surface)] hover:bg-[var(--accent-soft)]/60'
-                            : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]/60';
+                            ? 'border-[var(--accent)] bg-[var(--surface)] hover:bg-[var(--accent-soft)]'
+                            : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]';
                       return (
                         <button
                           key={`${right}-${idx}`}
@@ -2378,7 +2436,7 @@ export function QuizPage({
                             aria-hidden="true"
                             className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-xs font-mono font-semibold ${
                               paired
-                                ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-white'
+                                ? 'border-[var(--jade-fill)] bg-[var(--jade-fill)] text-[var(--ink-on-fill)]'
                                 : 'border-[var(--border)] text-[var(--ink-muted)]'
                             }`}
                           >
@@ -2391,7 +2449,7 @@ export function QuizPage({
                             (correctAfter ? (
                               <CheckCircle2 className="w-4 h-4 text-[var(--jade-text)] shrink-0" aria-hidden="true" />
                             ) : (
-                              <XCircle className="w-4 h-4 text-[var(--seal-text)] shrink-0" aria-hidden="true" />
+                              <XCircle className="w-4 h-4 text-[var(--danger-text)] shrink-0" aria-hidden="true" />
                             ))}
                         </button>
                       );
@@ -2491,7 +2549,7 @@ export function QuizPage({
                     {LATIN_RE.test(currentAnswer) && (
                       <p
                         role="alert"
-                        className="flex items-start gap-1.5 text-xs font-semibold text-[var(--seal-text)]"
+                        className="flex items-start gap-1.5 text-xs font-semibold text-[var(--danger-text)]"
                       >
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                         Hanzi characters required: Pinyin is not accepted here.
@@ -2543,7 +2601,7 @@ export function QuizPage({
                     strokeSummary
                       ? strokeSummary.clean
                         ? 'text-[var(--jade-text)] font-medium'
-                        : 'text-[var(--seal-text)] font-medium'
+                        : 'text-[var(--danger-text)] font-medium'
                       : 'text-[var(--ink-muted)]'
                   }`}
                 >
@@ -2604,7 +2662,7 @@ export function QuizPage({
             {question.kind === 'zaoju' && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[8px] border border-[var(--amber)]/50 bg-[var(--amber-soft)] text-xs font-semibold text-[var(--amber-text)]">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[8px] border border-[var(--amber)] bg-[var(--amber-soft)] text-xs font-semibold text-[var(--amber-text)]">
                     <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
                     Must include:{' '}
                     <span lang="zh-Hans" className="font-hanzi text-base">
@@ -2647,7 +2705,7 @@ export function QuizPage({
                   >
                     <div className="space-y-2">
                       {zaojuEvaluation.reasons.length > 0 && (
-                        <ul className="space-y-1 text-[var(--seal-text)] list-disc pl-5">
+                        <ul className="space-y-1 text-[var(--danger-text)] list-disc pl-5">
                           {zaojuEvaluation.reasons.map((r, i) => (
                             <li key={i}>{r}</li>
                           ))}
@@ -2765,10 +2823,10 @@ export function QuizPage({
                     onClick={requestExamSubmit}
                     disabled={saving}
                     data-quiz-submit="exam"
-                    className={`inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-[10px] text-xs font-semibold cursor-pointer hover:opacity-95 disabled:opacity-60 ${
+                    className={`inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-[10px] text-xs font-semibold cursor-pointer disabled:opacity-60 ${
                       confirmSubmit
-                        ? 'bg-[var(--seal-fill)] text-white ring-2 ring-[var(--seal)] ring-offset-1 ring-offset-[var(--surface)]'
-                        : 'bg-[var(--seal-fill)] text-white'
+                        ? 'bg-[var(--amber-fill)] text-[var(--ink-on-fill)] ring-2 ring-[var(--amber)] ring-offset-1 ring-offset-[var(--surface)]'
+                        : 'bg-[var(--accent-fill)] text-[var(--ink-on-fill)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-pressed)]'
                     }`}
                   >
                     <Award className="w-4 h-4" aria-hidden="true" />

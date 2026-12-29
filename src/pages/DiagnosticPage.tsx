@@ -1228,7 +1228,7 @@ export function DiagnosticPage({
               {/* Transparent Starting-Volume Recommendation Card */}
               <div
                 data-placement-recommendation={placementRecommendation.suggestedBookId}
-                className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-muted)]/60 p-4 sm:p-5 space-y-3"
+                className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-muted)] p-4 sm:p-5 space-y-3"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
@@ -1377,7 +1377,7 @@ export function DiagnosticPage({
                   </span>
                 </label>
 
-                <div className="rounded-[12px] bg-[var(--surface-muted)]/70 px-4 py-3 text-sm text-[var(--ink-secondary-text)] space-y-1">
+                <div className="rounded-[12px] bg-[var(--surface-muted)] px-4 py-3 text-sm text-[var(--ink-secondary-text)] space-y-1">
                   <div>
                     Preview:{' '}
                     <strong className="text-[var(--ink)]">
@@ -1530,9 +1530,9 @@ export function DiagnosticPage({
                     type="button"
                     data-placement-option={idx}
                     onClick={() => selectPlacementOption(opt)}
-                    className="w-full min-h-[48px] flex items-center gap-3.5 text-left px-4 py-3 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] hover:bg-[var(--surface-muted)]/60 cursor-pointer transition-[border-color,background-color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                    className="w-full min-h-[48px] flex items-center gap-3.5 text-left px-4 py-3 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] hover:bg-[var(--surface-muted)] cursor-pointer transition-[border-color,background-color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   >
-                    <span className="w-7 h-7 shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface-muted)]/60 flex items-center justify-center text-xs font-mono font-semibold text-[var(--ink-muted)]">
+                    <span className="w-7 h-7 shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface-muted)] flex items-center justify-center text-xs font-mono font-semibold text-[var(--ink-muted)]">
                       {OPTION_LETTERS[idx] ?? idx + 1}
                     </span>
                     <span className="text-sm sm:text-[0.9375rem] text-[var(--ink)] leading-snug">
@@ -1545,9 +1545,9 @@ export function DiagnosticPage({
                   type="button"
                   data-placement-unsure
                   onClick={() => selectPlacementOption(UNSURE_ANSWER)}
-                  className="w-full min-h-[48px] flex items-center gap-3.5 text-left px-4 py-3 rounded-[12px] border border-dashed border-[var(--amber)]/70 bg-[var(--amber-soft)]/35 hover:bg-[var(--amber-soft)]/70 cursor-pointer transition-[border-color,background-color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  className="w-full min-h-[48px] flex items-center gap-3.5 text-left px-4 py-3 rounded-[12px] border border-dashed border-[var(--amber)] bg-[var(--amber-soft)] hover:border-[var(--amber-fill)] cursor-pointer transition-[border-color,background-color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                 >
-                  <span className="w-7 h-7 shrink-0 rounded-full border border-[var(--amber)]/60 flex items-center justify-center text-xs font-mono font-semibold text-[var(--amber-text)]">
+                  <span className="w-7 h-7 shrink-0 rounded-full border border-[var(--amber)] flex items-center justify-center text-xs font-mono font-semibold text-[var(--amber-text)]">
                     0
                   </span>
                   <span className="text-sm sm:text-[0.9375rem] font-medium text-[var(--amber-text)]">
@@ -1841,7 +1841,7 @@ export function DiagnosticPage({
                                 {activeContext.isPolyphone && (
                                   <span
                                     data-polyphone-badge
-                                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--amber-soft)] border border-[var(--amber)]/50 text-xs font-semibold text-[var(--amber-text)]"
+                                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--amber-soft)] border border-[var(--amber)] text-xs font-semibold text-[var(--amber-text)]"
                                   >
                                     <AlertTriangle className="w-3 h-3" aria-hidden="true" />
                                     <span lang="zh-Hans">多音字</span>
@@ -1867,7 +1867,7 @@ export function DiagnosticPage({
                                     {activeContext.polyphoneReadings!.map((reading) => (
                                       <span
                                         key={reading.pinyin}
-                                        className="px-2.5 py-1 rounded-[8px] bg-[var(--amber-soft)]/70 border border-[var(--amber)]/40 text-xs"
+                                        className="px-2.5 py-1 rounded-[8px] bg-[var(--amber-soft)] border border-[var(--amber)] text-xs"
                                       >
                                         <span className="font-mono font-semibold text-[var(--amber-text)]">
                                           {reading.pinyin}
@@ -1890,7 +1890,7 @@ export function DiagnosticPage({
                       <button
                         type="button"
                         onClick={() => void handleFlashMark(activeFlashCard.char, 'needs-review')}
-                        className="min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-[12px] bg-[var(--amber-soft)] border border-[var(--amber)]/60 text-[var(--amber-text)] text-sm font-semibold hover:brightness-[0.97] cursor-pointer transition-[background-color,border-color,filter] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                        className="min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-[12px] bg-[var(--amber-soft)] border border-[var(--amber)] text-[var(--amber-text)] text-sm font-semibold hover:border-[var(--amber-fill)] hover:bg-[var(--amber-fill)] hover:text-[var(--ink-on-fill)] cursor-pointer transition-[background-color,border-color,color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                       >
                         <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>
@@ -1900,7 +1900,7 @@ export function DiagnosticPage({
                       <button
                         type="button"
                         onClick={() => void handleFlashMark(activeFlashCard.char, 'known')}
-                        className="min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-[12px] bg-[var(--jade-soft)] border border-[var(--jade)]/60 text-[var(--jade-text)] text-sm font-semibold hover:brightness-[0.97] cursor-pointer transition-[background-color,border-color,filter] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                        className="min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-[12px] bg-[var(--jade-soft)] border border-[var(--jade)] text-[var(--jade-text)] text-sm font-semibold hover:border-[var(--jade-fill)] hover:bg-[var(--jade-fill)] hover:text-[var(--ink-on-fill)] cursor-pointer transition-[background-color,border-color,color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                       >
                         <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>
@@ -2179,9 +2179,9 @@ export function DiagnosticPage({
                     painting ? 'cursor-crosshair' : ''
                   } ${
                     st === 'known'
-                      ? 'bg-[var(--jade-soft)]/45 border-[var(--jade)]/45'
+                      ? 'bg-[var(--jade-soft)] border-[var(--jade)]'
                       : st === 'needs-review'
-                        ? 'bg-[var(--amber-soft)]/55 border-[var(--amber)]/55'
+                        ? 'bg-[var(--amber-soft)] border-[var(--amber)]'
                         : 'bg-[var(--surface)] border-[var(--border)]'
                   } ${
                     isDraft

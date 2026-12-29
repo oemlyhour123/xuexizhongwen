@@ -57,8 +57,8 @@ export function CharacterRail({
     const stateClasses = active
       ? 'border-[var(--accent)] bg-[var(--surface-selected)] shadow-[var(--shadow-subtle)]'
       : mastered
-        ? 'border-[var(--mastery-gold-border)] bg-[var(--mastery-gold-soft)]/70 hover:bg-[var(--mastery-gold-soft)]'
-        : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]/60';
+        ? 'border-[var(--mastery-gold-border)] bg-[var(--mastery-gold-soft)] hover:bg-[var(--mastery-gold-soft)]'
+        : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]';
 
     return (
       <button
@@ -103,7 +103,7 @@ export function CharacterRail({
         )}
         <span
           aria-hidden="true"
-          className="mt-1.5 block h-[3px] w-full rounded-full bg-[var(--divider)] overflow-hidden"
+          className="mt-1.5 block h-[3px] w-full rounded-full bg-[var(--surface-muted)] overflow-hidden"
         >
           <span
             className={`block h-full w-full origin-left rounded-full transition-transform duration-[var(--dur-progress)] ease-[var(--ease-out)] motion-reduce:transition-none ${
@@ -140,8 +140,8 @@ export function CharacterRail({
           active
             ? 'border-[var(--accent)] bg-[var(--surface-selected)] shadow-[var(--shadow-subtle)]'
             : mastered
-              ? 'border-[var(--mastery-gold-border)] bg-[var(--mastery-gold-soft)]/70 hover:bg-[var(--mastery-gold-soft)]'
-              : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]/60'
+              ? 'border-[var(--mastery-gold-border)] bg-[var(--mastery-gold-soft)] hover:bg-[var(--mastery-gold-soft)]'
+              : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)]'
         }`}
       >
         <span

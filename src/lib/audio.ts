@@ -24,13 +24,70 @@ export interface PlayMandarinAudioOptions {
   text: string;
   audioKey?: string;
   lessonCharacter?: boolean;
+  /** Optional expected pinyin reading used to gate bundled polyphone clips. */
+  expectedPinyin?: string;
   voice?: VoiceGender;
   rate?: number;
   /** Suppress not-allowed/timeout feedback for auto-started playback (no user gesture yet). */
   silentOnAutoplayBlock?: boolean;
+  /** Called when autoplay is blocked or times out, even when silentOnAutoplayBlock is true. */
+  onAutoplayBlocked?: (code: 'not-allowed' | 'timeout') => void;
   onProgress?: (info: AudioProgressInfo) => void;
   onStart?: () => void;
   onError?: (code: AudioErrorCode, message: string) => void;
+}
+
+export type AudioSessionMode = 'playback' | 'play-and-record';
+
+interface NavigatorAudioSession {
+  type: string;
+}
+
+interface NavigatorWithAudioSession extends Navigator {
+  audioSession?: NavigatorAudioSession;
+}
+
+/**
+ * Characters with multiple common Mandarin readings across Books 1–5 (includes all 24
+ * BOOK5_POLYPHONES characters plus high-frequency dual-reading lesson characters).
+ * Bundled `/mandarin/{codePoint}.mp3` clips have no reading manifest, so unverified
+ * polyphones fall back to speech synthesis unless audited in
+ * VERIFIED_BUNDLED_POLYPHONE_READINGS.
+ */
+export const BUNDLED_POLYPHONE_CHARS: ReadonlySet<string> = new Set([
+  '行', '得', '着', '好', '空', '数', '重', '称',
+  '切', '为', '相', '正', '中', '干', '待', '长',
+  '背', '见', '载', '假', '都', '还', '散', '曲',
+  '乐', '种', '发', '觉', '只', '地', '教',
+]);
+
+/**
+ * Verified reading per polyphone character once its bundled `/mandarin/{cp}.mp3`
+ * file is audited. Intentionally empty until clips are reading-verified.
+ */
+export const VERIFIED_BUNDLED_POLYPHONE_READINGS: Readonly<Record<string, string>> = {};
+
+function normalizeReadingForCompare(pinyin?: string): string {
+  return (pinyin ?? '').trim().toLowerCase().replace(/\s+/g, '');
+}
+
+/**
+ * Decide whether a single Han character can safely use `/mandarin/{codePoint}.mp3`.
+ * Rejects non-Han or multi-character strings and unverified polyphones so an
+ * ambiguous bundled clip never silently plays the wrong reading.
+ */
+export function canUseBundledCharacterClip(
+  text: string,
+  opts?: { lessonCharacter?: boolean; expectedPinyin?: string }
+): boolean {
+  if (!opts?.lessonCharacter) return false;
+  if (!/^\p{Script=Han}$/u.test(text)) return false;
+  if (!BUNDLED_POLYPHONE_CHARS.has(text)) return true;
+  const verifiedReading = VERIFIED_BUNDLED_POLYPHONE_READINGS[text];
+  const expected = normalizeReadingForCompare(opts.expectedPinyin);
+  return Boolean(
+    verifiedReading && expected && normalizeReadingForCompare(verifiedReading) === expected
+  );
 }
 
 export type AudioErrorCode =
@@ -182,8 +239,147 @@ let localAudioProbeStarted = false;
 let mobileAudioUnlocked = false;
 let audioCtxUnlocked = false;
 let sharedAudioEl: HTMLAudioElement | null = null;
-const SILENT_WAV_DATA_URI =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+let silentKeepaliveEl: HTMLAudioElement | null = null;
+let keepaliveOwnerToken: number | null = null;
+let sharedAudioCtx: AudioContext | null = null;
+let unlockAudioCtxInFlight: Promise<boolean> | null = null;
+let unlockSilentElInFlight: Promise<boolean> | null = null;
+let cachedSilentWavDataUri: string | null = null;
+let lastUnlockTickAt = -1;
+let gestureListenersCleanup: (() => void) | null = null;
+let lifecycleListenersCleanup: (() => void) | null = null;
+const activeRecorderOwners = new Set<number>();
+let nextRecorderOwnerId = 1;
+
+function getNavigatorAudioSession(): NavigatorAudioSession | null {
+  if (typeof navigator === 'undefined') return null;
+  const session = (navigator as NavigatorWithAudioSession).audioSession;
+  return session && typeof session === 'object' ? session : null;
+}
+
+/**
+ * Configure W3C Audio Session API (`navigator.audioSession.type`) when supported.
+ * Never overwrites `'play-and-record'` with `'playback'` while any recorder owner
+ * is pending or active.
+ */
+export function configurePlaybackAudioSession(mode: AudioSessionMode = 'playback'): boolean {
+  if (mode === 'playback' && activeRecorderOwners.size > 0) return false;
+  const session = getNavigatorAudioSession();
+  if (!session) return false;
+  try {
+    session.type = mode;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function acquireRecorderOwner(): number {
+  const id = nextRecorderOwnerId;
+  nextRecorderOwnerId += 1;
+  activeRecorderOwners.add(id);
+  configurePlaybackAudioSession('play-and-record');
+  return id;
+}
+
+function releaseRecorderOwner(ownerId: number): void {
+  if (!activeRecorderOwners.delete(ownerId)) return;
+  if (activeRecorderOwners.size === 0) {
+    configurePlaybackAudioSession('playback');
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof btoa === 'function') {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += alphabet[(triple >> 18) & 63];
+    out += alphabet[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? alphabet[(triple >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? alphabet[triple & 63] : '=';
+  }
+  return out;
+}
+
+/**
+ * Generate and cache a valid 0.5-second mono 16-bit signed PCM silent WAV data URI
+ * at 8000 Hz (4000 zero samples = 8000 data bytes, 44-byte RIFF/WAVE header).
+ */
+export function createSilentWavDataUri(): string {
+  if (cachedSilentWavDataUri) return cachedSilentWavDataUri;
+  const numChannels = 1;
+  const sampleRate = 8000;
+  const bitsPerSample = 16;
+  const numSamples = 4000;
+  const bytesPerSample = bitsPerSample / 8;
+  const blockAlign = numChannels * bytesPerSample;
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = numSamples * blockAlign;
+  const headerSize = 44;
+  const buffer = new ArrayBuffer(headerSize + dataSize);
+  const view = new DataView(buffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  cachedSilentWavDataUri = `data:audio/wav;base64,${bytesToBase64(new Uint8Array(buffer))}`;
+  return cachedSilentWavDataUri;
+}
+
+function applyPlaybackElementProps(el: HTMLAudioElement): void {
+  try {
+    el.muted = false;
+  } catch {
+    // ignore read-only shims
+  }
+  try {
+    el.volume = 1;
+  } catch {
+    // ignore read-only shims
+  }
+  try {
+    el.setAttribute?.('playsinline', 'true');
+    el.setAttribute?.('webkit-playsinline', 'true');
+  } catch {
+    // ignore attribute failures on non-DOM audio shims
+  }
+}
+
+/**
+ * Prepare an HTMLAudioElement for unmuted inline playback on mobile silent mode.
+ */
+export function preparePlaybackAudioElement(el: HTMLAudioElement): void {
+  configurePlaybackAudioSession('playback');
+  applyPlaybackElementProps(el);
+}
 
 function hasExplicitAudioBase(): boolean {
   const raw = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_AUDIO_BASE_URL : undefined;
@@ -205,22 +401,135 @@ function getSharedAudioElement(): HTMLAudioElement {
   if (!sharedAudioEl) {
     sharedAudioEl = new Audio();
     sharedAudioEl.preload = 'auto';
-    try {
-      sharedAudioEl.setAttribute('playsinline', 'true');
-      sharedAudioEl.setAttribute('webkit-playsinline', 'true');
-    } catch {
-      // ignore attribute failures on non-DOM audio shims
-    }
+    applyPlaybackElementProps(sharedAudioEl);
   }
   return sharedAudioEl;
 }
 
+function getSilentKeepaliveElement(): HTMLAudioElement | null {
+  if (typeof Audio === 'undefined') return null;
+  if (!silentKeepaliveEl) {
+    silentKeepaliveEl = new Audio();
+    silentKeepaliveEl.preload = 'auto';
+    applyPlaybackElementProps(silentKeepaliveEl);
+    silentKeepaliveEl.src = createSilentWavDataUri();
+  }
+  return silentKeepaliveEl;
+}
+
+function stopKeepalive(ownerToken?: number): void {
+  if (ownerToken !== undefined && keepaliveOwnerToken !== ownerToken) return;
+  keepaliveOwnerToken = null;
+  if (!silentKeepaliveEl) return;
+  try {
+    silentKeepaliveEl.loop = false;
+    silentKeepaliveEl.pause();
+    silentKeepaliveEl.currentTime = 0;
+  } catch {
+    // ignore shims / detached elements
+  }
+}
+
+function startKeepalive(token: number): void {
+  if (!isAppleWebKit()) return;
+  const el = getSilentKeepaliveElement();
+  if (!el) return;
+  configurePlaybackAudioSession('playback');
+  applyPlaybackElementProps(el);
+  el.loop = true;
+  try {
+    if (!el.src) el.src = createSilentWavDataUri();
+  } catch {
+    // ignore src errors on read-only shims
+  }
+  keepaliveOwnerToken = token;
+  try {
+    const p = el.play();
+    if (p && typeof p.then === 'function') {
+      p.then(
+        () => {
+          mobileAudioUnlocked = true;
+          maybeDetachGestureUnlockListeners();
+        },
+        () => {
+          if (keepaliveOwnerToken === token) {
+            stopKeepalive(token);
+          }
+        }
+      );
+    } else {
+      mobileAudioUnlocked = true;
+      maybeDetachGestureUnlockListeners();
+    }
+  } catch {
+    if (keepaliveOwnerToken === token) {
+      stopKeepalive(token);
+    }
+  }
+}
+
+function isKeepalivePlaying(): boolean {
+  return Boolean(
+    keepaliveOwnerToken !== null ||
+      (silentKeepaliveEl && !silentKeepaliveEl.paused && !silentKeepaliveEl.ended)
+  );
+}
+
+function getAudioContextConstructor(): typeof AudioContext | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (
+    window.AudioContext ||
+    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  );
+}
+
+function maybeDetachGestureUnlockListeners(): void {
+  const needsAudioCtx = Boolean(getAudioContextConstructor());
+  const needsHtmlAudio = typeof Audio !== 'undefined';
+  const ctxReady = !needsAudioCtx || audioCtxUnlocked;
+  const htmlReady = !needsHtmlAudio || mobileAudioUnlocked;
+  if (ctxReady && htmlReady && gestureListenersCleanup) {
+    const cleanup = gestureListenersCleanup;
+    gestureListenersCleanup = null;
+    cleanup();
+  }
+}
+
+function attachGestureUnlockListeners(): void {
+  if (gestureListenersCleanup || typeof window === 'undefined') return;
+  const onGesture = (ev: Event) => {
+    if ('isTrusted' in ev && ev.isTrusted === false) return;
+    const ts = typeof ev.timeStamp === 'number' && ev.timeStamp > 0 ? ev.timeStamp : Date.now();
+    // Deduplicate paired gesture events fired in the same interaction tick (e.g. touchend + pointerup).
+    if (lastUnlockTickAt >= 0 && Math.abs(ts - lastUnlockTickAt) < 12) return;
+    lastUnlockTickAt = ts;
+    unlockMobileAudio();
+    maybeDetachGestureUnlockListeners();
+  };
+  const events: Array<'pointerdown' | 'pointerup' | 'touchend' | 'keydown'> = [
+    'pointerdown',
+    'pointerup',
+    'touchend',
+    'keydown',
+  ];
+  for (const name of events) {
+    window.addEventListener(name, onGesture, { capture: true, passive: true });
+  }
+  gestureListenersCleanup = () => {
+    for (const name of events) {
+      window.removeEventListener(name, onGesture, { capture: true });
+    }
+  };
+}
+
 /**
- * Unlock HTMLAudio + AudioContext + speechSynthesis voices on the first user gesture
- * without queueing any dummy speech utterance (which can jam AVSpeechSynthesizer on iOS).
+ * Unlock HTMLAudio + reusable AudioContext + speechSynthesis voices on the first trusted
+ * gesture without queueing any dummy speech utterance (which can jam AVSpeechSynthesizer on iOS).
+ * Unlock flags are set strictly after `play()` / `resume()` resolves so rejected unlocks retry.
  */
 export function unlockMobileAudio(): void {
   if (typeof window === 'undefined') return;
+  configurePlaybackAudioSession('playback');
   if ('speechSynthesis' in window) {
     try {
       window.speechSynthesis.getVoices();
@@ -229,44 +538,113 @@ export function unlockMobileAudio(): void {
       // ignore speech synthesis unlock failures
     }
   }
-  if (!audioCtxUnlocked) {
-    audioCtxUnlocked = true;
+  const Ctx = getAudioContextConstructor();
+  if (Ctx) {
     try {
-      const Ctx =
-        window.AudioContext ||
-        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (Ctx) {
-        const ctx = new Ctx();
+      if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+        sharedAudioCtx = new Ctx();
+        audioCtxUnlocked = false;
+      }
+      const ctx = sharedAudioCtx;
+      if (!audioCtxUnlocked && !unlockAudioCtxInFlight) {
+        const playSilentBuffer = () => {
+          try {
+            const buffer = ctx.createBuffer(1, 1, 22050);
+            const source = ctx.createBufferSource();
+            source.buffer = buffer;
+            source.connect(ctx.destination);
+            source.start(0);
+          } catch {
+            // ignore buffer start failures
+          }
+        };
         if (ctx.state === 'suspended') {
-          void ctx.resume().catch(() => {});
+          const resumePromise = ctx.resume();
+          if (resumePromise && typeof resumePromise.then === 'function') {
+            unlockAudioCtxInFlight = resumePromise.then(
+              () => {
+                unlockAudioCtxInFlight = null;
+                if (sharedAudioCtx === ctx && ctx.state !== 'suspended' && ctx.state !== 'closed') {
+                  audioCtxUnlocked = true;
+                  playSilentBuffer();
+                  maybeDetachGestureUnlockListeners();
+                  return true;
+                }
+                return false;
+              },
+              () => {
+                unlockAudioCtxInFlight = null;
+                audioCtxUnlocked = false;
+                return false;
+              }
+            );
+          } else {
+            audioCtxUnlocked = false;
+          }
+        } else if (ctx.state === 'running') {
+          audioCtxUnlocked = true;
+          playSilentBuffer();
         }
-        const buffer = ctx.createBuffer(1, 1, 22050);
-        const source = ctx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(ctx.destination);
-        source.start(0);
       }
     } catch {
-      // ignore Web Audio unlock failures
+      unlockAudioCtxInFlight = null;
+      audioCtxUnlocked = false;
     }
   }
-  if (!mobileAudioUnlocked && !activeAudioEl && typeof Audio !== 'undefined') {
-    mobileAudioUnlocked = true;
+  if (
+    !mobileAudioUnlocked &&
+    !unlockSilentElInFlight &&
+    !activeAudioEl &&
+    keepaliveOwnerToken === null &&
+    typeof Audio !== 'undefined'
+  ) {
     try {
-      const el = getSharedAudioElement();
-      el.muted = true;
-      if (!el.src) el.src = SILENT_WAV_DATA_URI;
-      try {
-        el.currentTime = 0;
-      } catch {
-        // ignore seek errors before metadata loads
+      const el = getSilentKeepaliveElement();
+      if (el) {
+        applyPlaybackElementProps(el);
+        if (!el.src) el.src = createSilentWavDataUri();
+        el.loop = false;
+        try {
+          el.currentTime = 0;
+        } catch {
+          // ignore seek errors before metadata loads
+        }
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          unlockSilentElInFlight = p.then(
+            () => {
+              unlockSilentElInFlight = null;
+              mobileAudioUnlocked = true;
+              // Do not stop a keepalive that was started for active speech while unlock resolved.
+              if (keepaliveOwnerToken === null && silentKeepaliveEl === el) {
+                try {
+                  el.pause();
+                  el.currentTime = 0;
+                } catch {
+                  // ignore pause errors
+                }
+              }
+              maybeDetachGestureUnlockListeners();
+              return true;
+            },
+            () => {
+              unlockSilentElInFlight = null;
+              if (keepaliveOwnerToken === null) {
+                mobileAudioUnlocked = false;
+              }
+              return false;
+            }
+          );
+        } else {
+          mobileAudioUnlocked = true;
+        }
       }
-      const p = el.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch {
-      // ignore unlock failures
+      unlockSilentElInFlight = null;
+      mobileAudioUnlocked = false;
     }
   }
+  maybeDetachGestureUnlockListeners();
 }
 
 export function shouldAttemptRemoteClip(src: string): boolean {
@@ -327,7 +705,14 @@ function cancelSpeechIfActive(): boolean {
   return false;
 }
 
-function ensureAudioLifecycleListeners(): void {
+/**
+ * Idempotent app-startup bootstrap for mobile silent-mode audio lifecycle:
+ * configures playback audio session, attaches background cleanup (stopping both
+ * active speech and any independently playing keepalive), and arms global
+ * trusted-gesture unlock listeners for the user's very first interaction.
+ */
+export function initMobileAudioLifecycle(): void {
+  configurePlaybackAudioSession('playback');
   if (audioLifecycleBound) return;
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   audioLifecycleBound = true;
@@ -337,35 +722,53 @@ function ensureAudioLifecycleListeners(): void {
       localAudioAvailable = ok;
     });
   }
-  const warmVoicesOnce = () => {
-    if ('speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.getVoices();
-      } catch {
-        // ignore voice warm failures
-      }
-    }
-  };
-  window.addEventListener('pointerdown', warmVoicesOnce, { once: true, passive: true });
   const handleBackground = () => {
-    if (!hasActiveSpeech()) return;
+    const active = hasActiveSpeech();
+    const keepalive = isKeepalivePlaying();
+    if (!active && !keepalive) return;
     const notify = activeOnError;
     stopAllAudio();
-    notify?.('interrupted', 'Playback paused because the app moved to the background.');
+    if (active) {
+      notify?.('interrupted', 'Playback paused because the app moved to the background.');
+    }
   };
-  document.addEventListener('visibilitychange', () => {
+  const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') handleBackground();
-  });
+  };
+  const onVoicesChanged = () => {
+    try {
+      window.speechSynthesis.getVoices();
+    } catch {
+      // ignore voice fetch errors
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('pagehide', handleBackground);
+  let synthVoicesBound = false;
   if ('speechSynthesis' in window) {
     try {
-      window.speechSynthesis.addEventListener('voiceschanged', () => {
-        window.speechSynthesis.getVoices();
-      });
+      window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
+      synthVoicesBound = true;
     } catch {
       // ignore engines without EventTarget speechSynthesis
     }
   }
+  lifecycleListenersCleanup = () => {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('pagehide', handleBackground);
+    if (synthVoicesBound && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
+      } catch {
+        // ignore engines without EventTarget speechSynthesis
+      }
+    }
+  };
+  attachGestureUnlockListeners();
+}
+
+function ensureAudioLifecycleListeners(): void {
+  initMobileAudioLifecycle();
 }
 
 function resolveAudioBaseUrl(): string {
@@ -422,11 +825,58 @@ function stopAllAudioInternal(): boolean {
   }
   const didCancelSpeech = cancelSpeechIfActive();
   activeUtterance = null;
+  stopKeepalive();
   return didCancelSpeech;
 }
 
 export function stopAllAudio(): void {
   void stopAllAudioInternal();
+}
+
+/**
+ * Reset module-scoped audio engine state for isolated Node unit tests.
+ */
+export function __resetAudioStateForTests(): void {
+  stopAllAudioInternal();
+  if (gestureListenersCleanup) {
+    const cleanup = gestureListenersCleanup;
+    gestureListenersCleanup = null;
+    cleanup();
+  }
+  if (lifecycleListenersCleanup) {
+    const cleanup = lifecycleListenersCleanup;
+    lifecycleListenersCleanup = null;
+    cleanup();
+  }
+  audioLifecycleBound = false;
+  localAudioAvailable = false;
+  localAudioProbeStarted = false;
+  mobileAudioUnlocked = false;
+  audioCtxUnlocked = false;
+  unlockAudioCtxInFlight = null;
+  unlockSilentElInFlight = null;
+  lastUnlockTickAt = -1;
+  sharedAudioEl = null;
+  silentKeepaliveEl = null;
+  keepaliveOwnerToken = null;
+  if (sharedAudioCtx) {
+    try {
+      const closeRes = sharedAudioCtx.close?.();
+      if (closeRes && typeof closeRes.catch === 'function') closeRes.catch(() => {});
+    } catch {
+      // ignore close errors on shims
+    }
+    sharedAudioCtx = null;
+  }
+  activeRecorderOwners.clear();
+  nextRecorderOwnerId = 1;
+  timingManifestCache.clear();
+  failedAudioUrls.clear();
+  failedAudioAttempts.clear();
+  unavailableAudioBases.clear();
+  baseFailureCounts.clear();
+  cachedSilentWavDataUri = null;
+  activeToken = 0;
 }
 
 function pickZhVoice(gender: VoiceGender): SpeechSynthesisVoice | null {
@@ -457,6 +907,7 @@ function speakWithWebSpeech(
     const clampedRate = Math.min(1.5, Math.max(0.6, rate));
     utt.rate = clampedRate;
     utt.pitch = isAppleWebKit() ? 1.0 : voice === 'male' ? 0.92 : 1.04;
+    utt.volume = 1;
 
     const chosen = pickZhVoice(voice);
     if (chosen) utt.voice = chosen;
@@ -494,6 +945,7 @@ function speakWithWebSpeech(
       if (resolved) return;
       resolved = true;
       stopTimer();
+      stopKeepalive(token);
       utt.onstart = null;
       utt.onboundary = null;
       utt.onend = null;
@@ -606,9 +1058,14 @@ function speakWithWebSpeech(
     const startSpeaking = () => {
       if (resolved || activeToken !== token) return;
       try {
+        configurePlaybackAudioSession('playback');
+        // Synchronously start the silent-WAV keepalive right before speak() on Apple WebKit
+        // without awaiting play() so user-gesture activation is preserved.
+        startKeepalive(token);
         if (window.speechSynthesis.paused) window.speechSynthesis.resume();
         window.speechSynthesis.speak(utt);
       } catch {
+        stopKeepalive(token);
         hooks.onError?.('synthesis-unavailable', 'Could not start speech synthesis on this device.');
         finish();
       }
@@ -631,9 +1088,11 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   const {
     text,
     audioKey,
+    expectedPinyin,
     voice = 'female',
     rate = 1.0,
     silentOnAutoplayBlock = false,
+    onAutoplayBlocked,
     onProgress,
     onStart,
     onError,
@@ -644,7 +1103,10 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   const token = activeToken;
 
   const handleError = (code: AudioErrorCode, message: string) => {
-    if (silentOnAutoplayBlock && (code === 'not-allowed' || code === 'timeout')) return;
+    if (code === 'not-allowed' || code === 'timeout') {
+      onAutoplayBlocked?.(code);
+      if (silentOnAutoplayBlock) return;
+    }
     onError?.(code, message);
     if (code !== 'interrupted') emitAudioError(code, message);
   };
@@ -656,7 +1118,10 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     onProgress({ charIndex, fraction: clamped, timingSource: 'estimate' });
   };
 
-  const character = options.lessonCharacter && /^\p{Script=Han}$/u.test(text);
+  const character = canUseBundledCharacterClip(text, {
+    lessonCharacter: options.lessonCharacter,
+    expectedPinyin,
+  });
   const clipKey = character ? String(text.codePointAt(0)) : audioKey;
   if (clipKey && typeof window !== 'undefined') {
     const baseUrl = character ? "/mandarin" : resolveAudioBaseUrl();
@@ -698,7 +1163,8 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
         el.onended = null;
         el.onerror = null;
         el.onpause = null;
-        el.muted = false;
+        configurePlaybackAudioSession('playback');
+        applyPlaybackElementProps(el);
         el.src = src;
         el.playbackRate = rate;
         if ('preservesPitch' in el) {
@@ -772,6 +1238,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
           }
         };
         el.play().catch((err) => {
+          if (done || activeToken !== token) return;
           const name = err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
           const isAbort = name === 'AbortError';
           const isNotAllowed = name === 'NotAllowedError';
@@ -838,7 +1305,7 @@ export function pickSupportedRecorderMimeType(
 
 export interface ShadowingRecorder {
   isSupported: boolean;
-  start: () => Promise<void>;
+  start: () => Promise<boolean>;
   stop: () => Promise<{ url: string; blob: Blob; mimeType: string } | null>;
   cancel: () => void;
 }
@@ -855,19 +1322,44 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
   let chunks: BlobPart[] = [];
   let preferredMime: string | undefined;
   let onVisibilityChange: (() => void) | null = null;
+  let onPageHide: (() => void) | null = null;
   let generation = 0;
+  let currentOwnerId: number | null = null;
   let trackEndCleanups: Array<() => void> = [];
+  let pendingStopResolve:
+    | ((value: { url: string; blob: Blob; mimeType: string } | null) => void)
+    | null = null;
 
   const detachVisibilityListener = () => {
     if (onVisibilityChange && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     }
     onVisibilityChange = null;
+    if (onPageHide && typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', onPageHide);
+    }
+    onPageHide = null;
   };
 
   const detachTrackListeners = () => {
     for (const cleanup of trackEndCleanups) cleanup();
     trackEndCleanups = [];
+  };
+
+  const releaseCurrentOwner = () => {
+    if (currentOwnerId === null) return;
+    const id = currentOwnerId;
+    currentOwnerId = null;
+    releaseRecorderOwner(id);
+  };
+
+  const settlePendingStop = (
+    value: { url: string; blob: Blob; mimeType: string } | null
+  ) => {
+    if (!pendingStopResolve) return;
+    const resolve = pendingStopResolve;
+    pendingStopResolve = null;
+    resolve(value);
   };
 
   const releaseStream = (targetStream: MediaStream | null = stream) => {
@@ -889,9 +1381,12 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
     detachTrackListeners();
     preferredMime = undefined;
     chunks = [];
+    // Resolve any pending stop() promise BEFORE nulling mr.onstop so callers never hang.
+    settlePendingStop(null);
     if (recorder) {
       recorder.onstop = null;
       recorder.ondataavailable = null;
+      recorder.onerror = null;
       try {
         if (recorder.state !== 'inactive') recorder.stop();
       } catch {
@@ -900,6 +1395,7 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
       recorder = null;
     }
     releaseStream();
+    releaseCurrentOwner();
   };
 
   return {
@@ -910,12 +1406,46 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
       }
       // Clean up any previous recorder/stream before requesting a new one.
       cancel();
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        onInterrupt?.('Recording stopped because the app moved to the background.');
+        return false;
+      }
       const myGeneration = generation;
+      // Stop any active silent-WAV keepalive before switching the session to capture.
+      stopKeepalive();
+      // Acquire audio-session ownership BEFORE getUserMedia so concurrent playback
+      // cannot overwrite 'play-and-record' while permission or capture is active.
+      const ownerId = acquireRecorderOwner();
+      currentOwnerId = ownerId;
+      // Install backgrounding listeners BEFORE awaiting getUserMedia so hiding
+      // while the permission prompt is pending immediately cancels ownership.
+      const handleBackgroundInterrupt = () => {
+        if (myGeneration !== generation) return;
+        cancel();
+        onInterrupt?.('Recording stopped because the app moved to the background.');
+      };
+      if (typeof document !== 'undefined') {
+        onVisibilityChange = () => {
+          if (document.visibilityState === 'hidden') handleBackgroundInterrupt();
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        onPageHide = handleBackgroundInterrupt;
+        window.addEventListener('pagehide', onPageHide);
+      }
       try {
         const acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (myGeneration !== generation) {
           releaseStream(acquiredStream);
-          return;
+          releaseRecorderOwner(ownerId);
+          return false;
+        }
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          releaseStream(acquiredStream);
+          cancel();
+          onInterrupt?.('Recording stopped because the app moved to the background.');
+          return false;
         }
         stream = acquiredStream;
         chunks = [];
@@ -929,6 +1459,11 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
           if (myGeneration !== generation) return;
           if (ev.data.size > 0) chunks.push(ev.data);
         };
+        mr.onerror = () => {
+          if (myGeneration !== generation) return;
+          cancel();
+          onInterrupt?.('Recording stopped due to a recorder error.');
+        };
         for (const track of activeStream.getTracks()) {
           const handleEnded = () => {
             if (myGeneration !== generation) return;
@@ -938,19 +1473,11 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
           track.addEventListener?.('ended', handleEnded);
           trackEndCleanups.push(() => track.removeEventListener?.('ended', handleEnded));
         }
-        if (typeof document !== 'undefined') {
-          onVisibilityChange = () => {
-            if (myGeneration !== generation) return;
-            if (document.visibilityState === 'hidden') {
-              cancel();
-              onInterrupt?.('Recording stopped because the app moved to the background.');
-            }
-          };
-          document.addEventListener('visibilitychange', onVisibilityChange);
-        }
         mr.start();
+        return true;
       } catch (err) {
         if (myGeneration === generation) cancel();
+        else releaseRecorderOwner(ownerId);
         throw err;
       }
     },
@@ -964,6 +1491,7 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
           return;
         }
         const activeStream = stream;
+        pendingStopResolve = resolve;
         mr.onstop = () => {
           detachVisibilityListener();
           detachTrackListeners();
@@ -973,13 +1501,14 @@ export function createShadowingRecorder(onInterrupt?: (reason: string) => void):
           releaseStream(activeStream);
           if (recorder === mr) recorder = null;
           chunks = [];
-          resolve({ url: URL.createObjectURL(blob), blob, mimeType });
+          releaseCurrentOwner();
+          settlePendingStop({ url: URL.createObjectURL(blob), blob, mimeType });
         };
         try {
           mr.stop();
         } catch {
           cancel();
-          resolve(null);
+          settlePendingStop(null);
         }
       });
     },

@@ -22,7 +22,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   quiet:
     'bg-transparent text-[var(--ink)] border border-transparent hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)] disabled:text-[var(--ink-muted)]',
   danger:
-    'bg-[var(--danger-fill)] text-[var(--ink-on-fill)] border border-transparent hover:brightness-95 active:brightness-90 disabled:bg-[var(--surface-muted)] disabled:text-[var(--ink-muted)] disabled:border-[var(--border)]',
+    'bg-[var(--danger-fill)] text-[var(--ink-on-fill)] border border-transparent hover:bg-[color-mix(in_srgb,var(--danger-fill)_88%,var(--ink))] active:bg-[color-mix(in_srgb,var(--danger-fill)_78%,var(--ink))] disabled:bg-[var(--surface-muted)] disabled:text-[var(--ink-muted)] disabled:border-[var(--border)]',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {

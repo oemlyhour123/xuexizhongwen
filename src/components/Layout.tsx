@@ -976,7 +976,7 @@ export function Layout({
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-auto w-full max-w-md rounded-[16px] border border-[var(--danger-fill)]/50 bg-[var(--surface-raised)] shadow-[var(--shadow-popover)] toast-enter px-4 py-3.5 flex flex-col gap-3"
+            className="pointer-events-auto w-full max-w-md rounded-[16px] border border-[var(--danger-fill)] bg-[var(--surface-raised)] shadow-[var(--shadow-popover)] toast-enter px-4 py-3.5 flex flex-col gap-3"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-0.5">

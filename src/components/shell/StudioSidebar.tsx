@@ -89,7 +89,7 @@ export function StudioSidebar({
           collapsed ? 'justify-center px-2' : 'justify-between px-3'
         } ${
           active
-            ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold before:content-[""] before:absolute before:left-0 before:top-2.5 before:bottom-2.5 before:w-[3px] before:rounded-r-full before:bg-[var(--accent-fill)]'
+            ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold before:content-[""] before:absolute before:left-0 before:top-2.5 before:bottom-2.5 before:w-[3px] before:rounded-r-full before:bg-[var(--accent)]'
             : 'text-[var(--ink-secondary-text)] hover:bg-[var(--ink)]/[0.04] hover:text-[var(--ink)] font-medium'
         }`}
       >
@@ -98,7 +98,7 @@ export function StudioSidebar({
             <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2 : 1.6} aria-hidden="true" />
             {dueBadge && (
               <span
-                className="absolute -top-2 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent-fill)] text-[var(--ink-on-fill)] text-xs leading-none font-mono tabular-nums flex items-center justify-center"
+                className="absolute -top-2 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)] text-xs leading-none font-mono tabular-nums flex items-center justify-center"
                 aria-hidden="true"
               >
                 {badgeLabel}
@@ -112,7 +112,7 @@ export function StudioSidebar({
               <span className="truncate">{item.label}</span>
             </span>
             {dueBadge && (
-              <span className="px-2 py-0.5 text-xs leading-none rounded-full bg-[var(--accent-fill)] text-[var(--ink-on-fill)] font-mono tabular-nums shrink-0">
+              <span className="px-2 py-0.5 text-xs leading-none rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)] font-mono tabular-nums shrink-0">
                 {badgeLabel}
               </span>
             )}
@@ -149,13 +149,13 @@ export function StudioSidebar({
               onClick={onOpenBookChooser}
               aria-label={`Switch textbook (currently ${volumeMeta.titleEn})`}
               title={`${volumeMeta.titleEn} · Switch textbook`}
-              style={{
-                borderColor: `var(${volumeMeta.accentVar})`,
-                backgroundColor: `var(${volumeMeta.softVar})`,
-                color: `var(${volumeMeta.textVar})`,
-              }}
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[10px] border font-songti text-base font-semibold leading-none cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] font-songti text-base font-semibold leading-none cursor-pointer hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
+              <span
+                aria-hidden="true"
+                className="w-1 h-4 rounded-full shrink-0"
+                style={{ backgroundColor: `var(${volumeMeta.accentVar})` }}
+              />
               <span lang={zhLang}>{numeral}</span>
             </button>
           )}
@@ -218,8 +218,7 @@ export function StudioSidebar({
                 <span className="min-w-0 leading-tight">
                   <span
                     lang={zhLang}
-                    className="block font-songti text-sm font-semibold truncate"
-                    style={{ color: `var(${volumeMeta.textVar})` }}
+                    className="block font-songti text-sm font-semibold truncate text-[var(--ink)]"
                   >
                     {volumeTitleZh}
                   </span>

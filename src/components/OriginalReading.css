@@ -1,22 +1,24 @@
 /* OriginalReading — private on-device PDF reader for Books 1–4 lesson pages. */
 
 .or-card {
-  --or-surface: var(--surface, #fffefa);
-  --or-surface-muted: var(--surface-muted, #eeede6);
-  --or-ink: var(--ink, #172433);
-  --or-ink-muted: var(--ink-muted, #56616b);
-  --or-border: var(--border, rgb(23 36 51 / 0.13));
-  --or-border-strong: var(--border-strong, #747f88);
-  --or-divider: var(--divider, rgb(23 36 51 / 0.1));
-  --or-accent: var(--accent-fill, #264f86);
-  --or-accent-hover: var(--accent-hover, #203f6d);
-  --or-accent-text: var(--accent-text, #214578);
-  --or-accent-soft: var(--accent-soft, #e4ebf6);
-  --or-focus: var(--focus-ring, #005dc0);
-  --or-danger-text: var(--danger-text, #982339);
-  --or-danger-soft: var(--danger-soft, #f8e4e7);
-  --or-amber-text: var(--amber-text, #794b09);
-  --or-amber-soft: var(--amber-soft, #f8ecd2);
+  --or-surface: var(--surface, #FFFDF7);
+  --or-surface-muted: var(--surface-muted, #EFE9DD);
+  --or-ink: var(--ink, #26251F);
+  --or-ink-muted: var(--ink-muted, #5C594F);
+  --or-border: var(--border, #817B70);
+  --or-border-strong: var(--border-strong, #686358);
+  --or-divider: var(--divider, #827C71);
+  --or-accent: var(--accent-fill, #24595F);
+  --or-accent-hover: var(--accent-hover, #1B4B50);
+  --or-accent-text: var(--accent-text, #17494E);
+  --or-accent-soft: var(--accent-soft, #DDEBE9);
+  --or-ink-on-fill: var(--ink-on-fill, #FFFFFF);
+  --or-accent-pressed: var(--accent-pressed, #123B40);
+  --or-focus: var(--focus-ring, #005D67);
+  --or-danger-text: var(--danger-text, #811935);
+  --or-danger-soft: var(--danger-soft, #F8E4E9);
+  --or-amber-text: var(--amber-text, #68400B);
+  --or-amber-soft: var(--amber-soft, #F8EDD6);
   --or-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   --or-fast: var(--dur-fast, 160ms);
 
@@ -26,14 +28,14 @@
   border-radius: 16px;
   background: var(--or-surface);
   color: var(--or-ink);
-  box-shadow: 0 1px 2px rgb(23 36 51 / 0.04);
+  box-shadow: var(--shadow-subtle, 0 1px 2px rgb(56 43 24 / 0.06));
   overflow: clip;
   isolation: isolate;
 }
 
 .or-card[data-expanded="true"] {
   border-color: var(--or-border-strong);
-  box-shadow: 0 2px 10px rgb(23 36 51 / 0.07);
+  box-shadow: var(--shadow-card, 0 2px 8px rgb(56 43 24 / 0.06));
 }
 
 .or-heading {
@@ -329,7 +331,7 @@
   background-size:
     54px 80px,
     220% 100%;
-  box-shadow: 0 6px 16px rgb(23 36 51 / 0.08);
+  box-shadow: var(--shadow-card-hover, 0 5px 16px rgb(56 43 24 / 0.09));
   transform: translateX(-50%) rotate(-2deg);
   animation: or-shimmer 1.6s linear infinite;
 }
@@ -344,7 +346,7 @@
   border: 1px solid var(--or-border);
   border-radius: 50%;
   background: var(--or-surface);
-  box-shadow: 0 4px 10px rgb(23 36 51 / 0.1);
+  box-shadow: var(--shadow-card, 0 2px 8px rgb(56 43 24 / 0.06));
   transform: translateX(-50%);
 }
 
@@ -425,7 +427,7 @@
 .or-btn--primary {
   border-color: transparent;
   background: var(--or-accent);
-  color: #fff;
+  color: var(--or-ink-on-fill);
   padding: 0 16px;
 }
 
@@ -435,8 +437,7 @@
 }
 
 .or-btn--primary:active:not(:disabled) {
-  background: var(--or-accent-hover);
-  filter: brightness(0.94);
+  background: var(--or-accent-pressed);
 }
 
 .or-btn--icon {
@@ -559,8 +560,8 @@
   border-radius: 3px;
   background: #fff;
   box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.14),
-    0 10px 26px rgb(0 0 0 / 0.12);
+    var(--shadow-card, 0 2px 8px rgb(56 43 24 / 0.06)),
+    var(--shadow-popover, 0 14px 44px rgb(56 43 24 / 0.14), 0 2px 7px rgb(56 43 24 / 0.07));
   transition: opacity 120ms ease;
 }
 
@@ -582,7 +583,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--or-surface) 94%, transparent);
   color: var(--or-ink);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.12);
+  box-shadow: var(--shadow-popover, 0 4px 14px rgb(0 0 0 / 0.12));
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.2;

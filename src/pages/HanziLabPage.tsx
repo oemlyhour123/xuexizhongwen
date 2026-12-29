@@ -72,6 +72,11 @@ import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { getWordExampleSentence, getWordPinyin, getWordTones } from '../lib/hanziWordSentences.ts';
 import { createHanziWriterHost, type HanziWriterHost } from '../lib/hanziWriterHost.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
+import {
+  shouldAutoplayHanziLabRecall,
+  type HanziLabStartReason,
+} from '../lib/recallAutoplay.ts';
+import { useRecallAutoplay } from '../lib/useRecallAutoplay.ts';
 import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
 import {
   computeResponsiveCanvasSize,
@@ -183,6 +188,13 @@ export function HanziLabPage({
   const stageAdvanceTimerRef = useRef<number | null>(null);
   const stageHintsRef = useRef(0);
   const charSessionRef = useRef(0);
+  const recallOccurrenceRef = useRef(0);
+  const [recallAutoplayTrigger, setRecallAutoplayTrigger] = useState<{
+    occurrence: number;
+    char: string;
+    lessonId: string;
+    sessionId: number;
+  } | null>(null);
   const [drillStage, setDrillStage] = useState<DrillStage>('trace');
   const [drillStagesDone, setDrillStagesDone] = useState<
     Record<string, { trace?: boolean; ghost?: boolean; recall?: boolean }>
@@ -462,6 +474,7 @@ export function HanziLabPage({
     setWriteStampVisible(false);
     setHoveredComponentIdx(null);
     setPinnedComponentIdx(null);
+    setRecallAutoplayTrigger(null);
     setHasRadicalStrokes(false);
     setStrokeMedians(null);
     setShowStrokeGuideHint(false);
@@ -482,6 +495,12 @@ export function HanziLabPage({
 
   useEffect(() => {
     if (labView !== 'stroke') {
+      if (stageAdvanceTimerRef.current !== null) {
+        window.clearTimeout(stageAdvanceTimerRef.current);
+        stageAdvanceTimerRef.current = null;
+      }
+      cancelHanziAutoplay();
+      setRecallAutoplayTrigger(null);
       writerHostRef.current?.dispose();
       writerHostRef.current = null;
       writerRef.current = null;
@@ -591,7 +610,41 @@ export function HanziLabPage({
     }
   }, [activeComponentIdx, activeItem, hasRadicalStrokes, isDark, quizActive]);
 
+  const hanziRecallAutoplayEnabled =
+    labView === 'stroke' &&
+    drillStage === 'recall' &&
+    quizActive &&
+    guidedSteps === null &&
+    recallAutoplayTrigger !== null &&
+    recallAutoplayTrigger.char === activeItem.char &&
+    recallAutoplayTrigger.lessonId === lessonId &&
+    recallAutoplayTrigger.sessionId === charSessionRef.current;
+
+  const hanziRecallOccurrenceKey =
+    hanziRecallAutoplayEnabled && recallAutoplayTrigger
+      ? `${recallAutoplayTrigger.lessonId}::${recallAutoplayTrigger.char}::${recallAutoplayTrigger.sessionId}::${recallAutoplayTrigger.occurrence}`
+      : null;
+
+  const {
+    notifyManualPlayback: notifyHanziManualPlayback,
+    cancelPendingAutoplay: cancelHanziAutoplay,
+  } = useRecallAutoplay({
+    enabled: hanziRecallAutoplayEnabled,
+    occurrenceKey: hanziRecallOccurrenceKey,
+    play: (onBlocked) => {
+      const targetSession = recallAutoplayTrigger?.sessionId;
+      if (targetSession === undefined || charSessionRef.current !== targetSession) return;
+      void playMandarinAudio({
+        text: activeItem.char,
+        voice: settings.voiceGender,
+        silentOnAutoplayBlock: true,
+        onAutoplayBlocked: onBlocked,
+      });
+    },
+  });
+
   const handlePlayWord = (word: string) => {
+    notifyHanziManualPlayback();
     setPlayingWord(word);
     playMandarinAudio({ text: word, voice: settings.voiceGender }).then(
       () => setPlayingWord((prev) => (prev === word ? null : prev)),
@@ -698,6 +751,8 @@ export function HanziLabPage({
       window.clearTimeout(stageAdvanceTimerRef.current);
       stageAdvanceTimerRef.current = null;
     }
+    cancelHanziAutoplay();
+    setRecallAutoplayTrigger(null);
     w.cancelQuiz();
     quizActiveRef.current = false;
     setQuizActive(false);
@@ -709,7 +764,12 @@ export function HanziLabPage({
   };
 
   const startStageQuiz = useCallback(
-    (stage: DrillStage, startStrokeNum = 0, leniencyOverride?: number) => {
+    (
+      stage: DrillStage,
+      startStrokeNum = 0,
+      leniencyOverride?: number,
+      reason: HanziLabStartReason = 'manual'
+    ) => {
       const w = writerRef.current;
       if (!w) return;
       if (stageAdvanceTimerRef.current !== null) {
@@ -729,6 +789,19 @@ export function HanziLabPage({
       if (stage === 'recall' && startStrokeNum === 0) {
         stageHintsRef.current = 0;
       }
+      const sessionAtStart = charSessionRef.current;
+      if (shouldAutoplayHanziLabRecall(stage, reason)) {
+        recallOccurrenceRef.current += 1;
+        setRecallAutoplayTrigger({
+          occurrence: recallOccurrenceRef.current,
+          char: activeItem.char,
+          lessonId,
+          sessionId: sessionAtStart,
+        });
+      } else if (reason !== 'recalibrate') {
+        cancelHanziAutoplay();
+        setRecallAutoplayTrigger(null);
+      }
       const stageMeta = DRILL_STAGES.find((s) => s.id === stage) ?? DRILL_STAGES[0];
       const leniency = leniencyOverride ?? getStrokeLeniency(pointerTypeRef.current);
       activeQuizLeniencyRef.current = leniency;
@@ -746,7 +819,6 @@ export function HanziLabPage({
               : 'Recall — write from memory'
         );
       }
-      const sessionAtStart = charSessionRef.current;
       w.cancelQuiz();
       const started = w.quiz({
         leniency,
@@ -782,7 +854,7 @@ export function HanziLabPage({
             );
             stageAdvanceTimerRef.current = window.setTimeout(() => {
               if (charSessionRef.current !== sessionAtStart) return;
-              startStageQuiz('ghost');
+              startStageQuiz('ghost', 0, undefined, 'advance');
             }, 450);
           } else if (stage === 'ghost') {
             setStrokeStatus(
@@ -790,9 +862,11 @@ export function HanziLabPage({
             );
             stageAdvanceTimerRef.current = window.setTimeout(() => {
               if (charSessionRef.current !== sessionAtStart) return;
-              startStageQuiz('recall');
+              startStageQuiz('recall', 0, undefined, 'advance');
             }, 450);
           } else {
+            cancelHanziAutoplay();
+            setRecallAutoplayTrigger(null);
             setWriteStampVisible(true);
             const res = await recordStrokePracticeResult(
               getHanziLexemeId(activeItem),
@@ -818,7 +892,7 @@ export function HanziLabPage({
         });
       }
     },
-    [activeItem, applyStageAppearance, isDark, onRefreshData, settings.desiredRetention]
+    [activeItem, applyStageAppearance, cancelHanziAutoplay, isDark, lessonId, onRefreshData, settings.desiredRetention]
   );
 
   // Capture-phase palm rejection + live pointer-type recalibration (Apple Pencil / finger / mouse).
@@ -836,7 +910,12 @@ export function HanziLabPage({
       }
       const nextLeniency = getStrokeLeniency(e.pointerType);
       if (quizActiveRef.current && nextLeniency !== activeQuizLeniencyRef.current) {
-        startStageQuiz(activeDrillStageRef.current, currentStrokeIdxRef.current, nextLeniency);
+        startStageQuiz(
+          activeDrillStageRef.current,
+          currentStrokeIdxRef.current,
+          nextLeniency,
+          'recalibrate'
+        );
       }
     };
 
@@ -911,11 +990,11 @@ export function HanziLabPage({
   };
 
   const handleStartQuiz = () => {
-    startStageQuiz(drillStage);
+    startStageQuiz(drillStage, 0, undefined, 'manual');
   };
 
   const handleSelectDrillStage = (stage: DrillStage) => {
-    startStageQuiz(stage);
+    startStageQuiz(stage, 0, undefined, 'manual');
   };
 
   const handleStartGuidedPractice = () => {
@@ -923,6 +1002,8 @@ export function HanziLabPage({
       window.clearTimeout(stageAdvanceTimerRef.current);
       stageAdvanceTimerRef.current = null;
     }
+    cancelHanziAutoplay();
+    setRecallAutoplayTrigger(null);
     writerRef.current?.cancelQuiz();
     quizActiveRef.current = false;
     setQuizActive(false);
@@ -964,6 +1045,8 @@ export function HanziLabPage({
       window.clearTimeout(stageAdvanceTimerRef.current);
       stageAdvanceTimerRef.current = null;
     }
+    cancelHanziAutoplay();
+    setRecallAutoplayTrigger(null);
     const w = writerRef.current;
     const palette = getCanvasHexPalette(isDark);
     if (w) {
@@ -1089,6 +1172,7 @@ export function HanziLabPage({
             <button
               key={`preview-${word}`}
               type="button"
+              data-recall-replay="true"
               onClick={() => handleSelectPreviewWord(word)}
               aria-pressed={selected}
               lang="zh-Hans"
@@ -1128,6 +1212,7 @@ export function HanziLabPage({
           <IconButton
             label={`Hear ${previewTarget}`}
             variant="secondary"
+            data-recall-replay="true"
             onClick={() => handlePlayWord(previewTarget)}
           >
             <Volume2 className="w-4 h-4 text-[var(--accent-text)]" />
@@ -1197,7 +1282,7 @@ export function HanziLabPage({
             autoCorrect="off"
             spellCheck={false}
             autoComplete="off"
-            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)]"
+            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)]"
           />
           <Button
             type="submit"
@@ -1286,6 +1371,7 @@ export function HanziLabPage({
                         <IconButton
                           label={`Hear saved sentence: ${entry.input}`}
                           variant="quiet"
+                          data-recall-replay="true"
                           onClick={() => handlePlayWord(entry.input)}
                         >
                           <Volume2 className="w-3.5 h-3.5" />
@@ -1646,7 +1732,7 @@ export function HanziLabPage({
                                       ? 'bg-[var(--jade-soft)] text-[var(--jade-text)]'
                                       : chosen
                                         ? 'bg-[var(--danger-soft)] text-[var(--danger-text)]'
-                                        : 'opacity-45 text-[var(--ink-muted)]'
+                                        : 'text-[var(--ink-muted)]'
                                     : 'text-[var(--ink)] hover:bg-[var(--surface-selected)]'
                                 }`}
                               >
@@ -1720,7 +1806,7 @@ export function HanziLabPage({
                                     className={`min-h-[56px] min-w-[56px] px-2 rounded-[12px] border border-[var(--border)] bg-[var(--canvas-paper)] font-hanzi text-4xl font-semibold inline-flex items-center justify-center transition-colors duration-[var(--dur-fast)] ${
                                       hasLessonEntry
                                         ? 'hover:border-[var(--accent)] hover:bg-[var(--surface-selected)] cursor-pointer'
-                                        : 'cursor-default opacity-90'
+                                        : 'cursor-default text-[var(--ink-muted)]'
                                     }`}
                                   >
                                     {ch}
@@ -1860,12 +1946,12 @@ export function HanziLabPage({
                                       ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                                       : picked
                                         ? 'bg-[var(--danger-soft)] border-[var(--danger-fill)] text-[var(--danger-text)]'
-                                        : 'border-[var(--border)] bg-[var(--surface)] opacity-50'
+                                        : 'border-[var(--divider)] bg-[var(--surface)] text-[var(--ink-muted)]'
                                     : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:bg-[var(--surface-selected)]'
                                 }`}
                               >
                                 {r.pinyin}{' '}
-                                <span className="text-xs opacity-75">T{r.tone}</span>
+                                <span className="text-xs">T{r.tone}</span>
                               </button>
                             );
                           })}
@@ -2082,7 +2168,7 @@ export function HanziLabPage({
                         active
                           ? 'bg-[var(--surface-selected)] border-[var(--accent)]'
                           : mastered
-                            ? 'bg-[var(--mastery-gold-soft)]/70 border-[var(--mastery-gold-border)]'
+                            ? 'bg-[var(--mastery-gold-soft)] border-[var(--mastery-gold-border)]'
                             : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--border-strong)]'
                       }`}
                     >
@@ -2243,7 +2329,7 @@ export function HanziLabPage({
                       <div
                         key={`all-${h.isReadingOnly ? 'read-' : ''}${h.char}`}
                         className={`py-3 flex flex-col sm:flex-row sm:items-center gap-3 ${
-                          isSelected ? 'bg-[var(--surface-selected)]/45 -mx-2 px-2 rounded-[10px]' : ''
+                          isSelected ? 'bg-[var(--accent-soft)] -mx-2 px-2 rounded-[10px]' : ''
                         }`}
                       >
                         <button
@@ -2482,6 +2568,7 @@ export function HanziLabPage({
                         <IconButton
                           label={`Hear ${activeItem.char}`}
                           variant="quiet"
+                          data-recall-replay="true"
                           onClick={() => handlePlayWord(activeItem.char)}
                         >
                           <Volume2 className="w-4 h-4 text-[var(--accent-text)]" />
@@ -2492,12 +2579,12 @@ export function HanziLabPage({
                     {/* Reserved square 米字格 drawing surface */}
                     <div
                       ref={canvasBoxRef}
-                      className="relative w-[var(--canvas-desk-size)] max-w-full xl:max-w-[340px] aspect-square shrink-0 rounded-[14px] border border-[var(--border-strong)]/45 bg-[var(--canvas-paper)] overflow-hidden flex items-center justify-center"
+                      className="relative w-[var(--canvas-desk-size)] max-w-full xl:max-w-[340px] aspect-square shrink-0 rounded-[14px] border border-[var(--border-strong)] bg-[var(--canvas-paper)] overflow-hidden flex items-center justify-center"
                     >
                       <svg
                         viewBox="0 0 260 260"
                         aria-hidden="true"
-                        className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
+                        className="absolute inset-0 w-full h-full pointer-events-none"
                       >
                         <line x1="130" y1="0" x2="130" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
                         <line x1="0" y1="130" x2="260" y2="130" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
@@ -2559,10 +2646,10 @@ export function HanziLabPage({
                             aria-pressed={active}
                             className={`min-h-[44px] px-2 rounded-[9px] text-xs leading-tight font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
                               active
-                                ? 'bg-[var(--surface)] text-[var(--accent-text)] shadow-[var(--shadow-subtle)] border border-[var(--border)]'
+                                ? 'bg-[var(--surface-raised)] text-[var(--accent-text)] shadow-[var(--shadow-subtle)] border border-[var(--accent)]'
                                 : done
-                                  ? 'text-[var(--mastery-gold-text)] hover:bg-[var(--surface)]/60 border border-transparent'
-                                  : 'text-[var(--ink-muted)] hover:bg-[var(--surface)]/60 hover:text-[var(--ink)] border border-transparent'
+                                  ? 'text-[var(--jade-text)] hover:bg-[var(--surface)] border border-transparent'
+                                  : 'text-[var(--ink-muted)] hover:bg-[var(--surface)] hover:text-[var(--ink)] border border-transparent'
                             }`}
                           >
                             {done && (
@@ -2744,6 +2831,7 @@ export function HanziLabPage({
                         <IconButton
                           label="Hear character pronunciation"
                           variant="secondary"
+                          data-recall-replay="true"
                           onClick={() => handlePlayWord(activeItem.char)}
                         >
                           <Volume2 className="w-5 h-5 text-[var(--accent-text)]" />
@@ -2801,7 +2889,7 @@ export function HanziLabPage({
                                 title={componentTitle}
                                 className={`min-h-[44px] px-3 py-1.5 rounded-[10px] border text-xs flex items-center gap-2 transition-colors duration-[var(--dur-fast)] cursor-pointer ${
                                   isActive
-                                    ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                                     : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--border-strong)]'
                                 }`}
                               >
@@ -2871,7 +2959,7 @@ export function HanziLabPage({
                             autoCorrect="off"
                             spellCheck={false}
                             autoComplete="off"
-                            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] font-mono text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)]"
+                            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-[10px] border border-[var(--border)] bg-[var(--bg)] font-mono text-base text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)]"
                           />
                           <Button type="submit" variant="secondary" size="sm">
                             Verify

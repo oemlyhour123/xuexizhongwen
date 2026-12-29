@@ -75,15 +75,15 @@ function readCssColor(varName: string, fallback: string): string {
  * so HanziWriter canvases match the active paper/midnight theme without hard-coded palettes.
  */
 export function resolveCanvasPalette(isDark: boolean): ResolvedCanvasPalette {
-  const paper = readCssColor('--canvas-paper', isDark ? '#18222C' : '#FFFEFA');
-  const stroke = readCssColor('--canvas-stroke', isDark ? '#F6F1E8' : '#172433');
-  const outline = readCssColor('--canvas-outline', isDark ? '#586675' : '#B6B7B1');
-  const ghost = readCssColor('--canvas-ghost', isDark ? '#34414C' : '#DCDDD6');
-  const grid = readCssColor('--canvas-grid', isDark ? '#947568' : '#B89B87');
-  const drawing = readCssColor('--canvas-drawing', isDark ? '#7DDDBD' : '#12604D');
-  const radical = readCssColor('--canvas-radical', isDark ? '#FFAA95' : '#AE372C');
-  const phonetic = readCssColor('--canvas-phonetic', isDark ? '#98C7FF' : '#264F86');
-  const dimmed = readCssColor('--canvas-dimmed', isDark ? '#34414C' : '#D0D2CD');
+  const paper = readCssColor('--canvas-paper', isDark ? '#22231F' : '#FFFDF7');
+  const stroke = readCssColor('--canvas-stroke', isDark ? '#F7F1E5' : '#26251F');
+  const outline = readCssColor('--canvas-outline', isDark ? '#807A6B' : '#8E887C');
+  const ghost = readCssColor('--canvas-ghost', isDark ? '#757162' : '#969084');
+  const grid = readCssColor('--canvas-grid', isDark ? '#87715F' : '#9C8877');
+  const drawing = readCssColor('--canvas-drawing', isDark ? '#A6EFC7' : '#0A4030');
+  const radical = readCssColor('--canvas-radical', isDark ? '#FFD6C2' : '#701E13');
+  const phonetic = readCssColor('--canvas-phonetic', isDark ? '#C3DBFF' : '#203964');
+  const dimmed = readCssColor('--canvas-dimmed', isDark ? '#7A756A' : '#938E83');
 
   return {
     paper,
@@ -694,13 +694,13 @@ function StrokeQuizCanvasInner({
       <div className="flex justify-center">
         <div
           ref={canvasBoxRef}
-          className="relative w-full aspect-square rounded-[14px] border border-[var(--border-strong)]/40 bg-[var(--canvas-paper)] overflow-hidden"
+          className="relative w-full aspect-square rounded-[14px] border border-[var(--border-strong)] bg-[var(--canvas-paper)] overflow-hidden"
           style={{ maxWidth: size }}
         >
           <svg
             viewBox="0 0 260 260"
             aria-hidden="true"
-            className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
+            className="absolute inset-0 w-full h-full pointer-events-none"
           >
             <line x1="130" y1="0" x2="130" y2="260" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
             <line x1="0" y1="130" x2="260" y2="130" stroke="var(--canvas-grid)" strokeWidth="1" strokeDasharray="4 4" />
@@ -714,13 +714,13 @@ function StrokeQuizCanvasInner({
           {loadError && (
             <div
               role="alert"
-              className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--canvas-paper)]/95 p-4 text-center text-xs text-[var(--danger-text)]"
+              className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--canvas-paper)] p-4 text-center text-xs text-[var(--danger-text)]"
             >
               {loadError}
             </div>
           )}
           {disabled && !loadError && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--canvas-paper)]/82 text-xs font-semibold text-[var(--ink-muted)]">
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--canvas-paper)] text-xs font-semibold text-[var(--ink-muted)]">
               Paused
             </div>
           )}

@@ -221,7 +221,7 @@ export function renderWordInspectorContent({
 
       {/* 4. Tone sandhi callout */}
       {selected.token.sandhi && (
-        <div className="border-l-2 border-[var(--amber-fill)] bg-[var(--amber-soft)]/70 rounded-r-[10px] px-3 py-2 text-xs text-[var(--amber-text)]">
+        <div className="border-l-2 border-[var(--amber-fill)] bg-[var(--amber-soft)] rounded-r-[10px] px-3 py-2 text-xs text-[var(--amber-text)]">
           <span className="font-semibold">Tone sandhi: </span>
           <span className="font-pinyin">
             {selected.token.pinyin} → {selected.token.sandhi}
@@ -350,7 +350,7 @@ export function renderWordInspectorContent({
                           onClick={() => onToggleOriginChar(o.char)}
                           className={`min-h-[44px] px-2.5 py-1 rounded-[8px] border text-xs font-hanzi cursor-pointer transition-colors ${
                             isExpanded
-                              ? 'bg-[var(--surface-selected)] border-[var(--accent-fill)]/40 text-[var(--accent-text)] font-semibold'
+                              ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
                               : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink-secondary-text)] hover:bg-[var(--surface-muted)]'
                           }`}
                         >
@@ -389,7 +389,7 @@ export function renderWordInspectorContent({
 
         {/* Polyphone evolution */}
         {tokenPolyEvolution && (
-          <div className="border-l-2 border-[var(--amber-fill)] bg-[var(--amber-soft)]/60 rounded-r-[10px] px-3 py-2.5 text-xs text-[var(--amber-text)] flex items-start gap-2 leading-relaxed">
+          <div className="border-l-2 border-[var(--amber-fill)] bg-[var(--amber-soft)] rounded-r-[10px] px-3 py-2.5 text-xs text-[var(--amber-text)] flex items-start gap-2 leading-relaxed">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
               <strong>多音字 Evolution:</strong> {tokenPolyEvolution.summary}

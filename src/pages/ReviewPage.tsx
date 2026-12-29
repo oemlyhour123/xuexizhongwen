@@ -83,6 +83,8 @@ import {
   type EnrollmentOutcome,
   type GlobalReviewSummary,
 } from '../lib/reviewSummary.ts';
+import { isReviewStrokeRecallActive } from '../lib/recallAutoplay.ts';
+import { useRecallAutoplay } from '../lib/useRecallAutoplay.ts';
 import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
 import { extractHanziChars } from '../lib/strokeGrading.ts';
 import type { BookId } from '../types/curriculum.ts';
@@ -184,9 +186,11 @@ export function ReviewPage({
   const [revealed, setRevealed] = useState(false);
   const [selectedToneChoice, setSelectedToneChoice] = useState<string | null>(null);
   const [produceInput, setProduceInput] = useState('');
-  const [produceMode, setProduceMode] = useState<'pinyin' | 'stroke'>(() =>
-    settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin'
-  );
+  const [produceModeState, setProduceModeState] = useState<{
+    cardKey: string | null;
+    mode: 'pinyin' | 'stroke';
+  }>(() => ({ cardKey: null, mode: settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin' }));
+  const [cardOccurrence, setCardOccurrence] = useState(0);
   const [produceCheck, setProduceCheck] = useState<{ ok: boolean; msg: string } | null>(null);
   const [sessionMode, setSessionMode] = useState<SessionMode>(() =>
     initialSessionModeForSetting(settings.reviewStrokeDefault)
@@ -457,6 +461,58 @@ export function ReviewPage({
   const currentRecord = currentEntry?.record;
   const activeTrack: ReviewTrack = currentEntry?.item.track ?? 'recognition';
   const lexeme = currentRecord ? LEXEME_MAP.get(currentRecord.lexemeId) : undefined;
+  const currentHasHanzi = lexeme ? extractHanziChars(lexeme.word).length > 0 : false;
+  const defaultProduceMode: 'pinyin' | 'stroke' =
+    settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin';
+  const currentCardIdentity = currentRecord ? `${currentRecord.lexemeId}::${activeTrack}` : null;
+  const produceMode: 'pinyin' | 'stroke' =
+    produceModeState.cardKey === currentCardIdentity ? produceModeState.mode : defaultProduceMode;
+  const setProduceMode = useCallback(
+    (mode: 'pinyin' | 'stroke') => {
+      setProduceModeState({ cardKey: currentCardIdentity, mode });
+    },
+    [currentCardIdentity]
+  );
+
+  const reviewRecallAutoplayEnabled = isReviewStrokeRecallActive({
+    hasCard: Boolean(currentRecord),
+    hasLexeme: Boolean(lexeme),
+    revealed,
+    hasHanzi: currentHasHanzi,
+    activeTrack,
+    skillStage: currentRecord?.skillStage,
+    produceMode,
+  });
+
+  const reviewRecallOccurrenceKey =
+    reviewRecallAutoplayEnabled && currentRecord && lexeme
+      ? `${currentRecord.lexemeId}::${activeTrack}::${cardOccurrence}::${currentRecord.skillStage}::${produceMode}`
+      : null;
+
+  const {
+    notifyManualPlayback: notifyReviewManualPlayback,
+    cancelPendingAutoplay: cancelReviewAutoplay,
+  } = useRecallAutoplay({
+    enabled: reviewRecallAutoplayEnabled,
+    occurrenceKey: reviewRecallOccurrenceKey,
+    ignoreRetryKeys: ['r'],
+    play: (onBlocked) => {
+      if (!lexeme) return;
+      void playMandarinAudio({
+        text: lexeme.word,
+        voice: settings.voiceGender,
+        silentOnAutoplayBlock: true,
+        onAutoplayBlocked: onBlocked,
+      });
+    },
+  });
+
+  const playManualReviewAudio = useCallback(() => {
+    if (!lexeme) return;
+    notifyReviewManualPlayback();
+    void playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+  }, [lexeme, notifyReviewManualPlayback, settings.voiceGender]);
+
   const now = useMemo(
     () => new Date(clockNowMs),
     [currentRecord?.lexemeId, activeTrack, revealed, clockNowMs]
@@ -502,7 +558,10 @@ export function ReviewPage({
     setGradeError(null);
     setReplaySignal(0);
     focusAnswerOnRevealRef.current = false;
-    setProduceMode(settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin');
+    setProduceModeState({
+      cardKey: currentCardIdentity,
+      mode: settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin',
+    });
     cardStartRef.current = Date.now();
     stopAllAudio();
 
@@ -518,7 +577,7 @@ export function ReviewPage({
         silentOnAutoplayBlock: true,
       });
     }
-  }, [currentRecord?.lexemeId, activeTrack, settings.reviewStrokeDefault]);
+  }, [currentRecord?.lexemeId, currentCardIdentity, activeTrack, settings.reviewStrokeDefault]);
 
   // Move focus cleanly to revealed answer when learner triggers reveal
   useEffect(() => {
@@ -532,17 +591,19 @@ export function ReviewPage({
 
   const revealAnswer = useCallback(
     (playAudio = true, moveFocus = true) => {
+      cancelReviewAutoplay();
       if (moveFocus) focusAnswerOnRevealRef.current = true;
       setRevealed(true);
       if (playAudio && lexeme) {
         playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
       }
     },
-    [lexeme, settings.voiceGender]
+    [cancelReviewAutoplay, lexeme, settings.voiceGender]
   );
 
   const handleStrokeComplete = useCallback(
     (summary: StrokeQuizSummary) => {
+      cancelReviewAutoplay();
       setStrokeSummary(summary);
       focusAnswerOnRevealRef.current = true;
       setRevealed(true);
@@ -554,7 +615,7 @@ export function ReviewPage({
         });
       }
     },
-    [lexeme, settings.voiceGender]
+    [cancelReviewAutoplay, lexeme, settings.voiceGender]
   );
 
   const handleScratchpadComplete = useCallback(
@@ -596,6 +657,8 @@ export function ReviewPage({
   const handleSessionMode = useCallback(
     (next: SessionMode) => {
       if (next === sessionMode) return;
+      cancelReviewAutoplay();
+      setCardOccurrence((c) => c + 1);
       setSessionMode(next);
       setRevealed(false);
       setStrokeSummary(null);
@@ -607,12 +670,13 @@ export function ReviewPage({
       stopAllAudio();
       rebuildSession(next, new Date());
     },
-    [sessionMode, rebuildSession]
+    [cancelReviewAutoplay, sessionMode, rebuildSession]
   );
 
   const handleGrade = useCallback(
     async (grade: Grade) => {
       if (!currentEntry || !currentRecord || !lexeme || gradingRef.current) return;
+      cancelReviewAutoplay();
       gradingRef.current = true;
       setIsGrading(true);
       setGradeError(null);
@@ -632,6 +696,7 @@ export function ReviewPage({
           elapsedSec,
           grade
         );
+        setCardOccurrence((c) => c + 1);
         setSession((prev) => advanceReviewSession(prev, currentEntry.item, updated, nowDate));
         setClockNowMs(nowDate.getTime());
         onRefreshData();
@@ -646,10 +711,9 @@ export function ReviewPage({
         setIsGrading(false);
       }
     },
-    [currentEntry, currentRecord, activeTrack, lexeme, settings.desiredRetention, onRefreshData]
+    [cancelReviewAutoplay, currentEntry, currentRecord, activeTrack, lexeme, settings.desiredRetention, onRefreshData]
   );
 
-  const currentHasHanzi = lexeme ? extractHanziChars(lexeme.word).length > 0 : false;
   const strokeFeatureEnabled = settings.reviewStrokeDefault !== 'off';
   const showSideStrokePad =
     isXlViewport &&
@@ -676,7 +740,7 @@ export function ReviewPage({
           revealAnswer(true, true);
         }
       } else if (e.key.toLowerCase() === 'r') {
-        if (lexeme) playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+        playManualReviewAudio();
       } else if (e.key.toLowerCase() === 'p') {
         onUpdateSettings({
           pinyinMode: settings.pinyinMode === 'off' ? 'textbook' : 'off',
@@ -712,7 +776,7 @@ export function ReviewPage({
     lexeme,
     revealed,
     settings.pinyinMode,
-    settings.voiceGender,
+    playManualReviewAudio,
     revealAnswer,
     handleGrade,
     onUpdateSettings,
@@ -1158,7 +1222,7 @@ export function ReviewPage({
               }
               className={
                 settings.reviewShowVisuals
-                  ? 'text-[var(--accent-text)] bg-[var(--accent-soft)]/70 hover:bg-[var(--accent-soft)]'
+                  ? 'text-[var(--accent-text)] bg-[var(--accent-soft)] hover:bg-[var(--surface-selected)]'
                   : 'text-[var(--ink-muted)]'
               }
             >
@@ -1201,7 +1265,7 @@ export function ReviewPage({
           value={progress.completed}
           max={sessionTotal}
           size="normal"
-          colorVar={activeTrack === 'writing' ? '--seal-fill' : '--accent-fill'}
+          colorVar="--accent-fill"
         />
 
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -1220,7 +1284,7 @@ export function ReviewPage({
             <span
               className={`text-xs font-medium ${
                 activeTrack === 'writing'
-                  ? 'text-[var(--seal-text)]'
+                  ? 'text-[var(--accent-text)]'
                   : 'text-[var(--ink-muted)]'
               }`}
             >
@@ -1288,10 +1352,9 @@ export function ReviewPage({
                 <Button
                   variant="secondary"
                   size="sm"
+                  data-recall-replay="true"
                   leadingIcon={<Volume2 className="w-4 h-4" />}
-                  onClick={() =>
-                    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
-                  }
+                  onClick={playManualReviewAudio}
                 >
                   Listen
                 </Button>
@@ -1357,7 +1420,7 @@ export function ReviewPage({
                             ? 'bg-[var(--jade-soft)] border-[var(--jade)] text-[var(--jade-text)]'
                             : chosen
                               ? 'bg-[var(--danger-soft)] border-[var(--danger)] text-[var(--danger-text)]'
-                              : 'border-[var(--divider)] text-[var(--ink-muted)] opacity-55'
+                              : 'border-[var(--divider)] text-[var(--ink-muted)]'
                           : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]'
                       }`}
                     >
@@ -1419,10 +1482,9 @@ export function ReviewPage({
                   <Button
                     variant="secondary"
                     size="sm"
+                    data-recall-replay="true"
                     leadingIcon={<Volume2 className="w-4 h-4" />}
-                    onClick={() =>
-                      playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
-                    }
+                    onClick={playManualReviewAudio}
                   >
                     Audio Prompt
                   </Button>
@@ -1524,7 +1586,7 @@ export function ReviewPage({
           {activeTrack === 'writing' && (
             <div className="space-y-5">
               <div className="text-center space-y-3 py-1">
-                <div className="text-xs font-medium text-[var(--seal-text)] tracking-[0.02em]">
+                <div className="text-xs font-medium text-[var(--accent-text)] tracking-[0.02em]">
                   Writing recall · <span lang="zh-Hans">书写</span>
                 </div>
                 <div className="text-2xl font-semibold text-[var(--ink)]">{lexeme.gloss}</div>
@@ -1532,10 +1594,9 @@ export function ReviewPage({
                   <Button
                     variant="secondary"
                     size="sm"
+                    data-recall-replay="true"
                     leadingIcon={<Volume2 className="w-4 h-4" />}
-                    onClick={() =>
-                      playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
-                    }
+                    onClick={playManualReviewAudio}
                   >
                     Audio Prompt
                   </Button>
@@ -1577,7 +1638,7 @@ export function ReviewPage({
                   onClick={() => setScratchpadOpen((v) => !v)}
                   className={
                     scratchpadOpen
-                      ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] hover:bg-[var(--seal-soft)]'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--surface-selected)]'
                       : 'text-[var(--ink-muted)]'
                   }
                 >
@@ -1585,7 +1646,7 @@ export function ReviewPage({
                     'Hide Write Drawer'
                   ) : (
                     <>
-                      <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                      <span className="hidden fine-pointer:inline font-mono text-xs mr-1">
                         [W]
                       </span>
                       Write Characters
@@ -1657,9 +1718,8 @@ export function ReviewPage({
                   <IconButton
                     label="Replay audio"
                     variant="secondary"
-                    onClick={() =>
-                      playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
-                    }
+                    data-recall-replay="true"
+                    onClick={playManualReviewAudio}
                   >
                     <Volume2 className="w-4 h-4" />
                   </IconButton>
@@ -1690,7 +1750,7 @@ export function ReviewPage({
               )}
 
               {lexeme.exampleSentence && (
-                <div className="rounded-[14px] border border-[var(--divider)] bg-[var(--surface-muted)]/55 p-4 max-w-md mx-auto text-left">
+                <div className="rounded-[14px] border border-[var(--divider)] bg-[var(--surface-muted)] p-4 max-w-md mx-auto text-left">
                   <InteractiveSentence
                     sentence={lexeme.exampleSentence}
                     targetWord={lexeme.word}
@@ -1710,7 +1770,7 @@ export function ReviewPage({
               )}
 
               {pinnedZaoju && (
-                <div className="border-l-[3px] border-[var(--amber-fill)] bg-[var(--amber-soft)]/55 rounded-r-[12px] p-3.5 max-w-md mx-auto flex items-start justify-between gap-2.5 text-left">
+                <div className="border-l-[3px] border-[var(--amber-fill)] bg-[var(--amber-soft)] rounded-r-[12px] p-3.5 max-w-md mx-auto flex items-start justify-between gap-2.5 text-left">
                   <div className="min-w-0 space-y-1">
                     <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--amber-text)]">
                       <Bookmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -1766,7 +1826,7 @@ export function ReviewPage({
                       size="sm"
                       leadingIcon={<Play className="w-3.5 h-3.5" />}
                       onClick={() => setReplaySignal((n) => n + 1)}
-                      className="border-[var(--seal)]/50 text-[var(--seal-text)] bg-[var(--seal-soft)] hover:border-[var(--seal)] hover:bg-[var(--seal-soft)]/85"
+                      className="border-[var(--accent)] text-[var(--accent-text)] bg-[var(--accent-soft)] hover:bg-[var(--surface-selected)]"
                     >
                       Guided Stroke Replay (10s)
                     </Button>
@@ -1785,9 +1845,9 @@ export function ReviewPage({
                     onClick={() => setScratchpadOpen((v) => !v)}
                     className={
                       scratchpadOpen
-                        ? 'border-[var(--seal)] bg-[var(--seal-soft)] text-[var(--seal-text)]'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                         : currentRecord.lapses > 0
-                          ? 'border-[var(--seal)]/55 text-[var(--seal-text)] bg-[var(--seal-soft)]/60 hover:bg-[var(--seal-soft)]'
+                          ? 'border-[var(--amber)] text-[var(--amber-text)] bg-[var(--amber-soft)] hover:bg-[var(--surface-muted)]'
                           : ''
                     }
                   >
@@ -1795,14 +1855,14 @@ export function ReviewPage({
                       'Hide Write Characters Drawer'
                     ) : currentRecord.lapses > 0 ? (
                       <>
-                        <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                        <span className="hidden fine-pointer:inline font-mono text-xs mr-1">
                           [W]
                         </span>
                         Write Characters — Reinforce Lapsed Item
                       </>
                     ) : (
                       <>
-                        <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                        <span className="hidden fine-pointer:inline font-mono text-xs mr-1">
                           [W]
                         </span>
                         Write Characters
@@ -1895,7 +1955,7 @@ export function ReviewPage({
                     leadingIcon={<Pencil className="w-4 h-4" />}
                     onClick={() => setSideGuidedRevealed(true)}
                   >
-                    <span className="hidden fine-pointer:inline font-mono text-xs mr-1 opacity-75">
+                    <span className="hidden fine-pointer:inline font-mono text-xs mr-1">
                       [W]
                     </span>
                     Open Guided Stroke Pad

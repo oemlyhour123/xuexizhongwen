@@ -94,7 +94,7 @@ export function SegmentedControl<T extends string>({
                 fullWidth ? 'flex-1' : ''
               } ${
                 active
-                  ? 'border-[var(--accent-fill)] text-[var(--accent-text)] font-semibold'
+                  ? 'border-[var(--accent)] text-[var(--accent-text)] font-semibold'
                   : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
               }`}
             >
@@ -137,7 +137,7 @@ export function SegmentedControl<T extends string>({
               fullWidth ? 'flex-1' : ''
             } ${
               active
-                ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold border border-[var(--border)] shadow-[var(--shadow-subtle)]'
+                ? 'bg-[var(--surface-raised)] text-[var(--accent-text)] font-semibold border border-[var(--accent)] shadow-[var(--shadow-subtle)]'
                 : 'text-[var(--ink-muted)] border border-transparent hover:text-[var(--ink)] font-medium'
             }`}
           >

@@ -46,7 +46,7 @@ export function MobileHeader({
   return (
     <header
       ref={headerRef}
-      className="shell-desktop:hidden sticky top-0 z-[var(--z-shell)] pt-safe pb-2.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] bg-[var(--glass-bg-strong)] backdrop-blur-xl backdrop-saturate-[180%] border-b border-[var(--divider)] flex items-center justify-between gap-2"
+      className="shell-desktop:hidden sticky top-0 z-[var(--z-shell)] pt-safe pb-2.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] bg-[var(--glass-bg-strong)] backdrop-blur-xl backdrop-saturate-[115%] border-b border-[var(--divider)] flex items-center justify-between gap-2"
     >
       <div className="flex items-center gap-2 min-w-0 flex-1">
         <div
@@ -64,12 +64,7 @@ export function MobileHeader({
             type="button"
             onClick={onOpenBookChooser}
             aria-label={`Switch textbook (currently ${volumeMeta.titleEn})`}
-            style={{
-              borderColor: `var(${volumeMeta.accentVar})`,
-              backgroundColor: `var(${volumeMeta.softVar})`,
-              color: `var(${volumeMeta.textVar})`,
-            }}
-            className="min-h-[44px] px-2.5 inline-flex items-center gap-1.5 rounded-full border text-xs font-semibold leading-none whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="min-h-[44px] px-2.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] text-xs font-semibold leading-none whitespace-nowrap cursor-pointer hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
             <span
               aria-hidden="true"

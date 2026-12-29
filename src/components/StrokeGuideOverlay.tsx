@@ -73,7 +73,7 @@ export function StrokeGuideOverlay({
           <path
             d="M -4.5 0 L 4.5 0 M 1 -3.5 L 4.5 0 L 1 3.5"
             fill="none"
-            stroke="#FFFFFF"
+            stroke="var(--ink-on-fill)"
             strokeWidth={2}
             strokeLinecap="round"
             strokeLinejoin="round"

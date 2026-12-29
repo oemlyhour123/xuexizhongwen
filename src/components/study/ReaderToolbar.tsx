@@ -166,7 +166,7 @@ export function ReaderToolbar({
             onClick={onToggleTranslations}
             className={`min-h-[44px] min-w-[44px] px-2.5 rounded-[10px] inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer border transition-[background-color,border-color,color] duration-[var(--dur-fast)] ${
               showAllTranslations
-                ? 'border-[var(--accent-fill)]/35 bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[var(--border-strong)]'
             }`}
           >
@@ -185,7 +185,7 @@ export function ReaderToolbar({
               onClick={onToggleAa}
               className={`min-h-[44px] min-w-[44px] px-3 rounded-[10px] border text-sm font-semibold font-songti cursor-pointer inline-flex items-center justify-center transition-[background-color,border-color,color] duration-[var(--dur-fast)] ${
                 aaOpen
-                  ? 'border-[var(--accent-fill)]/35 bg-[var(--surface-selected)] text-[var(--accent-text)]'
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                   : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--border-strong)]'
               }`}
             >

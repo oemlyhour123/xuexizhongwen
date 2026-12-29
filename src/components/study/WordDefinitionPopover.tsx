@@ -11,7 +11,11 @@ import {
 import { createPortal } from 'react-dom';
 import { LEXEME_MAP, HANZI_BY_CHAR } from '../../data/curriculum.ts';
 import type { SegmentedWord } from '../../lib/chineseSegmenter.ts';
-import { playMandarinAudio, type VoiceGender } from '../../lib/audio.ts';
+import {
+  canUseBundledCharacterClip,
+  playMandarinAudio,
+  type VoiceGender,
+} from '../../lib/audio.ts';
 import { enrollLexemeIfMissing } from '../../lib/db.ts';
 import type { StudyRecord } from '../../lib/fsrs.ts';
 import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
@@ -140,11 +144,15 @@ export function WordDefinitionPopover({
     void playMandarinAudio({
       text: segment.text,
       voice: voiceGender,
-      lessonCharacter: /^\p{Script=Han}$/u.test(segment.text),
+      expectedPinyin: segment.pinyin,
+      lessonCharacter: canUseBundledCharacterClip(segment.text, {
+        lessonCharacter: true,
+        expectedPinyin: segment.pinyin,
+      }),
     }).catch(() => {
       setNotice('Pronunciation audio is unavailable right now.');
     });
-  }, [segment.text, voiceGender]);
+  }, [segment.pinyin, segment.text, voiceGender]);
 
   const handleEnroll = useCallback(async () => {
     if (busy || missingTargetIds.length === 0) return;

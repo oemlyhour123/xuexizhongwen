@@ -99,7 +99,7 @@ export function ConfirmAction({
           {description}
         </p>
         {details && (
-          <div className="rounded-[12px] bg-[var(--surface-muted)]/60 border border-[var(--divider)] p-3.5 text-[0.8125rem] space-y-1.5 text-[var(--ink)]">
+          <div className="rounded-[12px] bg-[var(--surface-muted)] border border-[var(--divider)] p-3.5 text-[0.8125rem] space-y-1.5 text-[var(--ink)]">
             {details}
           </div>
         )}

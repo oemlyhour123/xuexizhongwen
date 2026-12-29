@@ -1829,7 +1829,7 @@ export function App() {
               </p>
             </div>
           </div>
-          <p className="text-xs font-mono text-[var(--danger-text)] bg-[var(--surface-muted)]/60 border border-[var(--divider)] rounded-[12px] p-3 break-words">
+          <p className="text-xs font-mono text-[var(--danger-text)] bg-[var(--surface-muted)] border border-[var(--divider)] rounded-[12px] p-3 break-words">
             {startupError}
           </p>
           <button

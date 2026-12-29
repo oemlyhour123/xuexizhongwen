@@ -60,6 +60,7 @@ import {
 import {
   createShadowingRecorder,
   playMandarinAudio,
+  preparePlaybackAudioElement,
   stopAllAudio,
   type AudioProgressInfo,
   type ShadowingRecorder,
@@ -341,6 +342,7 @@ export function ReaderPage({
 
   // Shadowing local recorder state
   const recorderRef = useRef<ShadowingRecorder | null>(null);
+  const recordSeqRef = useRef(0);
   const [recordingForId, setRecordingForId] = useState<string | null>(null);
   const [recordedUrls, setRecordedUrls] = useState<Record<string, string>>({});
   const [playingRecordedId, setPlayingRecordedId] = useState<string | null>(null);
@@ -412,6 +414,7 @@ export function ReaderPage({
 
   useEffect(() => {
     recorderRef.current = createShadowingRecorder((reason) => {
+      recordSeqRef.current += 1;
       setRecordingForId(null);
       setAudioNotice(reason);
     });
@@ -424,6 +427,7 @@ export function ReaderPage({
       loopActiveRef.current = null;
       asrRunRef.current += 1;
       recognizerRef.current?.abort();
+      recordSeqRef.current += 1;
       recorderRef.current?.cancel();
       Object.values(recordedUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
       recordedUrlsRef.current = {};
@@ -506,6 +510,7 @@ export function ReaderPage({
     asrRunRef.current += 1;
     recognizerRef.current?.abort();
     setListeningForId(null);
+    recordSeqRef.current += 1;
     recorderRef.current?.cancel();
     setRecordingForId(null);
   }, [lessonId, register, selectedPoemId, forceProseOnLesson7]);
@@ -857,8 +862,12 @@ export function ReaderPage({
     }
 
     if (recordingForId === sentenceId) {
+      const myStopSeq = recordSeqRef.current + 1;
+      recordSeqRef.current = myStopSeq;
       const result = await rec.stop();
-      setRecordingForId(null);
+      if (recordSeqRef.current === myStopSeq) {
+        setRecordingForId(null);
+      }
       if (result) {
         const oldUrl = recordedUrlsRef.current[sentenceId];
         if (oldUrl) URL.revokeObjectURL(oldUrl);
@@ -891,15 +900,24 @@ export function ReaderPage({
       return;
     }
 
+    const myRecordSeq = recordSeqRef.current + 1;
+    recordSeqRef.current = myRecordSeq;
     try {
       stopPlayback();
       asrRunRef.current += 1;
       recognizerRef.current?.abort();
       setListeningForId(null);
       setRecordingForId(sentenceId);
-      await rec.start();
+      const started = await rec.start();
+      if (!started || recordSeqRef.current !== myRecordSeq) {
+        if (recordSeqRef.current === myRecordSeq) {
+          setRecordingForId((cur) => (cur === sentenceId ? null : cur));
+        }
+        return;
+      }
     } catch (err) {
-      setRecordingForId(null);
+      if (recordSeqRef.current !== myRecordSeq) return;
+      setRecordingForId((cur) => (cur === sentenceId ? null : cur));
       setAudioNotice(err instanceof Error ? err.message : 'Microphone permission denied.');
     }
   };
@@ -989,6 +1007,7 @@ export function ReaderPage({
 
   const playSessionRecording = (sentenceId: string, url: string) => {
     const audio = new Audio(url);
+    preparePlaybackAudioElement(audio);
     setPlayingRecordedId(sentenceId);
     const cleanup = () => setPlayingRecordedId((cur) => (cur === sentenceId ? null : cur));
     audio.onended = cleanup;
@@ -999,6 +1018,7 @@ export function ReaderPage({
   const playClipBlob = (clip: ShadowingClipRecord) => {
     const url = URL.createObjectURL(clip.blob);
     const audio = new Audio(url);
+    preparePlaybackAudioElement(audio);
     if (clip.id !== undefined) setPlayingClipId(clip.id);
     const cleanup = () => {
       URL.revokeObjectURL(url);
@@ -1384,7 +1404,7 @@ export function ReaderPage({
                   m.id === 'textbook' ? 'col-span-2' : ''
                 } ${
                   active
-                    ? 'bg-[var(--surface-selected)] border-[var(--accent-fill)]/40 text-[var(--accent-text)] font-semibold'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
                     : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink-secondary-text)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)]'
                 }`}
               >
@@ -1400,7 +1420,7 @@ export function ReaderPage({
           onClick={() => onUpdateSettings({ toneColors: !settings.toneColors })}
           className={`min-h-[44px] w-full flex items-center justify-between px-3 rounded-[10px] border text-xs font-medium cursor-pointer transition-colors ${
             settings.toneColors
-              ? 'bg-[var(--surface-selected)] border-[var(--accent-fill)]/40 text-[var(--accent-text)] font-semibold'
+              ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
               : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)]'
           }`}
         >
@@ -1846,10 +1866,6 @@ export function ReaderPage({
                                   sentenceInlineRef.current[s.id] = el;
                                 }}
                                 className={`rounded-[8px] transition-colors ${
-                                  isPlaying
-                                    ? 'bg-[var(--accent-soft)]/35 box-decoration-clone'
-                                    : ''
-                                } ${
                                   register === 'dialogue' || register === 'adult'
                                     ? 'flex items-baseline gap-2 flex-wrap sm:flex-nowrap'
                                     : 'inline'
@@ -1937,8 +1953,8 @@ export function ReaderPage({
                                         }
                                         className={`group relative inline-flex flex-col items-center align-bottom reader-token-hit min-w-[32px] min-h-[44px] justify-end px-[3px] rounded-[6px] cursor-pointer transition-colors leading-none ${
                                           isSelected
-                                            ? 'bg-[var(--surface-selected)] ring-1 ring-[var(--accent-fill)]/45'
-                                            : 'hover:bg-[var(--surface-muted)]/75'
+                                            ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
+                                            : 'hover:bg-[var(--surface-muted)]'
                                         }`}
                                       >
                                         {(showPy || isSelected) && (
@@ -1957,7 +1973,7 @@ export function ReaderPage({
                                             tok.sandhi
                                               ? 'underline decoration-dotted decoration-[var(--accent-fill)] underline-offset-4'
                                               : isNewWord
-                                                ? 'underline decoration-[var(--ink-muted)]/35 decoration-1 underline-offset-4'
+                                                ? 'underline decoration-[var(--ink-muted)] decoration-1 underline-offset-4'
                                                 : ''
                                           }`}
                                         >
@@ -2039,7 +2055,7 @@ export function ReaderPage({
                                         aria-pressed={listeningForId === s.id}
                                         className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-[8px] font-medium cursor-pointer transition-colors ${
                                           listeningForId === s.id
-                                            ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold'
+                                            ? 'bg-[var(--danger-soft)] text-[var(--danger-text)] font-semibold'
                                             : 'hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                                         }`}
                                       >
@@ -2174,9 +2190,9 @@ export function ReaderPage({
                       onClick={() => setActiveSentenceId(s.id)}
                       className={`group/sentence px-4 sm:px-6 py-5 transition-colors ${
                         isPlaying
-                          ? 'bg-[var(--accent-soft)]/35'
+                          ? ''
                           : isActive
-                            ? 'bg-[var(--surface-muted)]/35'
+                            ? 'bg-[var(--surface-muted)]'
                             : ''
                       }`}
                     >
@@ -2261,8 +2277,8 @@ export function ReaderPage({
                                   }
                                   className={`group relative z-[1] inline-flex flex-col items-center min-w-[44px] min-h-[44px] justify-center px-1 py-0.5 rounded-[8px] cursor-pointer transition-colors ${
                                     isSelected
-                                      ? 'bg-[var(--surface-selected)] ring-1 ring-[var(--accent-fill)]/45'
-                                      : 'hover:bg-[var(--surface-muted)]/75'
+                                      ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
+                                      : 'hover:bg-[var(--surface-muted)]'
                                   }`}
                                 >
                                   <ToneColoredPinyin
@@ -2273,7 +2289,7 @@ export function ReaderPage({
                                     className={`text-[0.6875rem] leading-none mb-1 min-h-[13px] ${
                                       showPy || isSelected
                                         ? 'opacity-100'
-                                        : 'opacity-0 group-hover:opacity-75 group-focus-visible:opacity-100'
+                                        : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
                                     } ${settings.toneColors ? '' : 'text-[var(--ink-muted)]'}`}
                                   />
                                   <span
@@ -2281,7 +2297,7 @@ export function ReaderPage({
                                       tok.sandhi
                                         ? 'underline decoration-dotted decoration-[var(--accent-fill)] underline-offset-4'
                                         : isNewWord
-                                          ? 'underline decoration-[var(--ink-muted)]/40 decoration-1 underline-offset-4'
+                                          ? 'underline decoration-[var(--ink-muted)] decoration-1 underline-offset-4'
                                           : ''
                                     }`}
                                   >
@@ -2329,7 +2345,7 @@ export function ReaderPage({
                                   listeningForId === s.id ||
                                   recordedAudio
                                     ? 'opacity-100'
-                                    : 'opacity-80 sm:opacity-0 sm:group-hover/sentence:opacity-100 sm:group-focus-within/sentence:opacity-100'
+                                    : 'opacity-100 sm:opacity-0 sm:group-hover/sentence:opacity-100 sm:group-focus-within/sentence:opacity-100'
                                 }`}
                               >
                                 <button
@@ -2357,7 +2373,7 @@ export function ReaderPage({
                                   aria-pressed={recordingForId === s.id}
                                   className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-[8px] font-medium cursor-pointer transition-colors ${
                                     recordingForId === s.id
-                                      ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold'
+                                      ? 'bg-[var(--danger-soft)] text-[var(--danger-text)] font-semibold'
                                       : 'hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                                   }`}
                                 >
@@ -2374,7 +2390,7 @@ export function ReaderPage({
                                     aria-pressed={listeningForId === s.id}
                                     className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-[8px] font-medium cursor-pointer transition-colors ${
                                       listeningForId === s.id
-                                        ? 'bg-[var(--seal-soft)] text-[var(--seal-text)] font-semibold'
+                                        ? 'bg-[var(--danger-soft)] text-[var(--danger-text)] font-semibold'
                                         : 'hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]'
                                     }`}
                                   >
@@ -2764,7 +2780,7 @@ export function ReaderPage({
                                     <button
                                       type="button"
                                       onClick={() => void handleEnrollLexeme(lexId)}
-                                      className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-[8px] bg-[var(--surface-selected)] text-[var(--accent-text)] text-xs font-semibold cursor-pointer hover:brightness-95"
+                                      className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-[8px] bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)] text-xs font-semibold cursor-pointer hover:bg-[var(--surface-muted)] transition-colors"
                                     >
                                       <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                                       <span>Add</span>
@@ -2861,7 +2877,7 @@ export function ReaderPage({
                                     <button
                                       type="button"
                                       onClick={() => void handleEnrollLexeme(v.id)}
-                                      className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-[8px] bg-[var(--surface-selected)] text-[var(--accent-text)] text-xs font-semibold cursor-pointer hover:brightness-95"
+                                      className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-[8px] bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)] text-xs font-semibold cursor-pointer hover:bg-[var(--surface-muted)] transition-colors"
                                     >
                                       <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                                       <span>Add</span>
@@ -3007,7 +3023,7 @@ export function ReaderPage({
                                 key={ch}
                                 type="button"
                                 onClick={() => void playMandarinAudio({ text: ch, voice, rate })}
-                                className="min-h-[44px] px-3 rounded-[10px] bg-[var(--amber-soft)] text-sm font-hanzi font-semibold text-[var(--amber-text)] inline-flex items-center gap-1.5 cursor-pointer hover:brightness-95 transition-colors"
+                                className="min-h-[44px] px-3 rounded-[10px] bg-[var(--amber-soft)] border border-transparent hover:border-[var(--amber)] text-sm font-hanzi font-semibold text-[var(--amber-text)] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                                 aria-label={`Hear pronunciation of ${ch}`}
                               >
                                 <span>{formatScript(ch, scriptMode)}</span>
@@ -3166,7 +3182,7 @@ export function ReaderPage({
                             type="button"
                             onClick={() => onOpenInHanziLab(h.char, lesson.id)}
                             aria-label={`Open ${h.char} in Hanzi Lab`}
-                            className="w-full min-h-[44px] flex items-center gap-2.5 py-1.5 text-left rounded-[8px] hover:bg-[var(--surface-muted)]/60 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                            className="w-full min-h-[44px] flex items-center gap-2.5 py-1.5 text-left rounded-[8px] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                           >
                             <span
                               lang="zh-Hans"
@@ -3208,7 +3224,7 @@ export function ReaderPage({
                               ? onOpenInHanziLab(target.char, target.lessonId)
                               : void playMandarinAudio({ text: v.word, voice, rate })}
                             aria-label={target ? `Open ${target.char} from ${v.word} in Hanzi Lab` : `Listen to ${v.word}`}
-                            className="w-full min-h-[44px] flex items-center gap-2.5 py-1.5 text-left rounded-[8px] hover:bg-[var(--surface-muted)]/60 transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                            className="w-full min-h-[44px] flex items-center gap-2.5 py-1.5 text-left rounded-[8px] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                           >
                             <span
                               lang="zh-Hans"

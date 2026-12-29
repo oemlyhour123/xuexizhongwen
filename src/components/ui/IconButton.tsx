@@ -30,7 +30,7 @@ export function IconButton({
   ...rest
 }: IconButtonProps) {
   const activeClasses = active
-    ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] border-[var(--accent)]/35'
+    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]'
     : VARIANT_CLASSES[variant];
 
   return (

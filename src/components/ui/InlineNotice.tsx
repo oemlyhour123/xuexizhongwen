@@ -22,26 +22,26 @@ const TONE_STYLES: Record<
   }
 > = {
   info: {
-    wrapper: 'bg-[var(--accent-soft)]/60',
-    rule: 'border-[var(--accent-fill)]',
+    wrapper: 'bg-[var(--accent-soft)]',
+    rule: 'border-[var(--accent)]',
     text: 'text-[var(--accent-text)]',
     icon: Info,
   },
   success: {
-    wrapper: 'bg-[var(--jade-soft)]/70',
-    rule: 'border-[var(--jade-fill)]',
+    wrapper: 'bg-[var(--jade-soft)]',
+    rule: 'border-[var(--jade)]',
     text: 'text-[var(--jade-text)]',
     icon: CheckCircle2,
   },
   warning: {
-    wrapper: 'bg-[var(--amber-soft)]/80',
-    rule: 'border-[var(--amber-fill)]',
+    wrapper: 'bg-[var(--amber-soft)]',
+    rule: 'border-[var(--amber)]',
     text: 'text-[var(--amber-text)]',
     icon: AlertTriangle,
   },
   danger: {
-    wrapper: 'bg-[var(--danger-soft)]/80',
-    rule: 'border-[var(--danger-fill)]',
+    wrapper: 'bg-[var(--danger-soft)]',
+    rule: 'border-[var(--danger)]',
     text: 'text-[var(--danger-text)]',
     icon: AlertCircle,
   },

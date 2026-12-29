@@ -17,44 +17,49 @@ const RATING_OPTIONS: Array<{
   grade: Grade;
   keyHint: string;
   label: string;
-  buttonClass: string;
+  baseClass: string;
+  suggestedClass: string;
   badgeClass: string;
 }> = [
   {
     grade: Rating.Again,
     keyHint: '1',
     label: 'Again',
-    buttonClass:
-      'border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger-text)] hover:border-[var(--danger)]/75 hover:bg-[var(--danger-soft)]/80',
+    baseClass:
+      'border-[var(--border)] bg-[var(--surface)] text-[var(--danger-text)] hover:border-[var(--danger)] hover:bg-[var(--surface-muted)]',
+    suggestedClass: 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger-text)]',
     badgeClass:
-      'bg-[var(--surface)]/90 text-[var(--danger-text)] border border-[var(--danger)]/30',
+      'bg-[var(--surface)] text-[var(--danger-text)] border border-[var(--danger)]',
   },
   {
     grade: Rating.Hard,
     keyHint: '2',
     label: 'Hard',
-    buttonClass:
-      'border-[var(--amber)]/40 bg-[var(--amber-soft)] text-[var(--amber-text)] hover:border-[var(--amber)]/75 hover:bg-[var(--amber-soft)]/80',
+    baseClass:
+      'border-[var(--border)] bg-[var(--surface)] text-[var(--amber-text)] hover:border-[var(--amber)] hover:bg-[var(--surface-muted)]',
+    suggestedClass: 'border-[var(--amber)] bg-[var(--amber-soft)] text-[var(--amber-text)]',
     badgeClass:
-      'bg-[var(--surface)]/90 text-[var(--amber-text)] border border-[var(--amber)]/30',
+      'bg-[var(--surface)] text-[var(--amber-text)] border border-[var(--amber)]',
   },
   {
     grade: Rating.Good,
     keyHint: '3',
     label: 'Good',
-    buttonClass:
-      'border-[var(--accent-fill)] bg-[var(--accent-fill)] text-[var(--ink-on-fill)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-pressed)]',
+    baseClass:
+      'border-[var(--border)] bg-[var(--surface)] text-[var(--accent-text)] hover:border-[var(--accent)] hover:bg-[var(--surface-muted)]',
+    suggestedClass: 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]',
     badgeClass:
-      'bg-white/20 text-[var(--ink-on-fill)] border border-white/25',
+      'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--accent)]',
   },
   {
     grade: Rating.Easy,
     keyHint: '4',
     label: 'Easy',
-    buttonClass:
-      'border-[var(--jade)]/40 bg-[var(--jade-soft)] text-[var(--jade-text)] hover:border-[var(--jade)]/75 hover:bg-[var(--jade-soft)]/80',
+    baseClass:
+      'border-[var(--border)] bg-[var(--surface)] text-[var(--jade-text)] hover:border-[var(--jade)] hover:bg-[var(--surface-muted)]',
+    suggestedClass: 'border-[var(--jade)] bg-[var(--jade-soft)] text-[var(--jade-text)]',
     badgeClass:
-      'bg-[var(--surface)]/90 text-[var(--jade-text)] border border-[var(--jade)]/30',
+      'bg-[var(--surface)] text-[var(--jade-text)] border border-[var(--jade)]',
   },
 ];
 
@@ -93,7 +98,7 @@ export function RatingDock({
               disabled={isGrading}
               aria-busy={isGrading || undefined}
               onClick={() => onGrade(option.grade)}
-              className={`min-h-[52px] px-3 py-2 rounded-[12px] border flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-[background-color,border-color,color,transform] duration-[var(--dur-fast)] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-[var(--focus-ring)] ${option.buttonClass}`}
+              className={`min-h-[52px] px-3 py-2 rounded-[12px] border flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-[background-color,border-color,color,transform] duration-[var(--dur-fast)] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-[var(--focus-ring)] ${isSuggested ? option.suggestedClass : option.baseClass}`}
             >
               {isSuggested && (
                 <span
@@ -104,14 +109,14 @@ export function RatingDock({
               )}
               <span className="inline-flex items-center gap-1 text-sm font-semibold leading-tight">
                 <span
-                  className="hidden fine-pointer:inline font-mono text-xs opacity-75"
+                  className="hidden fine-pointer:inline font-mono text-xs"
                   aria-hidden="true"
                 >
                   [{option.keyHint}]
                 </span>
                 <span>{option.label}</span>
               </span>
-              <span className="text-xs font-mono tabular-nums leading-tight opacity-90">
+              <span className="text-xs font-mono tabular-nums leading-tight">
                 {interval}
               </span>
             </button>

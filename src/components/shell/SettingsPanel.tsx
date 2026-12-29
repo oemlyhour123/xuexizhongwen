@@ -415,7 +415,7 @@ export function SettingsPanel({
         onClick={onToggle}
         className={`min-h-[44px] min-w-[68px] px-3.5 rounded-[10px] text-xs font-semibold shrink-0 border cursor-pointer transition-colors ${
           checked
-            ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] border-[var(--accent)]/35'
+            ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]'
             : 'bg-[var(--surface-muted)] text-[var(--ink-muted)] border-[var(--divider)] hover:text-[var(--ink)]'
         }`}
       >

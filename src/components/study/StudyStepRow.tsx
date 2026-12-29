@@ -85,7 +85,7 @@ export function StudyStepRow({
   );
 
   const surfaceClass = recommended
-    ? 'border-[var(--step-accent)] bg-[var(--step-accent-soft)] hover:border-[var(--step-accent-fill)]'
+    ? 'border-[var(--step-accent)] bg-[var(--surface)] hover:border-[var(--step-accent-fill)]'
     : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--step-accent)] hover:bg-[var(--surface-raised)]';
 
   const indicatorClass = isComplete
@@ -95,8 +95,8 @@ export function StudyStepRow({
       : 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink-secondary-text)] group-hover:border-[var(--step-accent)] group-hover:text-[var(--step-accent-text)]';
 
   const ctaClass = recommended
-    ? 'bg-[var(--step-accent-fill)] text-[var(--ink-on-fill)]'
-    : 'text-[var(--step-accent-text)] group-hover:bg-[var(--step-accent-soft)]';
+    ? 'bg-[var(--accent-fill)] text-[var(--ink-on-fill)]'
+    : 'text-[var(--ink-secondary-text)] group-hover:bg-[var(--step-accent-soft)] group-hover:text-[var(--step-accent-text)]';
 
   return (
     <button
@@ -137,7 +137,7 @@ export function StudyStepRow({
             {evidence.label}
           </span>
           {recommended && (
-            <span className="inline-flex items-center rounded-full bg-[var(--step-accent-fill)] px-2 py-0.5 text-xs font-semibold leading-tight text-[var(--ink-on-fill)]">
+            <span className="inline-flex items-center rounded-full bg-[var(--step-accent-soft)] px-2 py-0.5 text-xs font-semibold leading-tight text-[var(--step-accent-text)]">
               Next
             </span>
           )}

@@ -64,6 +64,12 @@ export function MobileTabBar({
                 : 'text-[var(--ink-muted)] font-medium'
             }`}
           >
+            {active && (
+              <span
+                aria-hidden="true"
+                className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[3px] rounded-b-full bg-[var(--accent)]"
+              />
+            )}
             <span className="relative inline-flex items-center justify-center">
               <Icon
                 className="w-[21px] h-[21px]"
@@ -72,7 +78,7 @@ export function MobileTabBar({
               />
               {showDueBadge && (
                 <span
-                  className="absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent-fill)] text-[var(--ink-on-fill)] text-xs leading-none font-mono tabular-nums flex items-center justify-center"
+                  className="absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)] text-xs leading-none font-mono tabular-nums flex items-center justify-center"
                   aria-hidden="true"
                 >
                   {badgeLabel}
@@ -95,6 +101,12 @@ export function MobileTabBar({
             : 'text-[var(--ink-muted)] font-medium'
         }`}
       >
+        {isMoreActive && (
+          <span
+            aria-hidden="true"
+            className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[3px] rounded-b-full bg-[var(--accent)]"
+          />
+        )}
         <MoreHorizontal
           className="w-[21px] h-[21px]"
           strokeWidth={isMoreActive ? 2.1 : 1.6}

@@ -79,138 +79,138 @@
   --z-confirm: 60;
   --z-skip-link: 100;
 
-  /* Layer 1: Paper primitives */
+  /* Layer 1: Paper primitives — Xuan Paper (宣纸) */
   --paper-canvas: #FAF7F2;
-  --paper-sheet: #FFFEFA;
-  --paper-grouped: #EEEDE6;
+  --paper-sheet: #FFFDF7;
+  --paper-grouped: #EFE9DD;
 
-  /* Layer 1: Ink primitives */
-  --ink-primary: #172433;
-  --ink-secondary: #3D4B58;
-  --ink-tertiary: #56616B;
+  /* Layer 1: Ink primitives — Pine-soot ink (松烟墨) */
+  --ink-primary: #26251F;
+  --ink-secondary: #46443B;
+  --ink-tertiary: #5C594F;
 
   /* Layer 2: Semantic surfaces & text */
   --bg: var(--paper-canvas);
   --surface: var(--paper-sheet);
   --surface-muted: var(--paper-grouped);
-  --surface-raised: #FFFEFA;
-  --surface-navigation: #F4F2EB;
-  --surface-selected: #E4EBF6;
+  --surface-raised: #FFFFFC;
+  --surface-navigation: #F4EFE5;
+  --surface-selected: #DDEBE9;
 
   --ink: var(--ink-primary);
   --ink-secondary-text: var(--ink-secondary);
   --ink-muted: var(--ink-tertiary);
   --ink-on-fill: #FFFFFF;
 
-  --border: rgb(23 36 51 / 0.13);
-  --border-strong: #747F88;
-  --divider: rgb(23 36 51 / 0.10);
+  --border: #817B70;
+  --border-strong: #686358;
+  --divider: #827C71;
 
-  /* Layer 2: Primary interaction — Indigo */
-  --accent: #264F86;
-  --accent-fill: #264F86;
-  --accent-text: #214578;
-  --accent-soft: #E4EBF6;
-  --accent-hover: #203F6D;
-  --accent-pressed: #19365D;
-  --focus-ring: #005DC0;
+  /* Layer 2: Primary interaction — Celadon (青瓷) */
+  --accent: #24595F;
+  --accent-fill: #24595F;
+  --accent-text: #17494E;
+  --accent-soft: #DDEBE9;
+  --accent-hover: #1B4B50;
+  --accent-pressed: #123B40;
+  --focus-ring: #005D67;
 
   /* Layer 2: Achievement & identity — Cinnabar */
-  --seal: #AE372C;
-  --seal-fill: #AE372C;
-  --seal-text: #9C3126;
-  --seal-soft: #F7E5DE;
+  --seal: #A23828;
+  --seal-fill: #A23828;
+  --seal-text: #902F21;
+  --seal-soft: #F7E5DC;
 
   /* Layer 2: Positive / correct — Jade */
-  --jade: #186951;
-  --jade-fill: #186951;
-  --jade-text: #12604D;
-  --jade-soft: #E1EFE8;
+  --jade: #21634A;
+  --jade-fill: #21634A;
+  --jade-text: #16533E;
+  --jade-soft: #E2EFE3;
 
   /* Layer 2: Caution / pending — Amber */
-  --amber: #805008;
-  --amber-fill: #805008;
-  --amber-text: #794B09;
-  --amber-soft: #F8ECD2;
+  --amber: #795013;
+  --amber-fill: #795013;
+  --amber-text: #68400B;
+  --amber-soft: #F8EDD6;
 
   /* Layer 2: Destructive / error — Rose-red */
-  --danger: #982339;
-  --danger-fill: #982339;
-  --danger-text: #982339;
-  --danger-soft: #F8E4E7;
+  --danger: #932443;
+  --danger-fill: #932443;
+  --danger-text: #811935;
+  --danger-soft: #F8E4E9;
 
   /* Layer 2: Mastery Gold */
-  --mastery-gold: #976615;
-  --mastery-gold-border: #A47A31;
-  --mastery-gold-soft: #F8ECD2;
-  --mastery-gold-text: #794B09;
+  --mastery-gold: #795C20;
+  --mastery-gold-border: #94722E;
+  --mastery-gold-soft: #F6EED3;
+  --mastery-gold-text: #684B12;
 
   /* Layer 2: Mandarin tones (WCAG AA >= 4.5:1 across content & tinted surfaces) */
-  --tone-1: #9D2C25;
-  --tone-2: #805008;
-  --tone-3: #08614C;
-  --tone-4: #204F94;
-  --tone-5: #555D6A;
+  --tone-1: #A02B22;
+  --tone-2: #855000;
+  --tone-3: #17643F;
+  --tone-4: #334F91;
+  --tone-5: #605955;
 
   /* Layer 2: Zhongwen Books 1-5 */
-  --book-1: #186951;
-  --book-1-fill: #186951;
-  --book-1-text: #12604D;
-  --book-1-soft: #E1EFE8;
+  --book-1: #32624D;
+  --book-1-fill: #32624D;
+  --book-1-text: #214E3D;
+  --book-1-soft: #E4EEE5;
 
-  --book-2: #805008;
-  --book-2-fill: #805008;
-  --book-2-text: #794B09;
-  --book-2-soft: #F8ECD2;
+  --book-2: #81501E;
+  --book-2-fill: #81501E;
+  --book-2-text: #693B0F;
+  --book-2-soft: #F6E9D7;
 
-  --book-3: #264F86;
-  --book-3-fill: #264F86;
-  --book-3-text: #214578;
-  --book-3-soft: #E4EBF6;
+  --book-3: #335780;
+  --book-3-fill: #335780;
+  --book-3-text: #284669;
+  --book-3-soft: #E4EBF4;
 
-  --book-4: #733E73;
-  --book-4-fill: #733E73;
-  --book-4-text: #733E73;
-  --book-4-soft: #F0E7F2;
+  --book-4: #71446A;
+  --book-4-fill: #71446A;
+  --book-4-text: #60355A;
+  --book-4-soft: #F1E6EF;
 
-  --book-5: #AE372C;
-  --book-5-fill: #AE372C;
-  --book-5-text: #9C3126;
-  --book-5-soft: #F7E5DE;
+  --book-5: #9B3D2E;
+  --book-5-fill: #9B3D2E;
+  --book-5-text: #853224;
+  --book-5-soft: #F6E5DE;
 
   /* Layer 3: Writing desk */
-  --canvas-paper: #FFFEFA;
-  --canvas-stroke: #172433;
-  --canvas-outline: #B6B7B1;
-  --canvas-ghost: #DCDDD6;
-  --canvas-grid: #B89B87;
-  --canvas-drawing: #12604D;
-  --canvas-radical: #AE372C;
-  --canvas-phonetic: #264F86;
-  --canvas-dimmed: #D0D2CD;
+  --canvas-paper: #FFFDF7;
+  --canvas-stroke: #26251F;
+  --canvas-outline: #8E887C;
+  --canvas-ghost: #969084;
+  --canvas-grid: #9C8877;
+  --canvas-drawing: #0A4030;
+  --canvas-radical: #701E13;
+  --canvas-phonetic: #203964;
+  --canvas-dimmed: #938E83;
 
   /* Xuan-paper (宣纸) grain: static inline SVG data URI (no animation, no network request).
      Painted only on the outer canvas beneath opaque reading/stroke/assessment surfaces. */
   --xuan-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='x'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.22 0 0 0 0 0.19 0 0 0 0 0.14 0.5 0.5 0.5 0 0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23x)'/%3E%3C/svg%3E");
-  --xuan-grain-opacity: 0.02;
+  --xuan-grain-opacity: 0.020;
 
   /* Layer 3: Materials & shadows */
-  --glass-bg: rgb(255 254 250 / 0.86);
-  --glass-bg-strong: rgb(255 254 250 / 0.96);
-  --glass-edge: rgb(255 255 255 / 0.82);
-  --scrim: rgb(12 24 38 / 0.32);
+  --glass-bg: rgb(255 253 247 / 0.96);
+  --glass-bg-strong: rgb(255 253 247 / 0.98);
+  --glass-edge: rgb(255 255 252 / 0.84);
+  --scrim: rgb(30 27 21 / 0.36);
 
-  --shadow-subtle: 0 1px 2px rgb(23 36 51 / 0.05);
-  --shadow-card: 0 2px 8px rgb(23 36 51 / 0.05);
-  --shadow-card-hover: 0 5px 16px rgb(23 36 51 / 0.08);
+  --shadow-subtle: 0 1px 2px rgb(56 43 24 / 0.06);
+  --shadow-card: 0 2px 8px rgb(56 43 24 / 0.06);
+  --shadow-card-hover: 0 5px 16px rgb(56 43 24 / 0.09);
   --shadow-popover:
-    0 14px 44px rgb(23 36 51 / 0.14),
-    0 2px 7px rgb(23 36 51 / 0.06);
+    0 14px 44px rgb(56 43 24 / 0.14),
+    0 2px 7px rgb(56 43 24 / 0.07);
   --shadow-raised: var(--shadow-popover);
   --shadow-book-cover:
-    inset 3px 0 0 rgb(255 255 255 / 0.22),
-    0 6px 16px rgb(23 36 51 / 0.14),
-    0 1px 3px rgb(23 36 51 / 0.08);
+    inset 3px 0 0 rgb(255 255 252 / 0.24),
+    0 6px 16px rgb(56 43 24 / 0.14),
+    0 1px 3px rgb(56 43 24 / 0.08);
 
   /* Typography */
   --font-ui:
@@ -326,124 +326,124 @@
 .dark {
   color-scheme: dark;
 
-  --paper-canvas: #111820;
-  --paper-sheet: #18222C;
-  --paper-grouped: #222F3A;
+  --paper-canvas: #191A17;
+  --paper-sheet: #22231F;
+  --paper-grouped: #30312B;
 
-  --ink-primary: #F6F1E8;
-  --ink-secondary: #D0D9E0;
-  --ink-tertiary: #ACBBC6;
+  --ink-primary: #F7F1E5;
+  --ink-secondary: #DCD6C8;
+  --ink-tertiary: #BFB9AC;
 
-  --bg: #111820;
-  --surface: #18222C;
-  --surface-muted: #222F3A;
-  --surface-raised: #222F3A;
-  --surface-navigation: #141E27;
-  --surface-selected: #233750;
+  --bg: var(--paper-canvas);
+  --surface: var(--paper-sheet);
+  --surface-muted: var(--paper-grouped);
+  --surface-raised: #383933;
+  --surface-navigation: #1D1E1A;
+  --surface-selected: #263E3E;
 
-  --ink: #F6F1E8;
-  --ink-secondary-text: #D0D9E0;
-  --ink-muted: #ACBBC6;
-  --ink-on-fill: #FFFFFF;
+  --ink: var(--ink-primary);
+  --ink-secondary-text: var(--ink-secondary);
+  --ink-muted: var(--ink-tertiary);
+  --ink-on-fill: #181B18;
 
-  --border: rgb(225 235 245 / 0.15);
-  --border-strong: #8395A6;
-  --divider: rgb(225 235 245 / 0.11);
+  --border: #958F81;
+  --border-strong: #B5AE9E;
+  --divider: #918C80;
 
-  --accent: #AACDFF;
-  --accent-fill: #396AAD;
-  --accent-text: #AACDFF;
-  --accent-soft: #233750;
-  --accent-hover: #345F9B;
-  --accent-pressed: #2B528A;
-  --focus-ring: #82C5FF;
+  --accent: #9AD4D1;
+  --accent-fill: #81BDBA;
+  --accent-text: #A9DEDB;
+  --accent-soft: #263E3E;
+  --accent-hover: #98CECB;
+  --accent-pressed: #72B0AD;
+  --focus-ring: #8ADBD7;
 
-  --seal: #FFAA95;
-  --seal-fill: #BE4635;
-  --seal-text: #FFAA95;
-  --seal-soft: #422B29;
+  --seal: #FFAC94;
+  --seal-fill: #F08F76;
+  --seal-text: #FFBAA6;
+  --seal-soft: #482C25;
 
-  --jade: #7DDDBD;
-  --jade-fill: #197A5D;
-  --jade-text: #7DDDBD;
-  --jade-soft: #173D35;
+  --jade: #91D6AE;
+  --jade-fill: #76BF97;
+  --jade-text: #A6E6BF;
+  --jade-soft: #213C30;
 
-  --amber: #F6CC80;
-  --amber-fill: #916014;
-  --amber-text: #F6CC80;
-  --amber-soft: #403422;
+  --amber: #F2C47E;
+  --amber-fill: #E4B069;
+  --amber-text: #F9D298;
+  --amber-soft: #413321;
 
-  --danger: #FFACBE;
-  --danger-fill: #AD3154;
-  --danger-text: #FFACBE;
-  --danger-soft: #45292F;
+  --danger: #FFA6BC;
+  --danger-fill: #F08AA7;
+  --danger-text: #FFBBCA;
+  --danger-soft: #492932;
 
-  --mastery-gold: #EFC36E;
-  --mastery-gold-border: #C5A05B;
-  --mastery-gold-soft: #403422;
-  --mastery-gold-text: #F6CC80;
+  --mastery-gold: #E6C779;
+  --mastery-gold-border: #BEA25D;
+  --mastery-gold-soft: #403721;
+  --mastery-gold-text: #F3D88F;
 
-  --tone-1: #FFAA95;
-  --tone-2: #F6CC80;
-  --tone-3: #7DDDBD;
-  --tone-4: #98C7FF;
-  --tone-5: #BCC3D0;
+  --tone-1: #FF9E8C;
+  --tone-2: #F4C16E;
+  --tone-3: #86D8A2;
+  --tone-4: #9CBEFF;
+  --tone-5: #C5BDB4;
 
-  --book-1: #7DDDBD;
-  --book-1-fill: #197A5D;
-  --book-1-text: #7DDDBD;
-  --book-1-soft: #173D35;
+  --book-1: #9ACFB0;
+  --book-1-fill: #82BE9D;
+  --book-1-text: #AEDFC2;
+  --book-1-soft: #273B30;
 
-  --book-2: #F6CC80;
-  --book-2-fill: #916014;
-  --book-2-text: #F6CC80;
-  --book-2-soft: #403422;
+  --book-2: #EBC08C;
+  --book-2-fill: #DDAC73;
+  --book-2-text: #F5D2A5;
+  --book-2-soft: #403222;
 
-  --book-3: #AACDFF;
-  --book-3-fill: #396AAD;
-  --book-3-text: #AACDFF;
-  --book-3-soft: #233750;
+  --book-3: #A8C6EB;
+  --book-3-fill: #8BB1DA;
+  --book-3-text: #BDD7F5;
+  --book-3-soft: #2C3748;
 
-  --book-4: #E2B6EC;
-  --book-4-fill: #8B508A;
-  --book-4-text: #E2B6EC;
-  --book-4-soft: #382D42;
+  --book-4: #DDB0D6;
+  --book-4-fill: #CD9CC6;
+  --book-4-text: #EDC7E7;
+  --book-4-soft: #40303E;
 
-  --book-5: #FFAA95;
-  --book-5-fill: #BE4635;
-  --book-5-text: #FFAA95;
-  --book-5-soft: #422B29;
+  --book-5: #F6AA95;
+  --book-5-fill: #E7937D;
+  --book-5-text: #FFBEAA;
+  --book-5-soft: #462D27;
 
-  --canvas-paper: #18222C;
-  --canvas-stroke: #F6F1E8;
-  --canvas-outline: #586675;
-  --canvas-ghost: #34414C;
-  --canvas-grid: #947568;
-  --canvas-drawing: #7DDDBD;
-  --canvas-radical: #FFAA95;
-  --canvas-phonetic: #98C7FF;
-  --canvas-dimmed: #34414C;
+  --canvas-paper: #22231F;
+  --canvas-stroke: #F7F1E5;
+  --canvas-outline: #807A6B;
+  --canvas-ghost: #757162;
+  --canvas-grid: #87715F;
+  --canvas-drawing: #A6EFC7;
+  --canvas-radical: #FFD6C2;
+  --canvas-phonetic: #C3DBFF;
+  --canvas-dimmed: #7A756A;
 
   /* Ink theme: lighter warm grain at <1.5% effective opacity. */
   --xuan-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='x'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.9 0 0 0 0 0.86 0 0 0 0 0.78 0.5 0.5 0.5 0 0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23x)'/%3E%3C/svg%3E");
   --xuan-grain-opacity: 0.012;
 
-  --glass-bg: rgb(24 34 44 / 0.88);
-  --glass-bg-strong: rgb(24 34 44 / 0.97);
-  --glass-edge: rgb(255 255 255 / 0.09);
-  --scrim: rgb(0 5 12 / 0.56);
+  --glass-bg: rgb(34 35 31 / 0.96);
+  --glass-bg-strong: rgb(34 35 31 / 0.98);
+  --glass-edge: rgb(247 241 229 / 0.12);
+  --scrim: rgb(8 9 7 / 0.60);
 
-  --shadow-subtle: 0 1px 3px rgb(0 0 0 / 0.20);
-  --shadow-card: 0 3px 12px rgb(0 0 0 / 0.18);
-  --shadow-card-hover: 0 5px 18px rgb(0 0 0 / 0.26);
+  --shadow-subtle: 0 1px 3px rgb(0 0 0 / 0.22);
+  --shadow-card: 0 3px 12px rgb(0 0 0 / 0.20);
+  --shadow-card-hover: 0 5px 18px rgb(0 0 0 / 0.28);
   --shadow-popover:
-    0 16px 48px rgb(0 0 0 / 0.38),
-    0 2px 8px rgb(0 0 0 / 0.24);
+    0 16px 48px rgb(0 0 0 / 0.40),
+    0 2px 8px rgb(0 0 0 / 0.25);
   --shadow-raised: var(--shadow-popover);
   --shadow-book-cover:
-    inset 3px 0 0 rgb(255 255 255 / 0.08),
-    0 8px 20px rgb(0 0 0 / 0.36),
-    0 2px 4px rgb(0 0 0 / 0.22);
+    inset 3px 0 0 rgb(247 241 229 / 0.10),
+    0 8px 20px rgb(0 0 0 / 0.38),
+    0 2px 4px rgb(0 0 0 / 0.24);
 }
 
 html {
@@ -564,21 +564,21 @@ html.theme-transitioning nav {
 /* Translucent materials for floating docks/controllers & opaque editorial study sheets */
 .studio-glass {
   background-color: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(115%);
+  -webkit-backdrop-filter: blur(20px) saturate(115%);
   box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-subtle);
 }
 
 .studio-glass-pill {
   background-color: var(--glass-bg-strong);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(115%);
+  -webkit-backdrop-filter: blur(20px) saturate(115%);
   box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-popover);
 }
 
 .studio-glass-edge {
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(115%);
+  -webkit-backdrop-filter: blur(20px) saturate(115%);
   box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-popover);
 }
 
@@ -881,19 +881,14 @@ textarea {
   top: 0;
   pointer-events: none;
   border-radius: 0.625rem;
-  border: 1px solid rgb(38 79 134 / 0.28);
-  background: rgb(38 79 134 / 0.10);
+  border: 1px solid var(--mastery-gold-border);
+  background: var(--mastery-gold-soft);
   box-shadow: none;
   transition:
     transform 170ms var(--ease-out),
     width 170ms var(--ease-out),
     height 170ms var(--ease-out);
   will-change: transform;
-}
-
-.dark .reader-running-box {
-  background: rgb(170 205 255 / 0.16);
-  border-color: rgb(170 205 255 / 0.34);
 }
 
 /* Frame 3 progressive blur for classical poetry memorization */
@@ -1094,16 +1089,18 @@ textarea {
 
 @media (prefers-contrast: more) {
   :root {
-    --border: rgb(23 36 51 / 0.34);
-    --divider: rgb(23 36 51 / 0.28);
-    --ink-muted: #3D4B58;
-    --focus-ring: #00438F;
+    --border: #5F5A50;
+    --border-strong: #48443A;
+    --divider: #5F5A50;
+    --ink-muted: #46443B;
+    --focus-ring: #003F46;
   }
   .dark {
-    --border: rgb(225 235 245 / 0.36);
-    --divider: rgb(225 235 245 / 0.28);
-    --ink-muted: #D0D9E0;
-    --focus-ring: #9AD0FF;
+    --border: #C7C1B4;
+    --border-strong: #ECE6DB;
+    --divider: #C7C1B4;
+    --ink-muted: #DCD6C8;
+    --focus-ring: #AAF2EB;
   }
 }
 

@@ -40,7 +40,7 @@ export function DisclosureRow({
         type="button"
         aria-expanded={isOpen}
         onClick={handleClick}
-        className="w-full min-h-[48px] py-3 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[var(--surface-muted)]/40 transition-colors duration-[var(--dur-fast)] px-1 rounded-[8px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)]"
+        className="w-full min-h-[48px] py-3 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] px-1 rounded-[8px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)]"
       >
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">

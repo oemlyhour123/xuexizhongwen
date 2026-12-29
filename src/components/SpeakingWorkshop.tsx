@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createShadowingRecorder,
   playMandarinAudio,
+  preparePlaybackAudioElement,
   type ShadowingRecorder,
 } from '../lib/audio.ts';
 import {
@@ -174,6 +175,7 @@ function WaveformPlaybackRow({
   useEffect(() => {
     const objectUrl = URL.createObjectURL(blob);
     const audio = new Audio(objectUrl);
+    preparePlaybackAudioElement(audio);
     audioRef.current = audio;
 
     setPlaying(false);
@@ -279,7 +281,7 @@ function WaveformPlaybackRow({
                   isPlayed
                     ? 'bg-[var(--accent-fill)]'
                     : waveState.measured
-                      ? 'bg-[var(--border-strong)]/40'
+                      ? 'bg-[var(--border-strong)]'
                       : 'bg-[var(--border)]'
                 }`}
               />
@@ -299,7 +301,7 @@ function WaveformPlaybackRow({
           label={`Delete ${label}`}
           variant="quiet"
           onClick={onDelete}
-          className="hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)]/70"
+          className="hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)]"
         >
           <Trash2 className="w-4 h-4" />
         </IconButton>
@@ -338,6 +340,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
   const recorderRef = useRef<ShadowingRecorder | null>(null);
   const timerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
+  const startSeqRef = useRef<number>(0);
   const activeKeyRef = useRef<string | null>(null);
   const sessionClipsRef = useRef<Record<string, SessionClip>>({});
   sessionClipsRef.current = sessionClips;
@@ -390,6 +393,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
 
   // Cancel active recording if the learner switches lessons mid-take.
   useEffect(() => {
+    startSeqRef.current += 1;
     stopTimer();
     recorderRef.current?.cancel();
     setActiveKey(null);
@@ -404,6 +408,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
   // Clean up timer, recorder, and session object URLs on unmount.
   useEffect(() => {
     return () => {
+      startSeqRef.current += 1;
       stopTimer();
       recorderRef.current?.cancel();
       for (const clip of Object.values(sessionClipsRef.current)) {
@@ -524,6 +529,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
     }
 
     if (phase === 'recording' && activeKey !== null) {
+      startSeqRef.current += 1;
       stopTimer();
       recorderRef.current?.cancel();
       setActiveKey(null);
@@ -533,6 +539,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
 
     if (!recorderRef.current) {
       recorderRef.current = createShadowingRecorder((reason) => {
+        startSeqRef.current += 1;
         stopTimer();
         setInterruptedKey(activeKeyRef.current);
         setInterruptedReason(reason || 'Recording was interrupted before completion.');
@@ -547,10 +554,21 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
       return;
     }
 
+    const myStartSeq = startSeqRef.current + 1;
+    startSeqRef.current = myStartSeq;
     setActiveKey(key);
     setPhase('requesting');
     try {
-      await recorder.start();
+      const started = await recorder.start();
+      if (!started || startSeqRef.current !== myStartSeq) {
+        if (startSeqRef.current === myStartSeq) {
+          stopTimer();
+          setActiveKey(null);
+          setPhase('idle');
+          setElapsedSec(0);
+        }
+        return;
+      }
       startedAtRef.current = Date.now();
       setPhase('recording');
       setElapsedSec(0);
@@ -558,6 +576,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
         setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
       }, 1000);
     } catch (err) {
+      if (startSeqRef.current !== myStartSeq) return;
       stopTimer();
       setActiveKey(null);
       setPhase('idle');
@@ -736,8 +755,8 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
                     aria-pressed={isRecording}
                     className={`min-h-[52px] px-6 rounded-full inline-flex items-center justify-center gap-2.5 font-semibold text-sm cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 transition-[background-color,border-color,color,transform] duration-[var(--dur-fast)] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-[var(--focus-ring)] ${
                       isRecording
-                        ? 'bg-[var(--ink)] text-[var(--bg)] hover:opacity-90'
-                        : 'bg-[var(--seal-fill)] text-[var(--ink-on-fill)] hover:brightness-95'
+                        ? 'bg-[var(--danger-fill)] text-[var(--ink-on-fill)]'
+                        : 'bg-[var(--seal-fill)] text-[var(--ink-on-fill)]'
                     }`}
                   >
                     {isRecording ? (
@@ -793,7 +812,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
                     {SELF_EVAL_ITEMS.map((criterion, cIdx) => (
                       <label
                         key={criterion}
-                        className="min-h-[44px] py-2 flex items-center gap-3 cursor-pointer text-sm text-[var(--ink)] hover:bg-[var(--surface-muted)]/40 rounded-[6px] px-1 transition-colors"
+                        className="min-h-[44px] py-2 flex items-center gap-3 cursor-pointer text-sm text-[var(--ink)] hover:bg-[var(--surface-muted)] rounded-[6px] px-1 transition-colors"
                       >
                         <input
                           type="checkbox"

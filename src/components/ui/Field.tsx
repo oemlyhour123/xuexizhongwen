@@ -43,7 +43,7 @@ export function TextInput({ hasError = false, className = '', ...rest }: TextInp
   return (
     <input
       aria-invalid={hasError || rest['aria-invalid']}
-      className={`w-full min-h-[44px] px-3 py-2 rounded-[10px] bg-[var(--surface)] text-[var(--ink)] text-base border transition-colors duration-[var(--dur-fast)] placeholder:text-[var(--ink-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)] ${
+      className={`w-full min-h-[44px] px-3 py-2 rounded-[10px] bg-[var(--surface)] text-[var(--ink)] text-base border transition-colors duration-[var(--dur-fast)] placeholder:text-[var(--ink-muted)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--focus-ring)] ${
         hasError
           ? 'border-[var(--danger-fill)]'
           : 'border-[var(--border)] hover:border-[var(--border-strong)]'
