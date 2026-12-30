@@ -5,7 +5,7 @@ import { useRecallAutoplay } from '../lib/useRecallAutoplay.ts';
 import type { AppSettings } from '../lib/db.ts';
 import type { GuidedPracticeStep } from '../lib/hanziGuidedPractice.ts';
 import { GuidedBuildStep } from './GuidedBuildStep.tsx';
-import { GuidedTraceStep, type GuidedRecallSummary } from './GuidedTraceStep.tsx';
+import { GuidedTraceStep, type GuidedPaperSummary, type GuidedRecallSummary } from './GuidedTraceStep.tsx';
 import { SealStamp } from './SealStamp.tsx';
 import { Button, IconButton, ProgressLine } from './ui/index.ts';
 
@@ -20,20 +20,6 @@ export interface GuidedHanziSessionProps {
   onRecallSaved?: (summary: GuidedRecallSummary) => void;
 }
 
-const STAGE_META: Record<GuidedPracticeStep['kind'], { label: string; className: string }> = {
-  build: {
-    label: 'Build',
-    className: 'bg-[var(--surface-selected)] text-[var(--accent-text)]',
-  },
-  trace: {
-    label: 'Trace',
-    className: 'bg-[var(--jade-soft)] text-[var(--jade-text)]',
-  },
-  recall: {
-    label: 'Recall',
-    className: 'bg-[var(--mastery-gold-soft)] text-[var(--mastery-gold-text)]',
-  },
-};
 
 function CompoundText({ step }: { step: GuidedPracticeStep }) {
   return (
@@ -74,6 +60,7 @@ export function GuidedHanziSession({
 }: GuidedHanziSessionProps) {
   const [index, setIndex] = useState(0);
   const [recallSummaries, setRecallSummaries] = useState<GuidedRecallSummary[]>([]);
+  const [paperSummaries, setPaperSummaries] = useState<GuidedPaperSummary[]>([]);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   const activeStep = index < steps.length ? steps[index] : null;
@@ -119,12 +106,12 @@ export function GuidedHanziSession({
 
   // Keep heading focus strictly independent from audio cleanup.
   useEffect(() => {
-    if (!activeStepId) return;
+    if (steps.length === 0) return;
     const frame = window.requestAnimationFrame(() => {
       headingRef.current?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [activeStepId]);
+  }, [activeStepId, steps.length]);
 
   const handleAdvance = useCallback(() => setIndex((i) => i + 1), []);
   const handleRecallSaved = useCallback(
@@ -140,6 +127,10 @@ export function GuidedHanziSession({
     },
     [onRecallSaved]
   );
+
+  const handlePaperChecked = useCallback((summary: GuidedPaperSummary) => {
+    setPaperSummaries((prev) => [...prev, summary]);
+  }, []);
 
   if (steps.length === 0) {
     return (
@@ -160,9 +151,11 @@ export function GuidedHanziSession({
     return (
       <div data-guided-stage="true" className="max-w-xl mx-auto py-6">
         <div className="editorial-sheet rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8 text-center space-y-6">
-          <div className="flex justify-center">
-            <SealStamp label="写会" size="md" animate variant="solid" />
-          </div>
+          {recallSummaries.length > 0 && (
+            <div className="flex justify-center">
+              <SealStamp label="写会" size="md" animate variant="solid" />
+            </div>
+          )}
           <div className="space-y-1.5">
             <h2
               ref={headingRef}
@@ -174,7 +167,8 @@ export function GuidedHanziSession({
             <p className="text-sm text-[var(--ink-muted)]">{lessonTitle}</p>
           </div>
           {recallSummaries.length > 0 && (
-            <div className="divide-y divide-[var(--divider)] border-y border-[var(--divider)] text-left">
+            <section aria-label="Verified writing" className="divide-y divide-[var(--divider)] border-y border-[var(--divider)] text-left">
+              <h3 className="px-1 py-2 text-sm font-semibold">Verified writing</h3>
               {recallSummaries.map((entry) => (
                 <div
                   key={entry.char}
@@ -206,7 +200,21 @@ export function GuidedHanziSession({
                   </span>
                 </div>
               ))}
-            </div>
+            </section>
+          )}
+          {paperSummaries.length > 0 && (
+            <section aria-label="Paper self-check" className="divide-y divide-[var(--divider)] border-y border-[var(--divider)] text-left">
+              <h3 className="px-1 py-2 text-sm font-semibold">Paper self-check (no FSRS credit)</h3>
+              {paperSummaries.map((entry) => (
+                <div key={entry.char} className="flex items-center gap-3 px-1 py-3">
+                  <span lang="zh-Hans" className="font-hanzi text-2xl font-semibold">{entry.char}</span>
+                  <span lang="zh-Latn" className="font-pinyin text-sm">{entry.pinyin}</span>
+                  <span className="ml-auto text-xs text-[var(--ink-muted)]">
+                    {entry.outcome === 'good' ? 'Self-checked' : 'Practice again'}
+                  </span>
+                </div>
+              ))}
+            </section>
           )}
           <Button variant="primary" size="lg" fullWidth onClick={handleExit}>
             Return to Hanzi Lab
@@ -217,7 +225,6 @@ export function GuidedHanziSession({
   }
 
   const step = steps[index];
-  const stage = STAGE_META[step.kind];
   const headline =
     step.kind === 'build'
       ? `Build the character for “${step.contextGloss}”`
@@ -226,43 +233,22 @@ export function GuidedHanziSession({
         : `Write the character for “${step.contextGloss}”`;
 
   return (
-    <div data-guided-stage="true" className="max-w-xl mx-auto space-y-5 pb-8">
+    <div data-guided-stage="true" className="guided-focus-session max-w-xl mx-auto space-y-3 pb-4">
       {/* Calm immersive top bar */}
       <div className="sticky top-0 z-20 pt-1">
-        <div className="rounded-[14px] border border-[var(--border)] bg-[var(--glass-bg)] backdrop-blur-md studio-glass-edge px-3 py-2 space-y-2">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <IconButton label="Exit guided practice" variant="quiet" onClick={handleExit}>
-                <X className="w-5 h-5" aria-hidden="true" />
-              </IconButton>
-              <span className="text-sm font-semibold text-[var(--ink)] truncate">
-                Guided practice
-              </span>
-            </div>
-            <div className="flex items-center gap-2.5 shrink-0">
-              <span
-                className={`px-2.5 py-0.5 rounded-[6px] text-xs font-semibold ${stage.className}`}
-              >
-                {stage.label}
-              </span>
-              <span className="text-xs font-mono tabular-nums text-[var(--ink-muted)]">
-                {String(index + 1).padStart(2, '0')} / {String(steps.length).padStart(2, '0')}
-              </span>
-            </div>
-          </div>
-          <ProgressLine
-            value={index}
-            max={steps.length}
-            label="Guided practice progress"
-            colorVar="--accent-fill"
-          />
+        <div className="rounded-[14px] border border-[var(--border)] bg-[var(--glass-bg)] backdrop-blur-md studio-glass-edge px-2 py-1 grid grid-cols-[44px_1fr] gap-3 items-center">
+          <IconButton label="Exit guided practice" variant="quiet" onClick={handleExit}>
+            <X className="w-5 h-5" aria-hidden="true" />
+          </IconButton>
+          <ProgressLine value={index} max={steps.length} label="Guided practice progress"
+            size="thin" colorVar="--accent-fill" />
         </div>
       </div>
 
       {/* Focused prompt header */}
       <div
-        key={step.id}
-        className="card-swap-enter editorial-sheet rounded-[18px] border border-[var(--border)] bg-[var(--surface)] px-5 py-4 space-y-2.5 text-center"
+        key={step.id + '-prompt'}
+        className="card-swap-enter editorial-sheet rounded-[18px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 space-y-1 text-center"
       >
         <div className="flex items-center justify-center gap-2">
           <h2
@@ -301,7 +287,7 @@ export function GuidedHanziSession({
 
       {step.kind === 'build' && step.puzzle ? (
         <GuidedBuildStep
-          key={step.id}
+          key={step.id + '-body'}
           puzzle={step.puzzle}
           voiceGender={voiceGender}
           toneColors={toneColors}
@@ -309,7 +295,7 @@ export function GuidedHanziSession({
         />
       ) : (
         <GuidedTraceStep
-          key={step.id}
+          key={step.id + '-body'}
           kind={step.kind === 'recall' ? 'recall' : 'trace'}
           item={step.item}
           contextWord={step.contextWord}
@@ -318,6 +304,7 @@ export function GuidedHanziSession({
           desiredRetention={desiredRetention}
           onStepComplete={cancelGuidedAutoplay}
           onRecallSaved={handleRecallSaved}
+          onPaperChecked={handlePaperChecked}
           onAdvance={handleAdvance}
         />
       )}

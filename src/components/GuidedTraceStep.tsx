@@ -1,3 +1,4 @@
+import { resolveAssistedReviewOutcome } from '../lib/focusReview.ts';
 import {
   AlertTriangle,
   ArrowRight,
@@ -37,6 +38,12 @@ export interface GuidedRecallSummary {
   nextInterval: string;
 }
 
+export interface GuidedPaperSummary {
+  char: string;
+  pinyin: string;
+  outcome: 'good' | 'again';
+}
+
 export interface GuidedTraceStepProps {
   kind: 'trace' | 'recall';
   item: HanziItem;
@@ -46,6 +53,7 @@ export interface GuidedTraceStepProps {
   desiredRetention: number;
   onStepComplete?: () => void;
   onRecallSaved?: (summary: GuidedRecallSummary) => void;
+  onPaperChecked: (summary: GuidedPaperSummary) => void;
   onAdvance: () => void;
 }
 
@@ -60,6 +68,7 @@ export function GuidedTraceStep({
   desiredRetention,
   onStepComplete,
   onRecallSaved,
+  onPaperChecked,
   onAdvance,
 }: GuidedTraceStepProps) {
   const [systemDark, setSystemDark] = useState(false);
@@ -72,6 +81,8 @@ export function GuidedTraceStep({
   const [mistakes, setMistakes] = useState(0);
   const [hintsUsed, setHintsUsed] = useState(0);
   const [phase, setPhase] = useState<StepPhase>('drawing');
+  const paperPanelRef = useRef<HTMLDivElement>(null);
+  const [paperStep, setPaperStep] = useState<'write' | 'compare' | 'good' | 'again' | null>(null);
   const [showRecallGuide, setShowRecallGuide] = useState(false);
   const [canvasSize, setCanvasSize] = useState(260);
   const [statusText, setStatusText] = useState('');
@@ -213,7 +224,7 @@ export function GuidedTraceStep({
     const box = canvasBoxRef.current;
     const initialSize = computeResponsiveCanvasSize(
       box?.clientWidth ?? canvasSizeRef.current,
-      280,
+      440,
       180
     );
 
@@ -236,7 +247,8 @@ export function GuidedTraceStep({
     strokeIdxRef.current = 0;
     strokeCountRef.current = 0;
     mistakesRef.current = 0;
-    hintsRef.current = 0;
+    if (kind === 'trace') hintsRef.current = 0;
+    setHintsUsed(hintsRef.current);
 
     if (!hostRef.current) {
       hostRef.current = createHanziWriterHost(el);
@@ -306,7 +318,11 @@ export function GuidedTraceStep({
           if (runIdRef.current !== runId) return;
           mistakesRef.current += 1;
           setMistakes(mistakesRef.current);
-          if (kind === 'recall' && data.mistakesOnStroke >= 3) setShowRecallGuide(true);
+          if (kind === 'recall' && data.mistakesOnStroke === 2) {
+            hintsRef.current += 1;
+            setHintsUsed(hintsRef.current);
+            setShowRecallGuide(true);
+          }
           setStatusText(`Stroke ${data.strokeNum + 1} — try again (${data.mistakesOnStroke})`);
         },
         onComplete: () => {
@@ -358,7 +374,7 @@ export function GuidedTraceStep({
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
-        const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, 280, 180);
+        const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, 440, 180);
         if (Math.abs(nextSize - canvasSizeRef.current) < 4) return;
         canvasSizeRef.current = nextSize;
         hostRef.current
@@ -467,27 +483,68 @@ export function GuidedTraceStep({
     writePenOnlyPreference(next);
   }, []);
 
-  return (
-    <div className="space-y-4">
-      <div className="text-center space-y-1">
-        <p className="font-pinyin text-sm text-[var(--ink-secondary-text)]">
-          {kind === 'recall' && phase !== 'saved' ? item.gloss : `${item.pinyin} · ${item.gloss}`}
-        </p>
-        <p
-          className="text-xs font-mono tabular-nums text-[var(--ink-muted)]"
-          role="status"
-          aria-live="polite"
-        >
-          {strokeCount > 0 && phase === 'drawing'
-            ? `Stroke ${Math.min(currentStrokeIdx + 1, strokeCount)} of ${strokeCount}`
-            : statusText || 'Loading strokes…'}
-        </p>
-      </div>
+  useEffect(() => {
+    if (paperStep) paperPanelRef.current?.focus();
+  }, [paperStep]);
 
+  if (paperStep) {
+    const compared = paperStep === 'good' || paperStep === 'again';
+    const paperOutcome = resolveAssistedReviewOutcome({
+      assisted: hintsRef.current > 0,
+      selfChecked: true,
+      selfCheckOutcome: paperStep === 'again' ? 'again' : 'good',
+    });
+    return (
+      <div ref={paperPanelRef} tabIndex={-1} className="space-y-3 text-center outline-none">
+        {!compared && (
+          <p className="text-xs text-[var(--ink-muted)]">
+            Paper self-check advances the session without updating Writing FSRS credit.
+          </p>
+        )}
+        {paperStep === 'write' ? (
+          <>
+            <p className="text-sm text-[var(--ink-secondary-text)]">Write on paper, then reveal</p>
+            <Button variant="primary" size="lg" fullWidth className="min-h-[50px]" onClick={() => setPaperStep('compare')}>Reveal answer</Button>
+          </>
+        ) : (
+          <>
+            <p className="text-[var(--ink)]">
+              <span lang="zh-Hans" className="font-hanzi text-3xl">{item.char}</span>
+              {' · '}{item.pinyin}{' · '}{item.gloss}
+            </p>
+            {compared ? (
+              <>
+                <p role="status" className="text-sm text-[var(--ink-secondary-text)]">{paperOutcome.label}</p>
+                <Button variant="primary" size="lg" fullWidth className="min-h-[50px]" onClick={() => {
+                  onPaperChecked({ char: item.char, pinyin: item.pinyin, outcome: paperStep });
+                  onAdvance();
+                }}>Continue</Button>
+              </>
+            ) : (
+              <div className="grid grid-cols-[1fr_2fr] gap-2">
+                <Button variant="secondary" onClick={() => setPaperStep('again')}>Again</Button>
+                <Button variant="primary" onClick={() => setPaperStep('good')}>Got it (self-checked)</Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="sr-only" role="status">
+        {strokeCount > 0 && phase === 'drawing'
+          ? 'Stroke ' + Math.min(currentStrokeIdx + 1, strokeCount) + ' of ' + strokeCount
+          : statusText || 'Loading strokes…'}
+      </p>
       {/* Reserved square calligraphy writing pad */}
       <div
         ref={canvasBoxRef}
-        className="max-w-[260px] sm:max-w-[280px] w-full aspect-square mx-auto rounded-[16px] border border-[var(--border-strong)] bg-[var(--canvas-paper)] overflow-hidden relative"
+        data-guided-pad="true"
+        style={{ maxWidth: 'min(440px, var(--focus-pad-limit, 100vw))' }}
+        className="w-full aspect-square mx-auto rounded-[16px] border border-[var(--border-strong)] bg-[var(--canvas-paper)] overflow-hidden relative"
       >
         <svg
           viewBox="0 0 260 260"
@@ -534,9 +591,6 @@ export function GuidedTraceStep({
 
       {phase === 'drawing' && (
         <>
-          <p className="text-center text-xs text-[var(--ink-muted)]" aria-live="polite">
-            {statusText}
-          </p>
           <div className="flex flex-wrap justify-center gap-2">
             <button
               type="button"
@@ -544,7 +598,7 @@ export function GuidedTraceStep({
               className="min-h-[44px] px-3.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
               <Lightbulb className="w-4 h-4 text-[var(--accent-text)]" aria-hidden="true" />
-              <span>Hint</span>
+              <span>Show hint</span>
             </button>
             <button
               type="button"
@@ -552,7 +606,7 @@ export function GuidedTraceStep({
               className="min-h-[44px] px-3.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
               <Play className="w-4 h-4 text-[var(--accent-text)]" aria-hidden="true" />
-              <span>Animate</span>
+              <span>Replay</span>
             </button>
             <button
               type="button"
@@ -567,14 +621,21 @@ export function GuidedTraceStep({
               <PenTool className="w-4 h-4" aria-hidden="true" />
               <span>Pencil Only</span>
             </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              className="min-h-[44px] px-3.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)] inline-flex items-center gap-1.5 hover:border-[var(--border-strong)] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-            >
-              <RotateCcw className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
-              <span>Reset</span>
-            </button>
+            {kind === 'trace' ? (
+              <Button variant="quiet" onClick={() => {
+                onStepComplete?.();
+                onAdvance();
+              }}>Skip tracing (no credit)</Button>
+            ) : (
+              <Button variant="quiet" onClick={() => {
+                runIdRef.current += 1;
+                quizActiveRef.current = false;
+                hostRef.current?.dispose();
+                hostRef.current = null;
+                onStepComplete?.();
+                setPaperStep('write');
+              }}>Self-check</Button>
+            )}
           </div>
         </>
       )}
@@ -637,6 +698,7 @@ export function GuidedTraceStep({
             size="lg"
             fullWidth
             onClick={onAdvance}
+            className="min-h-[50px]"
             trailingIcon={<ArrowRight className="w-4 h-4" />}
           >
             Continue

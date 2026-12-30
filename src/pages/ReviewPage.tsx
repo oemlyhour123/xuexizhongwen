@@ -10,6 +10,7 @@ import {
   Keyboard,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
@@ -22,7 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
 import { RatingDock } from '../components/study/RatingDock.tsx';
-import { StrokeQuizCanvas, type StrokeQuizSummary } from '../components/StrokeQuizCanvas.tsx';
+import { StrokeQuizCanvas, type StrokeQuizSummary, type StrokeState } from '../components/StrokeQuizCanvas.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
   Button,
@@ -63,7 +64,9 @@ import {
   type ReviewTrack,
   type StudyRecord,
 } from '../lib/fsrs.ts';
-import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
+import { numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
+import { buildPronunciationChoices, checkChineseOrPinyinInput, resolveAssistedReviewOutcome, sanitizePromptGloss } from '../lib/focusReview.ts';
+import { readPenOnlyPreference, writePenOnlyPreference, WRITING_PREFS_EVENT } from '../lib/strokeCalibration.ts';
 import {
   advanceReviewSession,
   buildEqualLengthToneChoices,
@@ -104,6 +107,7 @@ interface ReviewPageProps {
     bookId?: BookId
   ) => Promise<EnrollmentOutcome | number | void> | void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
+  onExitReview?: () => void;
   onFocusModeChange?: (focused: boolean) => void;
 }
 
@@ -182,6 +186,7 @@ export function ReviewPage({
   onEnrollUnit,
   onUpdateSettings,
   onFocusModeChange,
+  onExitReview,
 }: ReviewPageProps) {
   const [revealed, setRevealed] = useState(false);
   const [selectedToneChoice, setSelectedToneChoice] = useState<string | null>(null);
@@ -191,11 +196,25 @@ export function ReviewPage({
     mode: 'pinyin' | 'stroke';
   }>(() => ({ cardKey: null, mode: settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin' }));
   const [cardOccurrence, setCardOccurrence] = useState(0);
-  const [produceCheck, setProduceCheck] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [produceCheck, setProduceCheck] = useState<ReturnType<typeof checkChineseOrPinyinInput> | null>(null);
   const [sessionMode, setSessionMode] = useState<SessionMode>(() =>
     initialSessionModeForSetting(settings.reviewStrokeDefault)
   );
-  const [focusMode, setFocusMode] = useState(false);
+  const [focusMode, setFocusMode] = useState(true);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [penOnly, setPenOnly] = useState(readPenOnlyPreference);
+  const [pronunciationChoice, setPronunciationChoice] = useState<string | null>(null);
+  const [hintSignal, setHintSignal] = useState(0);
+  const [cardAssisted, setCardAssisted] = useState(false);
+  const [writingCharIndex, setWritingCharIndex] = useState(0);
+  const [paperStep, setPaperStep] = useState<'write' | 'compare' | null>(null);
+  const [paperResult, setPaperResult] = useState<'good' | 'again' | null>(null);
+  const [tracing, setTracing] = useState(false);
+  const [traced, setTraced] = useState(false);
+  const composingRef = useRef(false);
+  const optionsButtonRef = useRef<HTMLButtonElement>(null);
+  const optionsPanelRef = useRef<HTMLDivElement>(null);
+  const focusHeadingRef = useRef<HTMLHeadingElement>(null);
   const [strokeSummary, setStrokeSummary] = useState<StrokeQuizSummary | null>(null);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [sideGuidedRevealed, setSideGuidedRevealed] = useState(false);
@@ -474,7 +493,16 @@ export function ReviewPage({
     [currentCardIdentity]
   );
 
-  const reviewRecallAutoplayEnabled = isReviewStrokeRecallActive({
+  const isPronunciation = activeTrack === 'recognition' && currentRecord?.skillStage === 'recognize';
+  const isTone = activeTrack === 'recognition' && currentRecord?.skillStage === 'listen-tone';
+  const isTyping = activeTrack === 'recognition' && currentRecord?.skillStage === 'produce' &&
+    (produceMode === 'pinyin' || !currentHasHanzi);
+  const isFocusWriting = activeTrack === 'writing' ||
+    (activeTrack === 'recognition' && currentRecord?.skillStage === 'produce' && !isTyping);
+  const pronunciation = useMemo(() => lexeme && isPronunciation
+    ? buildPronunciationChoices(lexeme, undefined, activeTrack)
+    : null, [lexeme, isPronunciation, activeTrack]);
+  const reviewRecallAutoplayEnabled = !paperStep && isReviewStrokeRecallActive({
     hasCard: Boolean(currentRecord),
     hasLexeme: Boolean(lexeme),
     revealed,
@@ -533,6 +561,48 @@ export function ReviewPage({
     return () => onFocusModeChange?.(false);
   }, [focusMode, currentRecord, lexeme, onFocusModeChange]);
 
+  const closeOptions = useCallback(() => {
+    setOptionsOpen(false);
+    optionsButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+    optionsPanelRef.current?.focus();
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        closeOptions();
+      }
+    };
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node &&
+          !optionsPanelRef.current?.contains(event.target) &&
+          !optionsButtonRef.current?.contains(event.target)) closeOptions();
+    };
+    window.addEventListener('keydown', dismissOnEscape);
+    window.addEventListener('pointerdown', dismissOutside);
+    return () => {
+      window.removeEventListener('keydown', dismissOnEscape);
+      window.removeEventListener('pointerdown', dismissOutside);
+    };
+  }, [optionsOpen, closeOptions]);
+
+  useEffect(() => {
+    const sync = () => setPenOnly(readPenOnlyPreference());
+    window.addEventListener(WRITING_PREFS_EVENT, sync);
+    return () => window.removeEventListener(WRITING_PREFS_EVENT, sync);
+  }, []);
+
+  useEffect(() => {
+    setCardAssisted(false);
+  }, [currentCardIdentity, cardOccurrence]);
+
+  const handleRecallStrokeState = useCallback((state: StrokeState) => {
+    if (state.assisted) setCardAssisted(true);
+    setWritingCharIndex(state.charIndex);
+  }, []);
+
   const schedulePreview = useMemo(() => {
     if (!currentRecord) return null;
     return activeTrack === 'writing'
@@ -550,6 +620,15 @@ export function ReviewPage({
     setRevealed(false);
     setSelectedToneChoice(null);
     setProduceInput('');
+    setPronunciationChoice(null);
+    setHintSignal(0);
+    setWritingCharIndex(0);
+    setPaperStep(null);
+    setPaperResult(null);
+    setTracing(false);
+    setTraced(false);
+    setOptionsOpen(false);
+    composingRef.current = false;
     setProduceCheck(null);
     setStrokeSummary(null);
     setScratchpadOpen(false);
@@ -577,7 +656,7 @@ export function ReviewPage({
         silentOnAutoplayBlock: true,
       });
     }
-  }, [currentRecord?.lexemeId, currentCardIdentity, activeTrack, settings.reviewStrokeDefault]);
+  }, [currentRecord?.lexemeId, currentCardIdentity, activeTrack, cardOccurrence, settings.reviewStrokeDefault]);
 
   // Move focus cleanly to revealed answer when learner triggers reveal
   useEffect(() => {
@@ -604,6 +683,7 @@ export function ReviewPage({
   const handleStrokeComplete = useCallback(
     (summary: StrokeQuizSummary) => {
       cancelReviewAutoplay();
+      if (summary.assisted) setCardAssisted(true);
       setStrokeSummary(summary);
       focusAnswerOnRevealRef.current = true;
       setRevealed(true);
@@ -732,21 +812,27 @@ export function ReviewPage({
   // Keyboard shortcuts guarded with isShortcutBlocked: Space (flip), 1-4 (grade), R (audio), P (pinyin), W (write)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (isShortcutBlocked(e)) return;
+      if (composingRef.current || optionsOpen || tracing || paperStep || isShortcutBlocked(e)) return;
 
       if (e.code === 'Space') {
         if (currentRecord && !revealed) {
           e.preventDefault();
-          revealAnswer(true, true);
+          if (focusMode && isFocusWriting) {
+            cancelReviewAutoplay();
+            setPaperStep('write');
+          } else if (!focusMode || !isTyping) {
+            if (isPronunciation) setPronunciationChoice(null);
+            revealAnswer(true, true);
+          }
         }
       } else if (e.key.toLowerCase() === 'r') {
-        playManualReviewAudio();
+        if (!isPronunciation || revealed) playManualReviewAudio();
       } else if (e.key.toLowerCase() === 'p') {
         onUpdateSettings({
           pinyinMode: settings.pinyinMode === 'off' ? 'textbook' : 'off',
         });
       } else if (
-        e.key.toLowerCase() === 'w' &&
+        !focusMode && e.key.toLowerCase() === 'w' &&
         activeTrack === 'recognition' &&
         currentHasHanzi &&
         strokeFeatureEnabled &&
@@ -767,6 +853,14 @@ export function ReviewPage({
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [
+    optionsOpen,
+    tracing,
+    paperStep,
+    focusMode,
+    isFocusWriting,
+    isPronunciation,
+    isTyping,
+    cancelReviewAutoplay,
     currentRecord,
     activeTrack,
     currentHasHanzi,
@@ -784,16 +878,19 @@ export function ReviewPage({
 
   const handleVerifyProducePinyin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!lexeme) return;
-    const expectedTone = lexeme.tones.length === 1 ? lexeme.tones[0] : undefined;
-    const res = matchToneNumberedPinyin(produceInput, lexeme.pinyin, expectedTone);
-    setProduceCheck({
-      ok: res.matches,
-      msg: res.matches
-        ? `Exact match: ${res.markedInput}`
-        : `Entered “${res.markedInput || produceInput}”, expected ${lexeme.pinyin}`,
-    });
-    revealAnswer(true, true);
+    if (!lexeme || composingRef.current || revealed || !produceInput.trim()) return;
+    const result = checkChineseOrPinyinInput(produceInput, lexeme);
+    setProduceCheck(result);
+    if (result.status !== 'pinyin-unconverted') revealAnswer(true, true);
+  };
+
+  const produceCompositionHandlers = {
+    onCompositionStart: () => { composingRef.current = true; },
+    onCompositionEnd: () => { composingRef.current = false; },
+    onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter' && (composingRef.current || event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229)) event.preventDefault();
+    },
   };
 
   // Shared active-book enrollment block for empty & caught-up states
@@ -1164,6 +1261,311 @@ export function ReviewPage({
     );
   }
 
+  const renderPronunciationChoices = () => pronunciation && (
+    <div aria-label="Pronunciation choices" role="group" className="space-y-2">
+      {pronunciation.options.map((choice) => {
+        const selected = pronunciationChoice === choice;
+        const correct = revealed && choice === pronunciation.correct;
+        const incorrect = revealed && selected && !correct;
+        return (
+          <button key={choice} type="button" aria-pressed={selected} disabled={revealed}
+            data-result={correct ? 'correct' : incorrect ? 'incorrect' : undefined}
+            onClick={() => setPronunciationChoice(choice)}
+            className="focus-pronunciation-choice min-h-[54px] w-full text-lg font-pinyin">
+            <span lang="zh-Latn">{choice}</span>
+            {correct ? <Check className="size-5" aria-label="Correct" />
+              : incorrect ? <X className="size-5" aria-label="Incorrect" />
+              : <span className="focus-choice-marker" aria-hidden="true">{selected ? '●' : '○'}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const recognitionGloss = sanitizePromptGloss(lexeme.gloss, lexeme, 'recognize');
+  const recallGloss = sanitizePromptGloss(lexeme.gloss, lexeme, 'recall');
+  const clozeGloss = sanitizePromptGloss(lexeme.exampleEnglish || lexeme.gloss, lexeme, 'recall');
+  const isCorrect = isPronunciation
+    ? pronunciationChoice === pronunciation?.correct
+    : isTone
+      ? selectedToneChoice === lexeme.tones.join('-')
+      : produceCheck?.status === 'correct';
+  const checked = isPronunciation ? pronunciationChoice !== null : isTone
+    ? selectedToneChoice !== null : produceCheck !== null && produceCheck.status !== 'pinyin-unconverted';
+  const outcome = resolveAssistedReviewOutcome({
+    assisted: cardAssisted,
+    selfChecked: paperResult !== null,
+    selfCheckOutcome: paperResult ?? undefined,
+    baseSuggestedRating: strokeSummary?.suggestedRating ??
+      (checked ? (isCorrect ? Rating.Good : Rating.Again) : undefined),
+  });
+
+  if (focusMode) {
+    const hanzi = extractHanziChars(lexeme.word);
+    const wordAnswer = (
+      <p className="text-center text-[var(--ink)]">
+        <span lang="zh-Hans" className="font-hanzi text-2xl">{lexeme.word}</span>
+        {' · '}<span lang="zh-Latn" className="font-pinyin">{lexeme.pinyin}</span>
+        {' · '}{lexeme.gloss}
+      </p>
+    );
+    const traceAvailable = isFocusWriting && currentHasHanzi && !traced &&
+      (outcome.suggestedRating === 1 ||
+        (activeTrack === 'writing' ? currentRecord.writingLapses ?? 0 : currentRecord.lapses) > 0);
+    const finishTrace = () => {
+      setTracing(false);
+      setTraced(true);
+      window.requestAnimationFrame(() => answerRegionRef.current?.focus({ preventScroll: true }));
+    };
+    let prompt = 'Recall the missing word';
+    if (tracing) prompt = 'Trace each stroke in order';
+    else if (isPronunciation) prompt = 'Select the correct pronunciation';
+    else if (isTone) prompt = 'Listen and select the tones';
+    else if (isFocusWriting) prompt = 'Write “' + recallGloss + '” from memory';
+    else if (isTyping) prompt = 'Type “' + recallGloss + '” in Chinese';
+
+    const promptAudio = (
+      <IconButton label="Play audio prompt" variant="secondary" data-recall-replay="true" onClick={playManualReviewAudio}>
+        <Volume2 className="size-4" aria-hidden="true" />
+      </IconButton>
+    );
+
+    return (
+      <div data-review-stage="true" className="focus-practice-shell min-h-[100dvh] mx-auto max-w-[672px]">
+        <header className="relative z-30 grid grid-cols-[44px_1fr_44px] gap-3 items-center">
+          <button
+            type="button"
+            aria-label="Exit review"
+            className="focus-review-icon min-h-[44px] min-w-[44px]"
+            onClick={() => onExitReview ? onExitReview() : setFocusMode(false)}
+          >
+            <X className="size-5" aria-hidden="true" />
+          </button>
+          <ProgressLine label="Daily review progress" value={progress.completed}
+            max={Math.max(1, progress.total)} size="thin" colorVar="--accent-fill" />
+          <button ref={optionsButtonRef} type="button" aria-label="Review options"
+            aria-controls="review-focus-options" aria-expanded={optionsOpen}
+            className="focus-review-icon min-h-[44px] min-w-[44px]"
+            onClick={() => optionsOpen ? closeOptions() : setOptionsOpen(true)}>
+            <MoreHorizontal className="size-5" aria-hidden="true" />
+          </button>
+          {optionsOpen && (
+            <div id="review-focus-options" ref={optionsPanelRef} tabIndex={-1}
+              role="group" aria-label="Review options"
+              className="absolute top-full right-0 mt-2 w-[min(100%,320px)] rounded-[16px] border border-[var(--border-strong)] bg-[var(--surface-raised)] p-3 shadow-lg space-y-2">
+              <SegmentedControl mode="pill" semantics="radiogroup" ariaLabel="Review track mode"
+                options={SESSION_MODE_OPTIONS} value={sessionMode}
+                onChange={(next) => { handleSessionMode(next); closeOptions(); }} />
+              {currentHasHanzi && activeTrack === 'recognition' && currentRecord.skillStage === 'produce' && (
+                <SegmentedControl mode="pill" semantics="radiogroup" ariaLabel="Production input mode"
+                  options={PRODUCE_MODE_OPTIONS} value={produceMode}
+                  onChange={(mode) => {
+                    setProduceMode(mode);
+                    setPaperStep(null);
+                    setWritingCharIndex(0);
+                  }} />
+              )}
+              <Button variant="quiet" fullWidth aria-pressed={settings.reviewShowVisuals}
+                onClick={() => onUpdateSettings({ reviewShowVisuals: !settings.reviewShowVisuals })}>
+                Visuals {settings.reviewShowVisuals ? 'on' : 'off'}
+              </Button>
+              <Button variant="quiet" fullWidth aria-pressed={penOnly}
+                onClick={() => writePenOnlyPreference(!penOnly)}>
+                Pencil Only {penOnly ? 'on' : 'off'}
+              </Button>
+              <Button variant="quiet" fullWidth onClick={() => {
+                closeOptions();
+                setFocusMode(false);
+              }}>Exit full focus</Button>
+            </div>
+          )}
+        </header>
+
+        <section className="focus-practice-prompt text-center space-y-2">
+          <div className="flex justify-center items-center gap-2">
+            <h1 ref={focusHeadingRef} tabIndex={-1} className="font-semibold text-lg sm:text-2xl text-[var(--ink)]">
+              {prompt}
+            </h1>
+            {!revealed && (isFocusWriting || isTyping) && promptAudio}
+          </div>
+          {isFocusWriting && !revealed && !paperStep && (
+            <div className="flex flex-wrap justify-center gap-2" aria-label="Characters in this word">
+              {hanzi.map((char, index) => (
+                <span key={index}
+                  aria-label={'Character ' + (index + 1) + (index < writingCharIndex ? ' completed' : ' pending')}
+                  aria-current={index === writingCharIndex ? 'step' : undefined}
+                  className={'font-hanzi min-w-7 text-xl border-b-2 ' +
+                    (index === writingCharIndex ? 'border-[var(--accent-fill)]' : 'border-transparent')}>
+                  {index < writingCharIndex ? char : '＿'}
+                </span>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <div key={cardOccurrence} className="focus-practice-stage card-swap-enter space-y-3">
+          {tracing ? (
+            <StrokeQuizCanvas word={lexeme.word} theme={settings.theme} mode="guided"
+              focusLayout maxSize={460} onComplete={finishTrace} />
+          ) : isFocusWriting && !revealed && !paperStep ? (
+            <StrokeQuizCanvas word={lexeme.word} theme={settings.theme} mode="recall"
+              focusLayout maxSize={460} maskTargetChars externalHintSignal={hintSignal}
+              onStrokeStateChange={handleRecallStrokeState} onComplete={handleStrokeComplete} />
+          ) : paperStep && !revealed ? (
+            <div className="space-y-3 text-center">
+              {paperStep === 'compare' ? wordAnswer : (
+                <p className="text-[var(--ink-secondary-text)]">Write on paper, then reveal</p>
+              )}
+            </div>
+          ) : null}
+
+          {isPronunciation && pronunciation && (
+            <section aria-label="Pronunciation choices" className="space-y-2">
+              <p lang="zh-Hans" className="focus-recognize-word text-center font-hanzi text-5xl">{lexeme.word}</p>
+              {renderPronunciationChoices()}
+            </section>
+          )}
+
+          {isTone && !revealed && (
+            <div className="text-center space-y-3">
+              <Button variant="secondary" onClick={playManualReviewAudio} leadingIcon={<Volume2 className="size-4" />}>
+                Play audio
+              </Button>
+              <p className="text-sm text-[var(--ink-muted)]">{recognitionGloss}</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {toneChoices.map((choice) => (
+                  <Button key={choice} variant="secondary" onClick={() => {
+                    setSelectedToneChoice(choice);
+                    revealAnswer(false, true);
+                  }}>Tone {choice}</Button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!isPronunciation && !isTone && !isFocusWriting && !isTyping && !revealed && (
+            <div className="text-center space-y-2">
+              <p lang="zh-Hans" className="font-hanzi text-2xl">
+                {lexeme.exampleSentence ? maskClozeOccurrences(lexeme.exampleSentence, lexeme.word) : recallGloss}
+              </p>
+              {lexeme.exampleEnglish && <p className="text-sm text-[var(--ink-muted)]">{clozeGloss}</p>}
+            </div>
+          )}
+
+          {isTyping && !revealed && (
+            <form id="review-focus-produce" onSubmit={handleVerifyProducePinyin} className="space-y-2">
+              <Field id="review-produce-pinyin" label="Chinese characters or Pinyin with tones">
+                <TextInput id="review-produce-pinyin" type="text" inputMode="text" enterKeyHint="done"
+                  lang="zh-CN" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                  value={produceInput} onChange={(event) => {
+                    setProduceInput(event.target.value);
+                    setProduceCheck(null);
+                  }}
+                  {...produceCompositionHandlers}
+                  className="min-h-[50px] text-lg"
+                />
+              </Field>
+              {produceCheck && <p role="status" className="text-sm text-[var(--ink-secondary-text)]">{produceCheck.feedback}</p>}
+            </form>
+          )}
+        </div>
+
+        <footer className="focus-practice-actions space-y-2">
+          {gradeError && <InlineNotice tone="danger" title="Rating not saved" role="alert">{gradeError}</InlineNotice>}
+          {tracing ? (
+            <Button variant="quiet" fullWidth onClick={finishTrace}>Skip tracing</Button>
+          ) : revealed ? (
+            <>
+              <div ref={answerRegionRef} tabIndex={-1}
+                className="panel-reveal rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-3 text-center space-y-2 focus:outline-none">
+                {(outcome.assisted || paperResult || strokeSummary) ? (
+                  <p className="font-semibold text-[var(--ink)]">{outcome.label}</p>
+                ) : checked ? (
+                  <p className="font-semibold text-[var(--ink)]">{isCorrect ? 'Correct' : 'Try this word again'}</p>
+                ) : null}
+                <div className="flex items-center justify-center gap-2">
+                  {wordAnswer}
+                  <IconButton label="Replay audio" variant="quiet" data-recall-replay="true" onClick={playManualReviewAudio}>
+                    <Volume2 className="size-4" aria-hidden="true" />
+                  </IconButton>
+                </div>
+                {traceAvailable && (
+                  <Button variant="secondary" disabled={isGrading} onClick={() => {
+                    stopAllAudio();
+                    setTracing(true);
+                    window.requestAnimationFrame(() => focusHeadingRef.current?.focus({ preventScroll: true }));
+                  }}>Trace once</Button>
+                )}
+                {settings.reviewShowVisuals && (
+                  <WordVisualCard word={lexeme.word} gloss={lexeme.gloss} pos={lexeme.vocabItem?.pos}
+                    radical={lexeme.hanziItem?.radical} radicalName={lexeme.hanziItem?.radicalName}
+                    className="mx-auto max-w-sm" />
+                )}
+                {(lexeme.exampleSentence || pinnedZaoju) && (
+                  <details className="text-left text-sm">
+                    <summary className="min-h-[44px] content-center cursor-pointer text-[var(--ink-secondary-text)]">Example sentences</summary>
+                    {lexeme.exampleSentence && (
+                      <InteractiveSentence sentence={lexeme.exampleSentence} targetWord={lexeme.word}
+                        lessonId={lexeme.lessonId} scriptMode={settings.scriptMode} toneColors={settings.toneColors}
+                        voiceGender={settings.voiceGender} records={records} onRefreshData={onRefreshData}
+                        popoverMode="inline" showPinyin={Boolean(lexeme.examplePinyin)}
+                        sentencePinyin={lexeme.examplePinyin} translation={lexeme.exampleEnglish} showAudioButton />
+                    )}
+                    {pinnedZaoju && <p className="mt-2">Your saved sentence · <span lang="zh-Hans">{pinnedZaoju.input}</span></p>}
+                  </details>
+                )}
+              </div>
+              {schedulePreview && <RatingDock schedulePreview={schedulePreview} now={now} isGrading={isGrading}
+                suggestedRating={outcome.suggestedRating} maxWidthClass="max-w-[672px]" onGrade={(grade) => void handleGrade(grade)} />}
+            </>
+          ) : isFocusWriting ? (
+            paperStep === 'write' ? (
+              <Button fullWidth size="lg" variant="primary" className="min-h-[50px]" onClick={() => setPaperStep('compare')}>Reveal answer</Button>
+            ) : paperStep === 'compare' ? (
+              <div className="grid grid-cols-[1fr_2fr] gap-2">
+                <Button variant="secondary" onClick={() => {
+                  setPaperResult('again');
+                  setPaperStep(null);
+                  revealAnswer(true, true);
+                }}>Again</Button>
+                <Button variant="primary" onClick={() => {
+                  setPaperResult('good');
+                  setPaperStep(null);
+                  revealAnswer(true, true);
+                }}>Got it (self-checked)</Button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button variant="quiet" onClick={() => {
+                  setCardAssisted(true);
+                  setHintSignal((signal) => signal + 1);
+                }}>Show hint</Button>
+                <Button variant="quiet" onClick={() => {
+                  cancelReviewAutoplay();
+                  setPaperStep('write');
+                }}>Self-check</Button>
+              </div>
+            )
+          ) : isTyping ? (
+            <Button type="submit" form="review-focus-produce" variant="primary" size="lg" fullWidth className="min-h-[50px]"
+              disabled={!produceInput.trim()}>Check</Button>
+          ) : isPronunciation ? (
+            <>
+              <Button variant="primary" size="lg" fullWidth className="min-h-[50px]" disabled={!pronunciationChoice}
+                onClick={() => revealAnswer(true, true)}>Check</Button>
+              <Button variant="quiet" fullWidth onClick={() => {
+                setPronunciationChoice(null);
+                revealAnswer(true, true);
+              }}>Show answer</Button>
+            </>
+          ) : (
+            <Button variant="primary" size="lg" fullWidth className="min-h-[50px]" onClick={() => revealAnswer(true, true)}>Show answer</Button>
+          )}
+        </footer>
+      </div>
+    );
+  }
+
   const hasHanzi = extractHanziChars(lexeme.word).length > 0;
   const visualCueProps = {
     word: lexeme.word,
@@ -1172,8 +1574,6 @@ export function ReviewPage({
     radical: lexeme.hanziItem?.radical,
     radicalName: lexeme.hanziItem?.radicalName,
   };
-  const suggestedRating = strokeSummary?.suggestedRating;
-
   const clozeSentence = lexeme.exampleSentence
     ? maskClozeOccurrences(lexeme.exampleSentence, lexeme.word)
     : null;
@@ -1187,7 +1587,7 @@ export function ReviewPage({
       produceMode === 'stroke');
 
   // Keep desktop guided stroke pad collapsed/masked on recognition fronts until revealed or explicitly opened
-  const canShowGuidedSideCanvas = sidePadIsRecall || revealed || sideGuidedRevealed;
+  const canShowGuidedSideCanvas = sidePadIsRecall || revealed || (!isPronunciation && sideGuidedRevealed);
 
   // Strictly guarantee at most ONE active StrokeQuizCanvas across all viewports & drawers
   const showInlineRecognitionDrawer =
@@ -1337,39 +1737,11 @@ export function ReviewPage({
           }`}
         >
           {/* PROMPT SECTION BY SKILL STAGE */}
-          {activeTrack === 'recognition' && currentRecord.skillStage === 'recognize' && (
-            <div className="text-center space-y-5 py-2 sm:py-4">
-              <div className="text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
-                Recognition
-              </div>
-              <div
-                lang="zh-Hans"
-                className="font-hanzi text-5xl sm:text-6xl font-semibold text-[var(--ink)] leading-[1.2] tracking-normal"
-              >
-                {lexeme.word}
-              </div>
-              <div className="flex justify-center">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  data-recall-replay="true"
-                  leadingIcon={<Volume2 className="w-4 h-4" />}
-                  onClick={playManualReviewAudio}
-                >
-                  Listen
-                </Button>
-              </div>
-              <p className="text-sm text-[var(--ink-muted)]">
-                Recall the pronunciation and meaning
-              </p>
-              {lexeme.exampleSentence && lexeme.exampleSentence !== lexeme.word && (
-                <p
-                  lang="zh-Hans"
-                  className="text-sm sm:text-[0.9375rem] text-[var(--ink-secondary-text)] leading-[var(--leading-chinese)] max-w-md mx-auto pt-1"
-                >
-                  {lexeme.exampleSentence}
-                </p>
-              )}
+          {isPronunciation && (
+            <div className="text-center space-y-4">
+              <h2 className="text-lg font-semibold">Select the correct pronunciation</h2>
+              <p lang="zh-Hans" className="font-hanzi text-5xl">{lexeme.word}</p>
+              {renderPronunciationChoices()}
             </div>
           )}
 
@@ -1392,11 +1764,11 @@ export function ReviewPage({
                 </Button>
               </div>
               <div className="text-sm text-[var(--ink-secondary-text)]">
-                Meaning hint: <span className="font-medium text-[var(--ink)]">{lexeme.gloss}</span>
+                Meaning hint: <span className="font-medium text-[var(--ink)]">{recognitionGloss}</span>
               </div>
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
+                  <WordVisualCard {...visualCueProps} gloss={recognitionGloss} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
               <div className="flex flex-wrap justify-center gap-2 pt-1">
@@ -1445,14 +1817,14 @@ export function ReviewPage({
                 lang="zh-Hans"
                 className="font-hanzi text-xl sm:text-2xl font-medium text-[var(--ink)] leading-[var(--leading-chinese)] max-w-lg mx-auto py-2"
               >
-                {clozeSentence ?? lexeme.gloss}
+                {clozeSentence ?? recallGloss}
               </div>
               <p className="text-sm text-[var(--ink-muted)] max-w-md mx-auto">
-                {lexeme.exampleEnglish || lexeme.gloss}
+                {clozeGloss}
               </p>
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center pt-1">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
+                  <WordVisualCard {...visualCueProps} gloss={recallGloss} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
             </div>
@@ -1477,7 +1849,7 @@ export function ReviewPage({
               </div>
 
               <div className="text-center space-y-3 py-1">
-                <div className="text-2xl font-semibold text-[var(--ink)]">{lexeme.gloss}</div>
+                <div className="text-2xl font-semibold text-[var(--ink)]">{recallGloss}</div>
                 <div className="flex justify-center">
                   <Button
                     variant="secondary"
@@ -1493,11 +1865,11 @@ export function ReviewPage({
 
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
+                  <WordVisualCard {...visualCueProps} gloss={recallGloss} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
 
-              {produceMode === 'pinyin' ? (
+              {isTyping ? (
                 <form onSubmit={handleVerifyProducePinyin} className="space-y-3 max-w-md mx-auto">
                   <Field
                     id="review-produce-pinyin"
@@ -1519,6 +1891,8 @@ export function ReviewPage({
                         type="text"
                         inputMode="text"
                         enterKeyHint="done"
+                        lang="zh-CN"
+                        {...produceCompositionHandlers}
                         spellCheck={false}
                         autoComplete="off"
                         value={produceInput}
@@ -1537,17 +1911,17 @@ export function ReviewPage({
                     <p
                       role="status"
                       className={`inline-flex items-start gap-1.5 text-sm font-medium ${
-                        produceCheck.ok
+                        produceCheck.status === 'correct'
                           ? 'text-[var(--jade-text)]'
                           : 'text-[var(--danger-text)]'
                       }`}
                     >
-                      {produceCheck.ok ? (
+                      {produceCheck.status === 'correct' ? (
                         <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                       ) : (
                         <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                       )}
-                      <span>{produceCheck.msg}</span>
+                      <span>{produceCheck.feedback}</span>
                     </p>
                   )}
                 </form>
@@ -1564,6 +1938,7 @@ export function ReviewPage({
                     mode="recall"
                     maskTargetChars
                     size={200}
+                    onStrokeStateChange={handleRecallStrokeState}
                     onComplete={handleStrokeComplete}
                   />
                   {strokeSummary && (
@@ -1589,7 +1964,7 @@ export function ReviewPage({
                 <div className="text-xs font-medium text-[var(--accent-text)] tracking-[0.02em]">
                   Writing recall · <span lang="zh-Hans">书写</span>
                 </div>
-                <div className="text-2xl font-semibold text-[var(--ink)]">{lexeme.gloss}</div>
+                <div className="text-2xl font-semibold text-[var(--ink)]">{recallGloss}</div>
                 <div className="flex justify-center">
                   <Button
                     variant="secondary"
@@ -1604,7 +1979,7 @@ export function ReviewPage({
               </div>
               {settings.reviewShowVisuals && (
                 <div className="flex justify-center">
-                  <WordVisualCard {...visualCueProps} hideWordText className="w-full max-w-sm" />
+                  <WordVisualCard {...visualCueProps} gloss={recallGloss} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
               {showSideStrokePad ? (
@@ -1620,6 +1995,7 @@ export function ReviewPage({
                   maskTargetChars
                   size={224}
                   replaySignal={replaySignal}
+                  onStrokeStateChange={handleRecallStrokeState}
                   onComplete={handleStrokeComplete}
                 />
               )}
@@ -1627,7 +2003,7 @@ export function ReviewPage({
           )}
 
           {/* Pre-reveal inline Write Characters drawer (below xl, recognition track only, single-canvas safe) */}
-          {!revealed && showInlineRecognitionDrawer && (
+          {!revealed && !isPronunciation && showInlineRecognitionDrawer && (
             <div className="space-y-3">
               <div className="flex justify-center">
                 <Button
@@ -1687,11 +2063,18 @@ export function ReviewPage({
           {/* REVEAL ACTION OR REVEALED ANSWER */}
           {!revealed ? (
             <div className="pt-2 flex flex-col items-center gap-2">
+              {isPronunciation && (
+                <Button fullWidth size="lg" variant="primary" disabled={!pronunciationChoice}
+                  onClick={() => revealAnswer(true, true)}>Check</Button>
+              )}
               <Button
-                variant="primary"
+                variant={isPronunciation ? "quiet" : "primary"}
                 size="lg"
                 leadingIcon={<Eye className="w-4 h-4" />}
-                onClick={() => revealAnswer(true, true)}
+                onClick={() => {
+                  if (isPronunciation) setPronunciationChoice(null);
+                  revealAnswer(true, true);
+                }}
                 className="min-w-[200px]"
               >
                 Show Answer
@@ -1798,6 +2181,10 @@ export function ReviewPage({
                     <Volume2 className="w-4 h-4" />
                   </IconButton>
                 </div>
+              )}
+
+              {(outcome.assisted || paperResult) && (
+                <p className="text-center text-sm font-semibold text-[var(--ink)]">{outcome.label}</p>
               )}
 
               {strokeSummary && (
@@ -1929,6 +2316,7 @@ export function ReviewPage({
                   maskTargetChars
                   size={320}
                   replaySignal={replaySignal}
+                  onStrokeStateChange={handleRecallStrokeState}
                   onComplete={handleStrokeComplete}
                 />
               ) : canShowGuidedSideCanvas ? (
@@ -2026,7 +2414,7 @@ export function ReviewPage({
           schedulePreview={schedulePreview}
           now={now}
           isGrading={isGrading}
-          suggestedRating={suggestedRating}
+          suggestedRating={outcome.suggestedRating}
           maxWidthClass={stageWidthClass}
           onGrade={(grade) => void handleGrade(grade)}
         />

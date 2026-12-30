@@ -1160,3 +1160,122 @@ textarea {
     transition: none;
   }
 }
+
+.focus-practice-shell {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  align-content: start;
+  gap: clamp(0.5rem, 2vh, 1.25rem);
+  min-height: max(0px, calc(100dvh - var(--kb-inset) - 4.25rem));
+}
+
+.focus-practice-stage {
+  min-width: 0;
+  align-self: center;
+}
+
+.focus-practice-actions {
+  min-width: 0;
+}
+
+.focus-review-icon {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--ink);
+}
+
+.focus-review-icon:hover {
+  background: var(--surface-muted);
+}
+
+.focus-review-icon:focus-visible,
+.focus-pronunciation-choice:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.focus-pronunciation-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--ink-muted);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.focus-pronunciation-choice:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+
+.focus-pronunciation-choice[aria-pressed="true"] {
+  border-color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.focus-pronunciation-choice[data-result="correct"] {
+  border-color: var(--jade-text);
+  background: var(--jade-soft);
+  color: var(--jade-text);
+}
+
+.focus-pronunciation-choice[data-result="incorrect"] {
+  border-color: var(--danger-text);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.focus-choice-marker {
+  color: var(--accent-text);
+}
+
+@media (max-height: 520px) {
+  .focus-practice-shell {
+    gap: 0.5rem;
+  }
+
+  .focus-recognize-word {
+    font-size: 2rem;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .focus-practice-shell,
+  .guided-focus-session {
+    --focus-pad-limit: max(165px, calc(100dvh - 9.25rem - var(--kb-inset)));
+  }
+
+  .focus-practice-shell:has([data-focus-pad]) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto;
+  }
+
+  .focus-practice-shell:has([data-focus-pad]) > header {
+    grid-column: 1 / -1;
+  }
+
+  .focus-practice-shell:has([data-focus-pad]) .focus-practice-prompt {
+    align-self: center;
+  }
+
+  .focus-practice-shell:has([data-focus-pad]) .focus-practice-stage {
+    grid-column: 2;
+    grid-row: 2 / 4;
+  }
+
+  .focus-practice-shell:has([data-focus-pad]) .focus-practice-actions {
+    grid-column: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .focus-practice-shell .card-swap-enter,
+  .focus-practice-shell .panel-reveal,
+  .guided-focus-session .card-swap-enter {
+    animation: none;
+  }
+}

@@ -1,3 +1,4 @@
+import { StrokeGuideOverlay } from './StrokeGuideOverlay.tsx';
 import { Eye, EyeOff, Lightbulb, PenTool, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
@@ -38,6 +39,15 @@ export interface StrokeQuizSummary {
   allCompleted?: boolean;
 }
 
+export interface StrokeState {
+  strokeNum: number;
+  totalStrokes: number;
+  mistakes: number;
+  hintsUsed: number;
+  assisted: boolean;
+  charIndex: number;
+}
+
 export interface StrokeQuizCanvasProps {
   word: string;
   theme: 'light' | 'dark' | 'system';
@@ -45,6 +55,10 @@ export interface StrokeQuizCanvasProps {
   examMode?: boolean;
   maskTargetChars?: boolean;
   size?: number;
+  focusLayout?: boolean;
+  maxSize?: number;
+  externalHintSignal?: number;
+  onStrokeStateChange?: (info: StrokeState) => void;
   disabled?: boolean;
   replaySignal?: number;
   onComplete?: (summary: StrokeQuizSummary) => void;
@@ -112,11 +126,16 @@ function StrokeQuizCanvasInner({
   mode = 'recall',
   examMode = false,
   maskTargetChars = false,
-  size = 200,
+  size: compactSize = 200,
+  focusLayout = false,
+  maxSize = 460,
+  externalHintSignal = 0,
+  onStrokeStateChange,
   disabled = false,
   replaySignal = 0,
   onComplete,
 }: StrokeQuizCanvasProps) {
+  const size = focusLayout ? maxSize : compactSize;
   const chars = useMemo(() => extractHanziChars(word), [word]);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasBoxRef = useRef<HTMLDivElement>(null);
@@ -132,6 +151,14 @@ function StrokeQuizCanvasInner({
   const recalibrateQuizRef = useRef<((leniency: number) => void) | null>(null);
 
   const effectiveOutlineDefault = examMode ? false : mode === 'guided';
+
+  const [medians, setMedians] = useState<number[][][] | null>(null);
+  const [guideVisible, setGuideVisible] = useState(false);
+  const [renderedSize, setRenderedSize] = useState(size);
+  const [assisted, setAssisted] = useState(false);
+  const onStrokeStateChangeRef = useRef(onStrokeStateChange);
+  onStrokeStateChangeRef.current = onStrokeStateChange;
+  const previousHintRef = useRef(externalHintSignal);
 
   const [charIndex, setCharIndex] = useState(0);
   const [strokeNum, setStrokeNum] = useState(0);
@@ -166,10 +193,27 @@ function StrokeQuizCanvasInner({
       const summary = summarizeWordAttempt(word, nextAttempts);
       setTotalMistakes(summary.totalMistakes);
       setHintsUsed(summary.hintsUsed);
+      setAssisted(summary.assisted);
       setCompletedChars(summary.completedChars);
     },
     [word]
   );
+
+  useEffect(() => {
+    onStrokeStateChangeRef.current?.({
+      strokeNum, totalStrokes, mistakes: totalMistakes, hintsUsed,
+      assisted: assisted || (focusLayout && !examMode && mode === 'guided'),
+      charIndex,
+    });
+  }, [strokeNum, totalStrokes, totalMistakes, hintsUsed, assisted, charIndex, focusLayout, examMode, mode]);
+
+  useEffect(() => {
+    const changed = externalHintSignal > previousHintRef.current;
+    previousHintRef.current = externalHintSignal;
+    if (!changed || !focusLayout || examMode || disabled || completedRef.current) return;
+    syncMetricsFromAttempts(recordCharacterHint(attemptsRef.current, charIndex));
+    setGuideVisible(true);
+  }, [externalHintSignal, focusLayout, examMode, disabled, charIndex, syncMetricsFromAttempts]);
 
   useEffect(() => {
     const next = examMode ? false : mode === 'guided';
@@ -234,11 +278,14 @@ function StrokeQuizCanvasInner({
     setStrokeNum(0);
     strokeNumRef.current = 0;
     setTotalStrokes(0);
+    setMedians(null);
+    setGuideVisible(false);
 
     const isDark = theme === 'dark' || (theme === 'system' && systemDark);
     const palette = resolveCanvasPalette(isDark);
     const canvasSize = computeResponsiveCanvasSize(el.clientWidth || size, size, 160);
     activeCanvasSizeRef.current = canvasSize;
+    setRenderedSize(canvasSize);
     const initialLeniency = getStrokeLeniency(pointerTypeRef.current);
     activeQuizLeniencyRef.current = initialLeniency;
 
@@ -264,7 +311,10 @@ function StrokeQuizCanvasInner({
           offlineCharDataLoader(
             ch,
             (data) => {
-              if (runId === runIdRef.current) setTotalStrokes(data.strokes.length);
+              if (runId === runIdRef.current) {
+                setTotalStrokes(data.strokes.length);
+                if (focusLayout) setMedians(data.medians);
+              }
               onLoad(data);
             },
             (err) => {
@@ -303,7 +353,11 @@ function StrokeQuizCanvasInner({
         highlightOnComplete: false,
         onMistake: (data) => {
           if (runId !== runIdRef.current) return;
-          const next = recordCharacterMistake(attemptsRef.current, charIndex, 1);
+          let next = recordCharacterMistake(attemptsRef.current, charIndex, 1);
+          if (!examMode && focusLayout && data.mistakesOnStroke === 2) {
+            next = recordCharacterHint(next, charIndex);
+            setGuideVisible(true);
+          }
           syncMetricsFromAttempts(next);
           setStatus(
             `Stroke ${data.strokeNum + 1} — try again (${data.mistakesOnStroke} miss${
@@ -316,6 +370,7 @@ function StrokeQuizCanvasInner({
         },
         onCorrectStroke: (data) => {
           if (runId !== runIdRef.current) return;
+          setGuideVisible(false);
           strokeNumRef.current = data.strokeNum + 1;
           setStrokeNum(data.strokeNum + 1);
           setStatus(`Stroke ${data.strokeNum + 1} complete · ${data.strokesRemaining} left`);
@@ -337,6 +392,7 @@ function StrokeQuizCanvasInner({
           completedRef.current = true;
           setCompleted(true);
           const summary = summarizeWordAttempt(word, nextAttempts);
+          const assisted = summary.assisted || (focusLayout && !examMode && mode === 'guided');
           setStatus(
             summary.clean
               ? 'Clean recall complete'
@@ -350,9 +406,9 @@ function StrokeQuizCanvasInner({
             totalMistakes: summary.totalMistakes,
             charMistakes: summary.charMistakes,
             hintsUsed: summary.hintsUsed,
-            clean: summary.clean,
-            suggestedRating: summary.suggestedRating,
-            assisted: summary.assisted,
+            clean: summary.clean && !assisted,
+            suggestedRating: focusLayout && assisted ? 1 : summary.suggestedRating,
+            assisted,
             completedChars: summary.completedChars,
             allCompleted: summary.allCompleted,
           });
@@ -412,6 +468,7 @@ function StrokeQuizCanvasInner({
     mode,
     examMode,
     size,
+    focusLayout,
     disabled,
     quizNonce,
     word,
@@ -482,6 +539,7 @@ function StrokeQuizCanvasInner({
         const nextSize = computeResponsiveCanvasSize(entry.contentRect.width, size, 160);
         if (Math.abs(nextSize - activeCanvasSizeRef.current) >= 4) {
           activeCanvasSizeRef.current = nextSize;
+          setRenderedSize(nextSize);
           hostRef.current?.getWriter()?.updateDimensions({
             width: nextSize,
             height: nextSize,
@@ -501,7 +559,7 @@ function StrokeQuizCanvasInner({
     if (disabled || examMode || chars.length === 0) return;
     runIdRef.current += 1;
     hostRef.current?.cancel();
-    if (mode === 'recall' && !completedRef.current) {
+    if (focusLayout || (mode === 'recall' && !completedRef.current)) {
       syncMetricsFromAttempts(recordCharacterHint(attemptsRef.current, charIndex, 1));
     }
     outlineRef.current = true;
@@ -515,7 +573,7 @@ function StrokeQuizCanvasInner({
     }
     setStatus('Replaying stroke order…');
     setQuizNonce((n) => n + 1);
-  }, [disabled, examMode, chars.length, mode, charIndex, syncMetricsFromAttempts]);
+  }, [disabled, examMode, chars.length, mode, charIndex, syncMetricsFromAttempts, focusLayout]);
 
   useEffect(() => {
     if (!examMode && replaySignal > 0 && replaySignal !== prevReplaySignalRef.current) {
@@ -596,7 +654,7 @@ function StrokeQuizCanvasInner({
     if (disabled) return;
     runIdRef.current += 1;
     hostRef.current?.cancel();
-    const nextAttempts = resetWordAttempts(attemptsRef.current, examMode);
+    const nextAttempts = resetWordAttempts(attemptsRef.current, examMode || focusLayout);
     syncMetricsFromAttempts(nextAttempts);
     completedRef.current = false;
     animateNextRef.current = false;
@@ -617,7 +675,7 @@ function StrokeQuizCanvasInner({
 
   return (
     <div className="space-y-3">
-      {chars.length > 1 && (
+      {!focusLayout && chars.length > 1 && (
         <div
           className="flex flex-wrap items-center justify-center gap-1.5"
           aria-label="Characters in this word"
@@ -661,7 +719,7 @@ function StrokeQuizCanvasInner({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-[var(--ink-muted)]">
+      {!focusLayout && <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-[var(--ink-muted)]">
         <span>
           Stroke {strokeNum} / {totalStrokes || '—'}
         </span>
@@ -689,13 +747,14 @@ function StrokeQuizCanvasInner({
             <span className="text-[var(--amber-text)] font-semibold">Strict</span>
           </>
         )}
-      </div>
+      </div>}
 
       <div className="flex justify-center">
         <div
           ref={canvasBoxRef}
           className="relative w-full aspect-square rounded-[14px] border border-[var(--border-strong)] bg-[var(--canvas-paper)] overflow-hidden"
-          style={{ maxWidth: size }}
+          data-focus-pad={focusLayout || undefined}
+          style={{ maxWidth: focusLayout ? 'min(' + size + 'px, var(--focus-pad-limit, 100vw))' : size }}
         >
           <svg
             viewBox="0 0 260 260"
@@ -711,6 +770,10 @@ function StrokeQuizCanvasInner({
             ref={containerRef}
             className="hanzi-canvas relative z-10 w-full h-full [&>svg]:w-full [&>svg]:h-full"
           />
+          {focusLayout && (
+            <StrokeGuideOverlay medians={medians} strokeIndex={strokeNum} size={renderedSize} padding={12}
+              visible={!examMode && !completed && !disabled && !loadError && (mode === 'guided' || guideVisible)} />
+          )}
           {loadError && (
             <div
               role="alert"
@@ -727,6 +790,7 @@ function StrokeQuizCanvasInner({
         </div>
       </div>
 
+      {!focusLayout && <>
       <p className="text-center text-xs text-[var(--ink-muted)]" role="status" aria-live="polite">
         {status}
       </p>
@@ -771,6 +835,7 @@ function StrokeQuizCanvasInner({
         />
         <ControlButton onClick={handleReset} disabled={disabled} icon={RotateCcw} label="Reset" />
       </div>
+      </>}
     </div>
   );
 }

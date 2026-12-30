@@ -2068,6 +2068,7 @@ export function App() {
               onEnrollUnit={handleEnrollUnit}
               onUpdateSettings={handleUpdateSettings}
               onFocusModeChange={setStudyFocusMode}
+              onExitReview={handleReturnHome}
             />
           )}
 

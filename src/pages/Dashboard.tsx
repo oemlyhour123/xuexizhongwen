@@ -51,6 +51,7 @@ import {
   type ReviewLogEntry,
   type StudyRecord,
 } from '../lib/fsrs.ts';
+import { computeLessonProgressRing, computeStudyRhythm } from '../lib/focusReview.ts';
 import type { QuizAttemptRecord } from '../lib/quizEngine.ts';
 import {
   buildGlobalReviewSummary,
@@ -702,6 +703,10 @@ export function Dashboard({
     label: `Unit ${u.unitNumber}`,
   }));
 
+  const rhythm = computeStudyRhythm(logs);
+  const ring = computeLessonProgressRing(focusEvidence);
+  const applicableSteps = studyPathSteps.filter((step) => step.status !== 'not-applicable');
+  const completeSteps = applicableSteps.filter((step) => step.status === 'complete').length;
   const activeBookProgress = seriesProgress[activeBookNumber];
 
   return (
@@ -766,25 +771,38 @@ export function Dashboard({
             >
               {volumeTitleZh}
             </span>
-            <span className="hidden sm:inline text-xs text-[var(--ink-muted)]">
+            <span className="text-xs text-[var(--ink-muted)]">
               · {todayFormatted}
             </span>
           </div>
 
-          {onOpenBookChooser && (
-            <button
-              type="button"
-              onClick={onOpenBookChooser}
-              className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink-secondary-text)] hover:border-[var(--border-strong)] hover:text-[var(--ink)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          <div className="flex items-center gap-3">
+            <div
+              role="img"
+              aria-label={rhythm.activeDays + ' study days in the past five days' + (rhythm.studiedToday ? ', including today' : '')}
+              className="flex gap-1.5"
             >
-              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Switch book</span>
-            </button>
-          )}
+              {rhythm.recentDots.map((active, index) => (
+                <span key={index} className={active
+                  ? 'size-2 rounded-full bg-[var(--jade-fill)]'
+                  : 'size-2 rounded-full border border-[var(--ink-muted)]'} />
+              ))}
+            </div>
+            {onOpenBookChooser && (
+              <button
+                type="button"
+                onClick={onOpenBookChooser}
+                className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--ink-secondary-text)] hover:border-[var(--border-strong)] hover:text-[var(--ink)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Switch book</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 @[860px]:grid-cols-12 gap-6 @[860px]:gap-10 items-start">
-          <div className="@[860px]:col-span-7 space-y-4 min-w-0">
+        <div className="editorial-sheet study-surface-clean rounded-[20px] border border-[var(--border)] bg-[var(--surface)] overflow-hidden grid grid-cols-1 @[860px]:grid-cols-12">
+          <div className="row-start-2 @[860px]:row-start-1 @[860px]:col-span-7 space-y-5 min-w-0 p-5 sm:p-8">
             <ChapterHeading
               number={focusContext.lessonNumber}
               titleZh={titleZhDisplay}
@@ -809,6 +827,41 @@ export function Dashboard({
               }
             />
 
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <h2 className="text-lg sm:text-xl font-semibold text-[var(--ink)] leading-snug">
+                  {recommendation.title}
+                </h2>
+                <p className="text-sm text-[var(--ink-secondary-text)] leading-relaxed max-w-[60ch]">
+                  {recommendation.detail}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={handleRecommendationPrimary}
+                  className="min-h-[48px]"
+                  trailingIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
+                >
+                  {recommendation.ctaLabel}
+                </Button>
+                {recommendation.step === 'review' && (
+                  <Button
+                    variant="quiet"
+                    size="md"
+                    onClick={() =>
+                      onNavigate('reader', {
+                        bookId: activeBookId,
+                        lessonId: focusContext.canonicalLessonId,
+                      })
+                    }
+                  >
+                    Continue Lesson {focusContext.lessonNumber}
+                  </Button>
+                )}
+              </div>
+            </div>
             <div className="space-y-2">
               <StudyExpression
                 context="today"
@@ -829,260 +882,176 @@ export function Dashboard({
               )}
             </div>
 
-            {/* 2. One Next Recommended Action Hero Card */}
-            <StudySurface
-              elevated
-              padding="md"
-              className="space-y-3 border-[var(--border-strong)]"
-            >
-              <div className="text-xs font-medium text-[var(--ink-muted)]">
-                Next recommended step
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-lg sm:text-xl font-semibold text-[var(--ink)] leading-snug">
-                  {recommendation.title}
-                </h2>
-                <p className="text-sm text-[var(--ink-secondary-text)] leading-relaxed max-w-[60ch]">
-                  {recommendation.detail}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <Button
-                  variant="primary"
-                  size="md"
-                  onClick={handleRecommendationPrimary}
-                  trailingIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
-                >
-                  {recommendation.ctaLabel}
-                </Button>
-                {recommendation.step === 'review' && (
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    onClick={() =>
-                      onNavigate('reader', {
-                        bookId: activeBookId,
-                        lessonId: focusContext.canonicalLessonId,
-                      })
-                    }
-                  >
-                    Continue Lesson {focusContext.lessonNumber}
-                  </Button>
-                )}
-              </div>
-            </StudySurface>
           </div>
 
-          {/* Right column: Book 5 authored lesson illustration plate */}
-          {focusPlate && (
-            <div className="@[860px]:col-span-5 min-w-0">
-              <figure className="space-y-2">
-                <div className="aspect-[4/3] w-full max-w-md @[860px]:max-w-none rounded-[14px] overflow-hidden border border-[var(--border)] bg-[var(--surface-muted)]">
+          <div className="row-start-1 @[860px]:col-span-5 min-w-0 p-4 sm:p-6 @[860px]:border-l border-[var(--divider)] bg-[var(--surface-muted)]">
+            <figure className="relative">
+              <div className="aspect-[4/3] overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--canvas-paper)]">
+                {focusPlate ? (
                   <img
                     src={focusPlate.src}
                     alt={focusPlate.alt}
                     width={focusPlate.width}
                     height={focusPlate.height}
-                    className="w-full h-full object-cover dark:brightness-90 dark:contrast-105"
+                    className="w-full h-full object-cover dark:brightness-90"
                   />
-                </div>
-                {(focusPlate.captionZh || focusPlate.captionEn) && (
-                  <figcaption className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-[var(--ink-muted)]">
-                    {focusPlate.captionZh && (
-                      <span lang={zhLang} className="font-songti tracking-normal">
-                        {formatScript(focusPlate.captionZh, settings.scriptMode)}
-                      </span>
-                    )}
-                    {focusPlate.captionEn && <span>{focusPlate.captionEn}</span>}
-                  </figcaption>
+                ) : (
+                  <div className="grid h-full content-center justify-items-center gap-2 px-4 text-center">
+                    <span className="text-sm font-semibold text-[var(--ink-secondary-text)]">{bookMeta.titleEn}</span>
+                    <span lang={zhLang} className="font-songti text-3xl sm:text-5xl text-[var(--ink)]">{volumeTitleZh}</span>
+                  </div>
                 )}
-              </figure>
+              </div>
+              <div
+                role="img"
+                aria-label={(focusEvidence.steps['read-listen'].totalCount ? 'Reading progress, ' : 'Lesson progress, ') +
+                  ring.pct + '%. ' + ring.completedLabel + ', ' + ring.totalLabel + ', ' + ring.remainingLabel}
+                className="absolute right-2 bottom-0 size-[72px] grid place-items-center rounded-full bg-[var(--surface)] border border-[var(--border)] shadow-md text-[var(--ink)]"
+              >
+                <svg viewBox="0 0 64 64" className="absolute inset-0 size-full -rotate-90" aria-hidden="true">
+                  <circle cx="32" cy="32" r="26" fill="none" stroke="var(--divider)" strokeWidth="4" />
+                  <circle cx="32" cy="32" r="26" fill="none" stroke={ring.isComplete ? 'var(--jade-fill)' : 'var(--accent-fill)'}
+                    strokeWidth="4" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - ring.pct}
+                    className="transition-[stroke-dashoffset] motion-reduce:transition-none" />
+                </svg>
+                <span className="grid gap-0.5 text-center leading-none">
+                  <span className="text-sm font-semibold leading-none tabular-nums">{ring.pct}%</span>
+                  <span className="text-xs leading-none">{ring.unitLabel}</span>
+                </span>
+              </div>
+              <figcaption className="min-h-11 pt-2 pr-[88px] flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--ink-muted)]">
+                {focusPlate?.captionZh && (
+                  <span lang={zhLang} className="font-songti">{formatScript(focusPlate.captionZh, settings.scriptMode)}</span>
+                )}
+                {focusPlate?.captionEn || (focusPlate ? '' : 'Lesson ' + focusContext.lessonNumber)}
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <div className="@container">
+        <div className="grid grid-cols-1 @[920px]:grid-cols-12 gap-6 items-start">
+          <StudyPath
+            steps={studyPathSteps}
+            accentVar={bookMeta.accentVar}
+            scriptMode={settings.scriptMode}
+            onSelectStep={handleSelectStep}
+            className="@[920px]:col-span-7 min-w-0"
+            action={<StepSummaryPips completed={completeSteps} total={applicableSteps.length} />}
+          />
+          <section aria-label="Memory Review" className="@[920px]:col-span-5 @[920px]:sticky @[920px]:top-4 min-w-0 space-y-3">
+            <div className="rounded-[20px] border border-[var(--border)] bg-[var(--accent-fill)] text-[var(--ink-on-fill)] dark:bg-[var(--surface-raised)] dark:text-[var(--ink)] shadow-sm p-5 sm:p-6 space-y-4">
+              <h2 className="text-lg font-semibold">Memory Review</h2>
+              <div className="flex flex-wrap items-baseline gap-2">
+                <strong className="text-5xl leading-none tabular-nums">{formatCount(effectiveSummary.totalDueNow)}</strong>
+                <span className="text-sm">due now</span>
+                {effectiveSummary.newAvailableCount > 0 && (
+                  <span className="text-sm">including {formatCount(effectiveSummary.newAvailableCount)} new</span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums">
+                <span>Recognition <strong>{formatCount(effectiveSummary.recognitionDueNow)}</strong></span>
+                <span>Writing <strong>{formatCount(effectiveSummary.writingDueNow)}</strong></span>
+                {effectiveSummary.recognitionDueNow + effectiveSummary.writingDueNow > effectiveSummary.totalDueNow && (
+                  <span>(tracks may overlap)</span>
+                )}
+              </div>
+              {effectiveSummary.totalDueNow > 0 ? (
+                <p className="text-sm">Review the cards ready now, one at a time.</p>
+              ) : effectiveSummary.isWaitingForNextStep && waitLabel ? (
+                <p className="flex items-center gap-2 text-sm"><Clock className="size-4 shrink-0" aria-hidden="true" /> Next learning step in {waitLabel}</p>
+              ) : effectiveSummary.canShowTodayCompleteSeal ? (
+                <div className="flex items-center gap-2 text-sm">
+                  <span className="inline-flex shrink-0 rounded-lg bg-[var(--surface)] p-1">
+                    <SealStamp label="今日完成" size="sm" scriptMode={settings.scriptMode} ariaLabel="Today's reviews completed" />
+                  </span>
+                  <span>Caught up today · {formatCount(effectiveSummary.todayReviewedCount)} reviewed</span>
+                </div>
+              ) : (
+                <p className="text-sm">{records.length === 0
+                  ? 'Enroll ' + bookMeta.titleEn + ' Lesson 1 below to start spaced review.'
+                  : 'Your queues are clear for now.'}</p>
+              )}
+              <button type="button" onClick={() => onNavigate('review')}
+                className="w-full min-h-[48px] rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] font-semibold hover:bg-[var(--surface-muted)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current">
+                Open Review
+              </button>
             </div>
-          )}
-        </div>
-      </section>
 
-      {/* 3. Global Review Summary Strip */}
-      <section
-        aria-label="Global review summary"
-        className="pt-5 border-t border-[var(--divider)] space-y-3"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5">
-          <div className="min-w-0 space-y-1.5">
-            {effectiveSummary.totalDueNow > 0 ? (
-              <>
-                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                  <span className="text-base font-semibold text-[var(--ink)] tabular-nums">
-                    {formatCount(effectiveSummary.totalDueNow)} due now in Review
-                  </span>
-                  {effectiveSummary.newAvailableCount > 0 && (
-                    <span className="text-xs font-mono tabular-nums text-[var(--ink-muted)]">
-                      {formatCount(effectiveSummary.newAvailableCount)} new available
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm tabular-nums text-[var(--ink-secondary-text)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0"
-                      aria-hidden="true"
-                    />
-                    Recognition:{' '}
-                    <strong className="font-semibold text-[var(--ink)]">
-                      {formatCount(effectiveSummary.recognitionDueNow)}
-                    </strong>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      className="w-2 h-2 rounded-xs bg-[var(--ink-secondary-text)] shrink-0"
-                      aria-hidden="true"
-                    />
-                    Writing:{' '}
-                    <strong className="font-semibold text-[var(--ink)]">
-                      {formatCount(effectiveSummary.writingDueNow)}
-                    </strong>
-                  </span>
-                </div>
-              </>
-            ) : effectiveSummary.isWaitingForNextStep && waitLabel ? (
-              <div className="flex items-start gap-2.5">
-                <Clock
-                  className="w-4 h-4 text-[var(--amber-text)] shrink-0 mt-0.5"
-                  aria-hidden="true"
-                />
-                <div className="space-y-0.5">
-                  <div className="text-sm font-semibold text-[var(--ink)]">
-                    Next learning step scheduled in{' '}
-                    <span className="font-mono tabular-nums">{waitLabel}</span>
-                  </div>
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    Continue reading or writing while your short interval finishes.
-                  </p>
-                </div>
-              </div>
-            ) : effectiveSummary.canShowTodayCompleteSeal ? (
-              <div className="flex items-center gap-2.5">
-                <SealStamp
-                  label="今日完成"
-                  size="sm"
-                  scriptMode={settings.scriptMode}
-                  ariaLabel="Today's reviews completed"
-                />
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[var(--jade-text)]">
-                    All reviews caught up for today
-                  </div>
-                  <div className="text-xs text-[var(--ink-muted)] tabular-nums">
-                    {formatCount(effectiveSummary.todayReviewedCount)}{' '}
-                    {effectiveSummary.todayReviewedCount === 1 ? 'review' : 'reviews'} logged today
-                    · Recognition: 0 · Writing: 0
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-0.5">
-                <div className="text-sm font-semibold text-[var(--ink)]">
-                  No cards due right now
-                </div>
-                <p className="text-xs text-[var(--ink-muted)]">
-                  {records.length === 0
-                    ? `Enroll ${bookMeta.titleEn} Lesson 1 below to start spaced review.`
-                    : 'Your recognition and writing queues are clear.'}
-                </p>
-              </div>
-            )}
-          </div>
+            {(effectiveSummary.backlogOverflow > 0 || dueWordPreview.length > 0) && (
+              <div className="divide-y divide-[var(--divider)]">
+                {effectiveSummary.backlogOverflow > 0 && (
+                  <DisclosureRow
+                    title="Backlog smoothing active"
+                    subtitle={`${formatCount(effectiveSummary.backlogOverflow)} extra overdue cards spread across coming days`}
+                    badge={
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--amber-text)]">
+                        <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        Capped
+                      </span>
+                    }
+                  >
+                    <p className="text-xs text-[var(--ink-secondary-text)] leading-relaxed">
+                      Today&apos;s recognition queue is capped at{' '}
+                      <strong className="font-semibold text-[var(--ink)]">
+                        {formatCount(settings.maxReviewsPerDay)} reviews
+                      </strong>
+                      . The remaining{' '}
+                      <strong className="font-semibold text-[var(--ink)]">
+                        {formatCount(effectiveSummary.backlogOverflow)} overdue cards
+                      </strong>{' '}
+                      stay queued across coming days without losing FSRS progress.
+                    </p>
+                  </DisclosureRow>
+                )}
 
-          <Button
-            variant={effectiveSummary.totalDueNow > 0 ? 'secondary' : 'quiet'}
-            size="sm"
-            className="shrink-0 self-start sm:self-center"
-            onClick={() => onNavigate('review')}
-          >
-            Open Review
-          </Button>
-        </div>
-
-        {(effectiveSummary.backlogOverflow > 0 || dueWordPreview.length > 0) && (
-          <div className="divide-y divide-[var(--divider)]">
-            {effectiveSummary.backlogOverflow > 0 && (
-              <DisclosureRow
-                title="Backlog smoothing active"
-                subtitle={`${formatCount(effectiveSummary.backlogOverflow)} extra overdue cards spread across coming days`}
-                badge={
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--amber-text)]">
-                    <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                    Capped
-                  </span>
-                }
-              >
-                <p className="text-xs text-[var(--ink-secondary-text)] leading-relaxed">
-                  Today&apos;s recognition queue is capped at{' '}
-                  <strong className="font-semibold text-[var(--ink)]">
-                    {formatCount(settings.maxReviewsPerDay)} reviews
-                  </strong>
-                  . The remaining{' '}
-                  <strong className="font-semibold text-[var(--ink)]">
-                    {formatCount(effectiveSummary.backlogOverflow)} overdue cards
-                  </strong>{' '}
-                  stay queued across coming days without losing FSRS progress.
-                </p>
-              </DisclosureRow>
-            )}
-
-            {dueWordPreview.length > 0 && (
-              <DisclosureRow
-                title={`Preview scheduled due words (${formatCount(dueWordPreview.length)})`}
-                subtitle="Scheduled by FSRS for review now"
-              >
-                <div className="divide-y divide-[var(--divider)]">
-                  {dueWordPreview.map((entry) => (
-                    <div key={entry.lexemeId} className="flex items-center gap-3 py-2">
-                      <ToneColoredWord
-                        text={formatScript(entry.word, settings.scriptMode)}
-                        tones={entry.tones}
-                        enabled={settings.toneColors}
-                        className="font-hanzi text-base font-semibold text-[var(--ink)] shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs text-[var(--ink)] leading-snug break-words">
-                          {entry.gloss}
+                {dueWordPreview.length > 0 && (
+                  <DisclosureRow
+                    title={`Preview scheduled due words (${formatCount(dueWordPreview.length)})`}
+                    subtitle="Scheduled by FSRS for review now"
+                  >
+                    <div className="divide-y divide-[var(--divider)]">
+                      {dueWordPreview.map((entry) => (
+                        <div key={entry.lexemeId} className="flex items-center gap-3 py-2">
+                          <ToneColoredWord
+                            text={formatScript(entry.word, settings.scriptMode)}
+                            tones={entry.tones}
+                            enabled={settings.toneColors}
+                            className="font-hanzi text-base font-semibold text-[var(--ink)] shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs text-[var(--ink)] leading-snug break-words">
+                              {entry.gloss}
+                            </div>
+                            <div
+                              lang="zh-Latn"
+                              className="font-pinyin text-xs text-[var(--ink-muted)] truncate"
+                            >
+                              {entry.pinyin}
+                            </div>
+                          </div>
+                          <IconButton
+                            label={`Play ${entry.word}`}
+                            onClick={() =>
+                              playMandarinAudio({
+                                text: entry.word,
+                                voice: settings.voiceGender,
+                              })
+                            }
+                          >
+                            <Volume2 className="w-4 h-4" aria-hidden="true" />
+                          </IconButton>
                         </div>
-                        <div
-                          lang="zh-Latn"
-                          className="font-pinyin text-xs text-[var(--ink-muted)] truncate"
-                        >
-                          {entry.pinyin}
-                        </div>
-                      </div>
-                      <IconButton
-                        label={`Play ${entry.word}`}
-                        onClick={() =>
-                          playMandarinAudio({
-                            text: entry.word,
-                            voice: settings.voiceGender,
-                          })
-                        }
-                      >
-                        <Volume2 className="w-4 h-4" aria-hidden="true" />
-                      </IconButton>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </DisclosureRow>
+                  </DisclosureRow>
+                )}
+              </div>
             )}
-          </div>
-        )}
-      </section>
-
-      {/* 4. Ordered Study Path (循序渐进 · Your study path) */}
-      <StudyPath
-        steps={studyPathSteps}
-        accentVar={bookMeta.accentVar}
-        scriptMode={settings.scriptMode}
-        onSelectStep={handleSelectStep}
-        className="pt-5 border-t border-[var(--divider)]"
-      />
+          </section>
+        </div>
+      </div>
 
       {/* Section switcher: Current Book Curriculum vs Progress & Series */}
       <div id="dashboard-sections-tabs" className="scroll-mt-4">
@@ -1611,6 +1580,21 @@ export function Dashboard({
           <LegalLinks />
         </div>
       </footer>
+    </div>
+  );
+}
+
+function StepSummaryPips({ completed, total }: { completed: number; total: number }) {
+  return (
+    <div className="flex flex-col items-end gap-1 text-xs tabular-nums text-[var(--ink-muted)]">
+      <span>{completed} of {total} complete</span>
+      <span className="flex gap-1" aria-hidden="true">
+        {Array.from({ length: total }, (_, index) => (
+          <span key={index} className={index < completed
+            ? 'size-1.5 rounded-full bg-[var(--jade-fill)]'
+            : 'size-1.5 rounded-full border border-[var(--ink-muted)]'} />
+        ))}
+      </span>
     </div>
   );
 }
