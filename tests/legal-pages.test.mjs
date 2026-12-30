@@ -113,10 +113,12 @@ test('terms of service covers acceptance, acceptable use, independence, and disc
   }
 });
 
-test('vercel.json serves /privacy and /terms via cleanUrls before the SPA rewrite', () => {
+test('vercel.json serves static /privacy and /terms without swallowing SPA routes', () => {
+  // Note: `cleanUrls: true` must NOT be set — it breaks the SPA catch-all rewrite
+  // to /index.html (deep links such as /b5/lesson/2 and /auth/callback 404).
   const vercel = JSON.parse(read('vercel.json'));
-  assert.equal(vercel.cleanUrls, true, 'cleanUrls must map /privacy -> /privacy.html');
-  const spaRewrite = vercel.rewrites[0];
+  assert.equal(vercel.cleanUrls, undefined, 'cleanUrls must stay unset to keep SPA deep links working');
+  const [spaRewrite, privacyRewrite, termsRewrite] = vercel.rewrites;
   assert.equal(spaRewrite.destination, '/index.html');
   for (const excluded of ['assets/', 'api/', 'sw\\.js', 'manifest\\.webmanifest', 'icon\\.svg']) {
     assert.ok(
@@ -124,6 +126,15 @@ test('vercel.json serves /privacy and /terms via cleanUrls before the SPA rewrit
       `SPA rewrite must keep excluding ${excluded}`
     );
   }
+  assert.ok(
+    spaRewrite.source.includes('privacy(?:\\.html)?$') &&
+      spaRewrite.source.includes('terms(?:\\.html)?$'),
+    'SPA rewrite must not swallow /privacy or /terms (and their .html files)'
+  );
+  assert.deepEqual(privacyRewrite, { source: '/privacy', destination: '/privacy.html' });
+  assert.deepEqual(termsRewrite, { source: '/terms', destination: '/terms.html' });
+  assert.ok(read('public/privacy.html').length > 5000, 'public/privacy.html must be the static document');
+  assert.ok(read('public/terms.html').length > 5000, 'public/terms.html must be the static document');
 });
 
 test('PWA service-worker fallback excludes /privacy and /terms navigations', () => {

@@ -1,8 +1,8 @@
 /**
  * Generates the crawlable, zero-JavaScript legal pages required for Google
  * OAuth verification:
- *   public/privacy.html  -> served at /privacy (Vercel cleanUrls)
- *   public/terms.html    -> served at /terms   (Vercel cleanUrls)
+ *   public/privacy.html  -> served at /privacy (vercel.json rewrite)
+ *   public/terms.html    -> served at /terms   (vercel.json rewrite)
  *
  * Content comes from src/content/legal.ts so the static pages and the in-app
  * LegalPage component can never drift apart. Run with `npm run generate:legal`.
