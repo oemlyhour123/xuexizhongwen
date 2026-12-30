@@ -20,6 +20,7 @@ import {
   type AccountBusyAction,
 } from '../account/index.ts';
 import { ConfirmAction } from '../ConfirmAction.tsx';
+import { LegalLinks } from '../LegalLinks.tsx';
 import { Sheet } from '../Sheet.tsx';
 import { Button } from '../ui/Button.tsx';
 import { DisclosureRow } from '../ui/DisclosureRow.tsx';
@@ -1103,6 +1104,9 @@ export function SettingsPanel({
               </button>
             );
           })}
+          <div className="mt-3 border-t border-[var(--divider)] px-1 pt-2">
+            <LegalLinks />
+          </div>
         </nav>
 
         <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain p-6 pb-[calc(2rem+var(--safe-bottom))] space-y-6">
@@ -1144,6 +1148,10 @@ export function SettingsPanel({
                   <ChevronRight className="w-4 h-4 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
                 </button>
               ))}
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--divider)] pt-2">
+              <span className="text-xs text-[var(--ink-muted)]">Zhongwen Studio</span>
+              <LegalLinks />
             </div>
           </div>
         ) : (

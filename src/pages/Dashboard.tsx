@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookSeriesShelf, type BookShelfProgress } from '../components/BookSeriesShelf.tsx';
+import { LegalLinks } from '../components/LegalLinks.tsx';
 import type { NavTab } from '../components/Layout.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { getSyncPresentation } from '../components/shell/navConfig.ts';
@@ -1606,6 +1607,9 @@ export function Dashboard({
             </span>
           )}
         </button>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0">
+          <LegalLinks />
+        </div>
       </footer>
     </div>
   );

@@ -1,6 +1,7 @@
 import { Compass, Settings } from 'lucide-react';
 import { useMemo } from 'react';
 import { AccountAvatar, GoogleMark } from '../components/account/index.ts';
+import { LegalLinks } from '../components/LegalLinks.tsx';
 import {
   BookSeriesShelf,
   type BookShelfProgress,
@@ -277,6 +278,13 @@ export function BookSelectionPage({
         >
           Settings, sign-in &amp; backup
         </Button>
+
+        <div className="w-full flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pt-1">
+          <p className="text-xs text-[var(--ink-muted)]">
+            Local-first · Guest mode works without an account
+          </p>
+          <LegalLinks />
+        </div>
       </footer>
     </div>
   );

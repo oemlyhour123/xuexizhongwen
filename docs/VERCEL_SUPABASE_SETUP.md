@@ -6,6 +6,27 @@ Zhongwen Studio works out of the box in **Guest Local-First Mode** (offline PWA 
 
 ---
 
+## Public Legal Pages & Google Auth Platform URLs
+
+The static, crawlable legal pages live at `/privacy` and `/terms` (`public/privacy.html` and `public/terms.html`, generated from [`src/content/legal.ts`](../src/content/legal.ts) with `npm run generate:legal`). They are linked from the book chooser, dashboard footer, and Settings panel, and are excluded from the PWA navigation fallback.
+
+Use these exact values in **Google Cloud Console → Google Auth Platform**:
+
+| Google Auth Platform field | Value |
+|---|---|
+| Application home page | `https://xuexizhongwen-gilt.vercel.app` |
+| Application privacy policy link | `https://xuexizhongwen-gilt.vercel.app/privacy` |
+| Application terms of service link | `https://xuexizhongwen-gilt.vercel.app/terms` |
+| Authorized domain (Branding) | `xuexizhongwen-gilt.vercel.app` |
+| Authorized JavaScript origins (Clients) | `https://xuexizhongwen-gilt.vercel.app` (plus `http://localhost:5173` for local dev only) |
+| Authorized redirect URI (Clients) | `https://<project-ref>.supabase.co/auth/v1/callback` — copy the **Callback URL** from Supabase → Authentication → Sign In / Providers → Google |
+
+`vercel.app` is on the Public Suffix List, so `xuexizhongwen-gilt.vercel.app` is a top private domain that Google accepts as an authorized domain. Do **not** add `https://xuexizhongwen-gilt.vercel.app/auth/callback` as the Google redirect URI — Supabase handles the Google handshake and then redirects to that app route. When the app is in External / Testing mode, add each Google account that should be able to sign in under **Audience → Test users**, or publish the app.
+
+If you edit the policy or terms text, update `src/content/legal.ts` and run `npm run generate:legal` (the test suite fails if `public/privacy.html` or `public/terms.html` is out of sync).
+
+---
+
 ## Step 1: Run SQL Migrations in Supabase (Exact Order)
 
 Create a project in [Supabase](https://supabase.com/), open **SQL Editor → New Query**, and run each migration **in full and in this exact order**:

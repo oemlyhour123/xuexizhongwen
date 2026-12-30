@@ -13,7 +13,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,mjs,css,html,svg,png,webmanifest}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/mandarin\//, /^\/hanzi-data\//, /^\/illustrations\//, /^\/covers\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/audio\//, /^\/mandarin\//, /^\/hanzi-data\//, /^\/illustrations\//, /^\/covers\//, /^\/privacy(\/|$|\.html)/, /^\/terms(\/|$|\.html)/],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         runtimeCaching: [

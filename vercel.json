@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
   "rewrites": [
     {
       "source": "/((?!assets/|hanzi-data/|mandarin/|audio/|api/|covers/|sw\\.js|workbox-.*|manifest\\.webmanifest|icon\\.svg|favicon\\.ico).*)",
