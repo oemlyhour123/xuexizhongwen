@@ -304,10 +304,30 @@ export async function synthesizeSpeech(text, voiceName, opts = {}) {
   return audio;
 }
 
+/** Parse a single byte range against the synthesized representation. */
+export function parseByteRange(rangeHeader, totalLength) {
+  const match = typeof rangeHeader === 'string' && /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match || (!match[1] && !match[2])) return { kind: 'full' };
+  if (totalLength <= 0) return { kind: 'unsatisfiable' };
+
+  const [, first, last] = match;
+  if (!first) {
+    const suffix = Number(last);
+    if (suffix === 0) return { kind: 'unsatisfiable' };
+    return { kind: 'partial', start: Math.max(0, totalLength - suffix), end: totalLength - 1 };
+  }
+
+  const start = Number(first);
+  const end = last ? Number(last) : totalLength - 1;
+  if (start >= totalLength || end < start) return { kind: 'unsatisfiable' };
+  return { kind: 'partial', start, end: Math.min(end, totalLength - 1) };
+}
+
 export default async function handler(req, res) {
-  if (req.method !== 'GET') {
+  const headOnly = req.method === 'HEAD';
+  if (req.method !== 'GET' && !headOnly) {
     res.statusCode = 405;
-    res.setHeader('Allow', 'GET');
+    res.setHeader('Allow', 'GET, HEAD');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.end(JSON.stringify({ error: 'method_not_allowed' }));
@@ -324,7 +344,7 @@ export default async function handler(req, res) {
     res.statusCode = parsed.status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    res.end(JSON.stringify({ error: parsed.error }));
+    res.end(headOnly ? undefined : JSON.stringify({ error: parsed.error }));
     return;
   }
   try {
@@ -334,20 +354,40 @@ export default async function handler(req, res) {
     // A valid pinyin hint that fell back to Edge was NOT phoneme-enforced, so
     // never let a CDN/browser cache that potentially wrong-reading clip.
     const cacheable = !(parsed.pinyin && !result.phonemeApplied);
-    res.statusCode = 200;
+    const total = result.audio.length;
+    const range = parseByteRange(req.headers?.range ?? req.headers?.Range, total);
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (range.kind === 'unsatisfiable') {
+      res.statusCode = 416;
+      res.setHeader('Content-Range', `bytes */${total}`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.end();
+      return;
+    }
+
+    let audio = result.audio;
+    if (range.kind === 'partial') {
+      res.statusCode = 206;
+      res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${total}`);
+      audio = audio.subarray(range.start, range.end + 1);
+    } else {
+      res.statusCode = 200;
+    }
     res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Content-Length', String(result.audio.length));
+    res.setHeader('Content-Length', String(audio.length));
     res.setHeader('X-TTS-Cacheable', cacheable ? '1' : '0');
     res.setHeader(
       'Cache-Control',
-      cacheable ? 'public, max-age=31536000, s-maxage=31536000, immutable' : 'no-store'
+      cacheable && range.kind === 'full'
+        ? 'public, max-age=31536000, s-maxage=31536000, immutable'
+        : 'no-store'
     );
-    res.end(result.audio);
+    res.end(headOnly ? undefined : audio);
   } catch (err) {
     console.error('[api/tts] synthesis failed:', err?.message || err);
     res.statusCode = 502;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    res.end(JSON.stringify({ error: 'tts_unavailable' }));
+    res.end(headOnly ? undefined : JSON.stringify({ error: 'tts_unavailable' }));
   }
 }

@@ -441,6 +441,9 @@ let localAudioProbeStarted = false;
 let mobileAudioUnlocked = false;
 let audioCtxUnlocked = false;
 let sharedAudioEl: HTMLAudioElement | null = null;
+let sharedAudioUnlocked = false;
+const MAX_TTS_BLOB_CACHE = 120;
+const ttsBlobUrlCache = new Map<string, string>();
 let silentKeepaliveEl: HTMLAudioElement | null = null;
 let keepaliveOwnerToken: number | null = null;
 let sharedAudioCtx: AudioContext | null = null;
@@ -581,6 +584,11 @@ function applyPlaybackElementProps(el: HTMLAudioElement): void {
 export function preparePlaybackAudioElement(el: HTMLAudioElement): void {
   configurePlaybackAudioSession('playback');
   applyPlaybackElementProps(el);
+}
+
+function applyPlaybackRate(el: HTMLAudioElement, rate: number): void {
+  el.playbackRate = rate;
+  if ('preservesPitch' in el) el.preservesPitch = true;
 }
 
 function hasExplicitAudioBase(): boolean {
@@ -925,6 +933,7 @@ export function initMobileAudioLifecycle(): void {
     });
   }
   const handleBackground = () => {
+    sharedAudioUnlocked = false;
     const active = hasActiveSpeech();
     const keepalive = isKeepalivePlaying();
     if (!active && !keepalive) return;
@@ -1059,6 +1068,9 @@ export function __resetAudioStateForTests(): void {
   unlockSilentElInFlight = null;
   lastUnlockTickAt = -1;
   sharedAudioEl = null;
+  sharedAudioUnlocked = false;
+  for (const blobUrl of ttsBlobUrlCache.values()) URL.revokeObjectURL(blobUrl);
+  ttsBlobUrlCache.clear();
   silentKeepaliveEl = null;
   keepaliveOwnerToken = null;
   if (sharedAudioCtx) {
@@ -1319,12 +1331,16 @@ function playIosAudioSequence(
     let candidateStart = 0;
     let interval: ReturnType<typeof setInterval> | null = null;
     let watchdog: ReturnType<typeof setTimeout> | null = null;
+    let activeFetchController: AbortController | null = null;
+    let ephemeralBlobUrl: string | null = null;
 
-    const clearTimers = () => {
+    const stopInterval = () => {
       if (interval !== null) {
         clearInterval(interval);
         interval = null;
       }
+    };
+    const stopWatchdog = () => {
       if (watchdog !== null) {
         clearTimeout(watchdog);
         watchdog = null;
@@ -1335,12 +1351,30 @@ function playIosAudioSequence(
       el.onended = null;
       el.onerror = null;
       el.onpause = null;
+      el.ontimeupdate = null;
+    };
+    const pauseElement = () => {
+      try {
+        if (!el.paused) el.pause();
+      } catch {
+        // Ignore pause errors on unloaded elements.
+      }
+    };
+    const clearCandidate = () => {
+      stopInterval();
+      stopWatchdog();
+      detachHandlers();
+      activeFetchController?.abort();
+      activeFetchController = null;
+      if (ephemeralBlobUrl !== null) {
+        URL.revokeObjectURL(ephemeralBlobUrl);
+        ephemeralBlobUrl = null;
+      }
     };
     const settle = (outcome: IosSequenceOutcome) => {
       if (settled) return;
       settled = true;
-      clearTimers();
-      detachHandlers();
+      clearCandidate();
       // When stopAllAudioInternal() cancels us it has already advanced the token
       // and still needs activeAudioEl set so it can pause the shared element.
       if (activeToken === opts.token) {
@@ -1385,35 +1419,19 @@ function playIosAudioSequence(
       const current = candidate;
       let candidateDone = false;
       let candidateStarted = false;
+      const isCurrentCandidate = () => !candidateDone && !settled && activeToken === opts.token;
 
       configurePlaybackAudioSession('playback');
       applyPlaybackElementProps(el);
       detachHandlers();
-      el.src = current.src;
-      el.playbackRate = opts.rate;
-      if ('preservesPitch' in el) {
-        (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
-      }
+      el.loop = false;
       activeAudioEl = el;
 
-      const stopInterval = () => {
-        if (interval !== null) {
-          clearInterval(interval);
-          interval = null;
-        }
-      };
-      const stopWatchdog = () => {
-        if (watchdog !== null) {
-          clearTimeout(watchdog);
-          watchdog = null;
-        }
-      };
       const advance = (completed: boolean) => {
-        if (candidateDone || settled) return;
+        if (!isCurrentCandidate()) return;
         candidateDone = true;
-        stopInterval();
-        stopWatchdog();
-        detachHandlers();
+        clearCandidate();
+        if (!completed) pauseElement();
         // Only advance karaoke progress for clips that actually finished; a
         // failed chunk must not jump the highlight to its end (or to 100%).
         if (completed) {
@@ -1429,84 +1447,157 @@ function playIosAudioSequence(
         loadCandidate();
       };
 
-      el.onplaying = () => {
-        if (candidateDone || settled || activeToken !== opts.token) return;
-        stopWatchdog();
-        if (!candidateStarted) {
-          candidateStarted = true;
-          candidateStart = performance.now();
+      const blockPlayback = (err: unknown): boolean => {
+        if (!(err && typeof err === 'object' && 'name' in err && err.name === 'NotAllowedError')) {
+          return false;
         }
-        if (!sequenceStarted) {
-          sequenceStarted = true;
-          opts.onStart?.();
-        }
-        playedAny = true;
-        reportChar(current.startChar);
-        stopInterval();
-        interval = setInterval(reportCurrentTime, 90);
-      };
-      el.onended = () => {
-        if (candidateDone || settled) return;
-        stopInterval();
-        advance(true);
-      };
-      el.onerror = () => {
-        if (candidateDone || settled) return;
-        stopInterval();
-        advance(false);
-      };
-      el.onpause = () => {
-        // Assigning a new src (or pausing a timed-out candidate) can queue a
-        // pause event that fires after the next candidate's handlers are
-        // attached. Ignore pauses until this candidate has actually started
-        // playing; only a pause during active playback is a system interruption.
-        if (!candidateStarted) return;
-        if (candidateDone || settled) return;
-        if (!el.ended && activeToken === opts.token) {
+        if (isCurrentCandidate()) {
           candidateDone = true;
-          stopInterval();
+          sharedAudioUnlocked = false;
+          clearCandidate();
+          pauseElement();
+          opts.onError('not-allowed', 'Audio playback was blocked. Tap Play to allow sound.');
+          settle('blocked');
+        }
+        return true;
+      };
+      const playSource = (src: string) => {
+        stopWatchdog();
+        pauseElement();
+        el.src = src;
+        applyPlaybackRate(el, opts.rate);
+        el.onplaying = () => {
+          if (!isCurrentCandidate()) return;
           stopWatchdog();
+          sharedAudioUnlocked = true;
+          applyPlaybackRate(el, opts.rate);
+          if (!candidateStarted) {
+            candidateStarted = true;
+            candidateStart = performance.now();
+          }
+          if (!sequenceStarted) {
+            sequenceStarted = true;
+            opts.onStart?.();
+          }
+          playedAny = true;
+          reportChar(current.startChar);
+          if (!isCurrentCandidate()) return;
+          stopInterval();
+          interval = setInterval(reportCurrentTime, 90);
+        };
+        el.onended = () => advance(true);
+        el.onerror = () => advance(false);
+        el.onpause = () => {
+          // Replacing a source can queue a pause event for the previous clip.
+          if (!candidateStarted || !isCurrentCandidate() || el.ended) return;
+          candidateDone = true;
           opts.onError('interrupted', 'Audio playback was paused by the system.');
           settle('cancelled');
+        };
+        watchdog = setTimeout(() => advance(false), IOS_MEDIA_LOAD_TIMEOUT_MS);
+
+        const handlePlayFailure = (err: unknown) => {
+          if (!blockPlayback(err)) advance(false);
+        };
+        try {
+          el.play()?.catch(handlePlayFailure);
+        } catch (err) {
+          handlePlayFailure(err);
         }
       };
-      watchdog = setTimeout(() => {
-        watchdog = null;
-        if (!candidateStarted && !candidateDone && !settled) {
-          detachHandlers();
-          try {
-            el.pause();
-          } catch {
-            // ignore pause errors on unloaded elements
-          }
-          advance(false);
-        }
-      }, IOS_MEDIA_LOAD_TIMEOUT_MS);
 
-      let playResult: Promise<void> | void;
-      try {
-        playResult = el.play();
-      } catch {
-        advance(false);
+      if (
+        current.kind !== 'tts' ||
+        typeof fetch !== 'function' ||
+        typeof Blob === 'undefined' ||
+        typeof URL === 'undefined' ||
+        typeof URL.createObjectURL !== 'function'
+      ) {
+        playSource(current.src);
         return;
       }
-      if (playResult && typeof playResult.then === 'function') {
-        playResult.catch((err) => {
-          if (candidateDone || settled || activeToken !== opts.token) return;
-          const name = err && typeof err === 'object' && 'name' in err ? String(err.name) : '';
-          if (name === 'NotAllowedError') {
-            candidateDone = true;
-            stopWatchdog();
-            stopInterval();
-            detachHandlers();
-            opts.onError('not-allowed', 'Audio playback was blocked. Tap Play to allow sound.');
-            settle('blocked');
-            return;
-          }
-          stopInterval();
-          advance(false);
-        });
+
+      const cachedUrl = ttsBlobUrlCache.get(current.src);
+      if (cachedUrl !== undefined) {
+        ttsBlobUrlCache.delete(current.src);
+        ttsBlobUrlCache.set(current.src, cachedUrl);
+        playSource(cachedUrl);
+        return;
       }
+
+      let primePromise: Promise<void> | undefined;
+      if (!sharedAudioUnlocked) {
+        // Start the shared element while the initiating gesture is still active.
+        el.src = createSilentWavDataUri();
+        try {
+          primePromise = Promise.resolve(el.play()).then(
+            () => {
+              if (isCurrentCandidate()) sharedAudioUnlocked = true;
+            },
+            (err) => {
+              blockPlayback(err);
+            }
+          );
+        } catch (err) {
+          if (blockPlayback(err)) return;
+        }
+      }
+
+      const fetchTts = async () => {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        activeFetchController = controller;
+        watchdog = setTimeout(() => advance(false), IOS_MEDIA_LOAD_TIMEOUT_MS);
+        let response: Response | undefined;
+        let buffer: ArrayBuffer | undefined;
+        let useDirectSource = false;
+        try {
+          response = await fetch(current.src, { method: 'GET', signal: controller?.signal });
+          if (!isCurrentCandidate()) return;
+          useDirectSource = typeof response?.arrayBuffer !== 'function';
+          const contentType = response?.headers?.get?.('content-type');
+          if (!useDirectSource && response.ok && (!contentType || /^audio\//i.test(contentType))) {
+            buffer = await response.arrayBuffer();
+          }
+        } catch {
+          // Fetch and body errors follow the normal candidate fallback.
+        }
+
+        await primePromise;
+        if (!isCurrentCandidate()) return;
+        if (useDirectSource) {
+          activeFetchController = null;
+          playSource(current.src);
+          return;
+        }
+        if (!buffer || buffer.byteLength <= 128) {
+          advance(false);
+          return;
+        }
+
+        activeFetchController = null;
+        let blobUrl: string;
+        try {
+          blobUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/mpeg' }));
+        } catch {
+          advance(false);
+          return;
+        }
+        if (response?.headers?.get?.('x-tts-cacheable') === '0') {
+          ephemeralBlobUrl = blobUrl;
+        } else {
+          ttsBlobUrlCache.set(current.src, blobUrl);
+          if (ttsBlobUrlCache.size > MAX_TTS_BLOB_CACHE) {
+            const oldest = ttsBlobUrlCache.entries().next().value;
+            if (oldest) {
+              const [url, evictedBlob] = oldest;
+              ttsBlobUrlCache.delete(url);
+              URL.revokeObjectURL(evictedBlob);
+            }
+          }
+        }
+        playSource(blobUrl);
+      };
+      void fetchTts();
     };
 
     activeOnError = opts.onError;
@@ -1563,12 +1654,13 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     lessonCharacter: options.lessonCharacter,
     expectedPinyin,
   });
-  const clipKey = character ? String(text.codePointAt(0)) : audioKey;
+  const preferBundledClip = character && voice === 'female';
+  const clipKey = preferBundledClip ? String(text.codePointAt(0)) : audioKey;
   if (clipKey && typeof window !== 'undefined') {
-    const baseUrl = character ? "/mandarin" : resolveAudioBaseUrl();
-    const src = character ? "/mandarin/" + clipKey + ".mp3" : audioClipUrl(voice, clipKey, baseUrl);
+    const baseUrl = preferBundledClip ? '/mandarin' : resolveAudioBaseUrl();
+    const src = preferBundledClip ? `/mandarin/${clipKey}.mp3` : audioClipUrl(voice, clipKey, baseUrl);
     if (
-      (character || shouldAttemptClipForBase(
+      (preferBundledClip || shouldAttemptClipForBase(
         clipKey,
         baseUrl,
         hasExplicitAudioBase(),
@@ -1578,7 +1670,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
       shouldAttemptRemoteClip(src)
     ) {
       let timingManifest: KaraokeTimingManifest | null = null;
-      if (!character) void loadTimingManifest(voice, clipKey, baseUrl).then((m) => {
+      if (!preferBundledClip) void loadTimingManifest(voice, clipKey, baseUrl).then((m) => {
         timingManifest = m;
       });
       const reportAtTime = (el: HTMLAudioElement, progress: number) => {
@@ -1607,10 +1699,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
         configurePlaybackAudioSession('playback');
         applyPlaybackElementProps(el);
         el.src = src;
-        el.playbackRate = rate;
-        if ('preservesPitch' in el) {
-          (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
-        }
+        applyPlaybackRate(el, rate);
         activeAudioEl = el;
         activeOnError = handleError;
 
@@ -1648,9 +1737,12 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
         };
 
         el.onplaying = () => {
-          if (activeToken !== token) return;
+          if (done || activeToken !== token) return;
+          sharedAudioUnlocked = true;
+          applyPlaybackRate(el, rate);
           baseFailureCounts.set(baseUrl, 0);
           onStart?.();
+          if (done || activeToken !== token) return;
           stopFallback();
           fallbackStart = performance.now();
           fallbackTimer = setInterval(() => {
@@ -1685,6 +1777,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
           const isNotAllowed = name === 'NotAllowedError';
           if (isNotAllowed) {
             blockedByAutoplay = true;
+            sharedAudioUnlocked = false;
             handleError('not-allowed', 'Audio playback was blocked. Tap Play to allow sound.');
             finish(false, false);
             return;
@@ -1698,7 +1791,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   }
 
   if (activeToken !== token) return;
-  if (preferNeural) {
+  if (preferNeural || (character && voice === 'male')) {
     // iOS/iPadOS Safari runs speechSynthesis on a separate audio session that
     // the hardware Ring/Silent switch mutes regardless of navigator.audioSession.
     // Strict review playback also prefers real neural MP3s over local voices.

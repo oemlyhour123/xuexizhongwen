@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import {
@@ -25,6 +26,7 @@ import {
 } from '../src/lib/audio.ts';
 import ttsHandler, {
   escapeSsmlText,
+  parseByteRange,
   parseTtsQuery,
   TTS_API_VERSION,
   TTS_MAX_TEXT_LENGTH,
@@ -90,6 +92,8 @@ function withMockBrowser(setup, fn) {
   const speechCancelCalls = [];
   const audioContexts = [];
   const dispatchedAudioErrors = [];
+  const createdBlobUrls = [];
+  const revokedBlobUrls = [];
 
   class MockAudio {
     constructor(src = '') {
@@ -103,6 +107,7 @@ function withMockBrowser(setup, fn) {
       this.paused = true;
       this.ended = false;
       this.playbackRate = 1;
+      this.preservesPitch = true;
       this.attrs = {};
       this.playCalls = 0;
       this.pauseCalls = 0;
@@ -241,10 +246,15 @@ function withMockBrowser(setup, fn) {
     }));
 
   if (setup.objectUrl) {
-    globalThis.URL = {
-      ...originals.URL,
-      createObjectURL: () => 'blob:mock-url',
-      revokeObjectURL: () => {},
+    globalThis.URL = class extends originals.URL {
+      static createObjectURL(blob) {
+        const url = `blob:mock-${createdBlobUrls.length + 1}`;
+        createdBlobUrls.push({ url, blob });
+        return url;
+      }
+      static revokeObjectURL(url) {
+        revokedBlobUrls.push(url);
+      }
     };
   }
 
@@ -259,6 +269,8 @@ function withMockBrowser(setup, fn) {
     speechCalls,
     speechCancelCalls,
     dispatchedAudioErrors,
+    createdBlobUrls,
+    revokedBlobUrls,
     synth: synthTarget,
   };
 
@@ -1964,6 +1976,360 @@ test('stopAllAudio cancels an in-flight iOS TTS playback without falling back', 
   );
 });
 
+function mockTtsFetch(handler) {
+  return (url, init) => String(url).startsWith('/api/tts?')
+    ? handler(url, init)
+    : Promise.resolve(new Response(null, { status: 404 }));
+}
+
+function mockTtsResponse(cacheable) {
+  return new Response(new Uint8Array(256), {
+    headers: { 'Content-Type': 'audio/mpeg', 'X-TTS-Cacheable': cacheable },
+  });
+}
+
+function finishMockMediaPlayback(el, beforePlaying) {
+  queueMicrotask(() => {
+    beforePlaying?.();
+    el.onplaying?.();
+    el.currentTime = 1;
+    el.ended = true;
+    el.paused = true;
+    el.onended?.();
+  });
+  return Promise.resolve();
+}
+
+test('iOS primes the shared element during the tap, fetches TTS once, and replays the cached blob', async () => {
+  const calls = [];
+  const primes = [];
+  const played = [];
+  const rates = [];
+  let inTap = false;
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      objectUrl: true,
+      fetch: mockTtsFetch((url, init) => {
+        calls.push({ url, init, primeCount: primes.length });
+        return Promise.resolve(mockTtsResponse('1'));
+      }),
+      onAudioPlay: (el) => {
+        if (el.src.startsWith('data:')) {
+          primes.push({ el, inTap });
+          return Promise.resolve();
+        }
+        played.push({ el, src: el.src, rate: el.playbackRate });
+        return finishMockMediaPlayback(el, () => {
+          el.playbackRate = 1;
+          el.preservesPitch = false;
+        });
+      },
+    },
+    async (ctx) => {
+      const options = {
+        text: '你好，很高兴认识你。',
+        rate: 0.75,
+        onStart: () => {
+          const { el } = played.at(-1);
+          rates.push([el.playbackRate, el.preservesPitch]);
+        },
+      };
+      inTap = true;
+      const first = playMandarinAudio(options);
+      inTap = false;
+      const [, shared] = ctx.audioInstances;
+      assert.equal(ctx.audioInstances.length, 2);
+      assert.deepEqual(primes.map((prime) => prime.inTap), [true, true]);
+      assert.equal(primes[1].el, shared);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].primeCount, 2);
+      assert.equal(calls[0].init.method, 'GET');
+      assert.equal(new Headers(calls[0].init.headers).has('range'), false);
+      assert.equal(calls[0].url, buildTtsAudioUrl(options.text, 'female'));
+      await first;
+
+      const [{ url, blob }] = ctx.createdBlobUrls;
+      assert.equal(blob.size, 256);
+      assert.equal(blob.type, 'audio/mpeg');
+      assert.deepEqual(played, [{ el: shared, src: url, rate: 0.75 }]);
+      const replay = playMandarinAudio(options);
+      assert.equal(played.length, 2, 'cached media starts synchronously');
+      await replay;
+      assert.equal(played[1].src, url);
+      assert.equal(calls.length, 1);
+      assert.equal(primes.length, 2);
+      assert.equal(ctx.createdBlobUrls.length, 1);
+      assert.deepEqual(ctx.revokedBlobUrls, []);
+      assert.deepEqual(rates, [[0.75, true], [0.75, true]]);
+      assert.equal(ctx.speechCalls.length, 0);
+    }
+  );
+});
+
+test('iOS TTS blob cache refreshes hits, revokes the least recently used URL, and clears on reset', async () => {
+  let fetches = 0;
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      objectUrl: true,
+      fetch: mockTtsFetch(() => {
+        fetches += 1;
+        return Promise.resolve(mockTtsResponse('1'));
+      }),
+      onAudioPlay: (el) => el.src.startsWith('data:')
+        ? Promise.resolve()
+        : finishMockMediaPlayback(el),
+    },
+    async (ctx) => {
+      const play = (index) => playMandarinAudio({ text: `你好 ${index}` });
+      for (let index = 0; index < 120; index += 1) await play(index);
+      assert.equal(fetches, 120);
+      const [first, second] = ctx.createdBlobUrls;
+      await play(0);
+      assert.equal(fetches, 120);
+      await play(120);
+      assert.deepEqual(ctx.revokedBlobUrls, [second.url]);
+      await play(0);
+      assert.equal(fetches, 121);
+      assert.equal(ctx.audioInstances[1].src, first.url);
+      __resetAudioStateForTests();
+      assert.equal(ctx.revokedBlobUrls.length, 121);
+      assert.equal(new Set(ctx.revokedBlobUrls).size, 121);
+    }
+  );
+});
+
+test('iOS revokes uncacheable TTS blobs when each playback ends and refetches on replay', async () => {
+  let fetches = 0;
+  const played = [];
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      objectUrl: true,
+      fetch: mockTtsFetch(() => {
+        fetches += 1;
+        return Promise.resolve(mockTtsResponse('0'));
+      }),
+      onAudioPlay: (el) => {
+        if (el.src.startsWith('data:')) return Promise.resolve();
+        played.push(el.src);
+        return finishMockMediaPlayback(el);
+      },
+    },
+    async (ctx) => {
+      const options = { text: '漂亮', expectedPinyin: 'piàoliang' };
+      await playMandarinAudio(options);
+      assert.deepEqual(ctx.revokedBlobUrls, played);
+      await playMandarinAudio(options);
+      assert.equal(fetches, 2);
+      assert.deepEqual(ctx.revokedBlobUrls, ctx.createdBlobUrls.map(({ url }) => url));
+      assert.deepEqual(ctx.revokedBlobUrls, played);
+      assert.equal(new Set(played).size, 2);
+      assert.equal(ctx.speechCalls.length, 0);
+    }
+  );
+});
+
+test('iOS reports a blocked shared-element prime and aborts TTS without calling speechSynthesis', async () => {
+  const blocked = [];
+  let plays = 0;
+  let signal;
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      objectUrl: true,
+      fetch: mockTtsFetch((_url, init) => {
+        signal = init.signal;
+        return Promise.resolve(mockTtsResponse('1'));
+      }),
+      onAudioPlay: () => {
+        plays += 1;
+        return plays === 1
+          ? Promise.resolve()
+          : Promise.reject(new DOMException('User activation required', 'NotAllowedError'));
+      },
+    },
+    async (ctx) => {
+      await playMandarinAudio({
+        text: '你好',
+        silentOnAutoplayBlock: true,
+        onAutoplayBlocked: (code) => blocked.push(code),
+      });
+      assert.deepEqual(blocked, ['not-allowed']);
+      assert.equal(signal.aborted, true);
+      assert.equal(plays, 2);
+      assert.deepEqual(ctx.createdBlobUrls, []);
+      assert.deepEqual(ctx.speechCalls, []);
+      assert.deepEqual(ctx.dispatchedAudioErrors, []);
+    }
+  );
+});
+
+test('iOS falls back to bundled clips on an HTTP 502 or invalid TTS body without retrying the remote media URL', async () => {
+  const responses = [
+    new Response(null, { status: 502 }),
+    new Response(new Uint8Array(256), { headers: { 'Content-Type': 'text/html' } }),
+    new Response(new Uint8Array(128), { headers: { 'Content-Type': 'audio/mpeg' } }),
+  ];
+  for (const response of responses) {
+    let fetches = 0;
+    const played = [];
+    await withMockBrowser(
+      {
+        disableAudioContext: true,
+        objectUrl: true,
+        fetch: mockTtsFetch(() => {
+          fetches += 1;
+          return Promise.resolve(response);
+        }),
+        onAudioPlay: (el) => {
+          if (el.src.startsWith('data:')) return Promise.resolve();
+          played.push(el.src);
+          return finishMockMediaPlayback(el);
+        },
+      },
+      async (ctx) => {
+        await playMandarinAudio({ text: '朋友' });
+        assert.equal(fetches, 1);
+        assert.deepEqual(played, ['/mandarin/26379.mp3', '/mandarin/21451.mp3']);
+        assert.deepEqual(ctx.createdBlobUrls, []);
+        assert.deepEqual(ctx.speechCalls, []);
+      }
+    );
+  }
+});
+
+test('iOS stopAllAudio aborts the fetch and ignores a late prime or response', async () => {
+  const prime = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  let plays = 0;
+  let signal;
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      objectUrl: true,
+      fetch: mockTtsFetch((_url, init) => {
+        signal = init.signal;
+        return response.promise;
+      }),
+      onAudioPlay: () => ++plays === 2 ? prime.promise : Promise.resolve(),
+    },
+    async (ctx) => {
+      const pending = playMandarinAudio({ text: '朋友' });
+      const [, el] = ctx.audioInstances;
+      stopAllAudio();
+      await pending;
+      assert.equal(signal.aborted, true);
+      assert.equal(el.paused, true);
+      prime.resolve();
+      response.resolve(mockTtsResponse('1'));
+      await Promise.resolve();
+      assert.deepEqual(ctx.createdBlobUrls, []);
+      assert.deepEqual(ctx.speechCalls, []);
+    }
+  );
+});
+
+test('iOS backgrounding aborts the fetch and requires a fresh shared-element prime on return', async () => {
+  const fetchResponse = Promise.withResolvers();
+  const fetchSignals = [];
+  const primedElements = [];
+  const errors = [];
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      objectUrl: true,
+      fetch: mockTtsFetch((_url, init) => {
+        fetchSignals.push(init.signal);
+        return fetchSignals.length === 1
+          ? fetchResponse.promise
+          : Promise.resolve(mockTtsResponse('1'));
+      }),
+      onAudioPlay: (el) => {
+        if (el.src.startsWith('data:')) {
+          primedElements.push(el);
+          return Promise.resolve();
+        }
+        return finishMockMediaPlayback(el);
+      },
+    },
+    async (ctx) => {
+      const pending = playMandarinAudio({
+        text: '朋友',
+        onError: (code) => errors.push(code),
+      });
+      const [, shared] = ctx.audioInstances;
+      await Promise.resolve();
+      ctx.document.visibilityState = 'hidden';
+      ctx.document.dispatchEvent({ type: 'visibilitychange' });
+      await pending;
+      assert.equal(fetchSignals[0].aborted, true);
+      assert.equal(shared.paused, true);
+      assert.deepEqual(errors, ['interrupted']);
+      assert.deepEqual(ctx.createdBlobUrls, []);
+      fetchResponse.resolve(mockTtsResponse('1'));
+
+      ctx.document.visibilityState = 'visible';
+      const replay = playMandarinAudio({ text: '朋友' });
+      assert.equal(primedElements.filter((el) => el === shared).length, 2);
+      await replay;
+      assert.equal(ctx.createdBlobUrls.length, 1);
+      assert.deepEqual(ctx.speechCalls, []);
+    }
+  );
+});
+
+test('male single-character playback prefers neural TTS and keeps the bundled clip as a fallback', async () => {
+  const requests = [];
+  const played = [];
+  const rates = [];
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      objectUrl: true,
+      fetch: mockTtsFetch((url) => {
+        requests.push(url);
+        return Promise.resolve(requests.length === 1
+          ? mockTtsResponse('0')
+          : new Response(null, { status: 502 }));
+      }),
+      onAudioPlay: (el) => {
+        if (el.src.startsWith('data:')) return Promise.resolve();
+        played.push(el.src);
+        return finishMockMediaPlayback(el, () => {
+          el.playbackRate = 1;
+          el.preservesPitch = false;
+        });
+      },
+    },
+    async (ctx) => {
+      const options = { text: '超', lessonCharacter: true, voice: 'male', rate: 0.75 };
+      await playMandarinAudio(options);
+      assert.deepEqual(requests, [buildTtsAudioUrl('超', 'male')]);
+      assert.deepEqual(played, [ctx.createdBlobUrls[0].url]);
+      await playMandarinAudio(options);
+      assert.equal(requests.length, 2);
+      assert.equal(played[1], '/mandarin/36229.mp3');
+      ctx.navigator.onLine = false;
+      await playMandarinAudio(options);
+      assert.equal(requests.length, 2);
+      assert.equal(played[2], '/mandarin/36229.mp3');
+      await playMandarinAudio({
+        ...options,
+        voice: 'female',
+        onStart: () => {
+          const [, el] = ctx.audioInstances;
+          rates.push([el.playbackRate, el.preservesPitch]);
+        },
+      });
+      assert.equal(played[3], '/mandarin/36229.mp3');
+      assert.deepEqual(rates, [[0.75, true]]);
+      assert.deepEqual(ctx.speechCalls, []);
+    }
+  );
+});
+
 test('/api/tts validates text, voice, method, and escapes SSML in plain text', async () => {
   assert.equal(IOS_TTS_MAX_CHARS, TTS_MAX_TEXT_LENGTH);
   const ok = parseTtsQuery(
@@ -2033,7 +2399,7 @@ test('/api/tts validates text, voice, method, and escapes SSML in plain text', a
   };
   const post = await call('POST', '/api/tts?text=hi&voice=female');
   assert.equal(post.statusCode, 405);
-  assert.equal(post.headers.Allow, 'GET');
+  assert.equal(post.headers.Allow, 'GET, HEAD');
   const bad = await call('GET', `/api/tts?text=%E4%BD%A0%E5%A5%BD&voice=evil&v=${TTS_API_VERSION}`);
   assert.equal(bad.statusCode, 400);
   assert.equal(JSON.parse(bad.body).error, 'invalid_voice');
@@ -2054,6 +2420,108 @@ test('/api/tts validates text, voice, method, and escapes SSML in plain text', a
   const stale = await call('GET', '/api/tts?text=%E4%BD%A0%E5%A5%BD&voice=female&v=old');
   assert.equal(stale.statusCode, 400);
   assert.equal(JSON.parse(stale.body).error, 'invalid_version');
+});
+
+test('parseByteRange handles single byte ranges and ignores unsupported syntax', () => {
+  assert.deepEqual(parseByteRange('bytes=0-1', 256), { kind: 'partial', start: 0, end: 1 });
+  assert.deepEqual(parseByteRange('bytes=10-', 256), { kind: 'partial', start: 10, end: 255 });
+  assert.deepEqual(parseByteRange('bytes=-16', 256), { kind: 'partial', start: 240, end: 255 });
+  assert.deepEqual(parseByteRange('Bytes=250-1000', 256), { kind: 'partial', start: 250, end: 255 });
+  assert.deepEqual(parseByteRange('bytes=-300', 256), { kind: 'partial', start: 0, end: 255 });
+  for (const header of [undefined, '', 'items=0-1', 'bytes=-', 'bytes=a-1', 'bytes=0-1,10-20']) {
+    assert.deepEqual(parseByteRange(header, 256), { kind: 'full' }, String(header));
+  }
+  for (const header of ['bytes=256-', 'bytes=7-5', 'bytes=-0']) {
+    assert.deepEqual(parseByteRange(header, 256), { kind: 'unsatisfiable' }, header);
+  }
+  assert.deepEqual(parseByteRange('bytes=0-1', 0), { kind: 'unsatisfiable' });
+  assert.deepEqual(parseByteRange('bytes=-1', -1), { kind: 'unsatisfiable' });
+});
+
+test('/api/tts serves exact byte ranges and HEAD headers for Edge neural audio', async (t) => {
+  const source = `
+    import { Readable } from 'node:stream';
+    export const OUTPUT_FORMAT = { AUDIO_24KHZ_48KBITRATE_MONO_MP3: 'mp3' };
+    export class MsEdgeTTS {
+      async setMetadata() {}
+      toStream() {
+        return { audioStream: Readable.from([Buffer.from(Array.from({ length: 256 }, (_, i) => i))]) };
+      }
+      close() {}
+    }
+  `;
+  const moduleUrl = `data:text/javascript,${encodeURIComponent(source)}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      return specifier === 'msedge-tts'
+        ? { url: moduleUrl, shortCircuit: true }
+        : nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const azureKey = process.env.AZURE_SPEECH_KEY;
+  delete process.env.AZURE_SPEECH_KEY;
+  t.after(() => {
+    if (azureKey !== undefined) process.env.AZURE_SPEECH_KEY = azureKey;
+  });
+
+  const audio = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  const call = async (method, headers, expectedPinyin) => {
+    const qs = new URLSearchParams({ text: '漂亮', voice: 'female', v: TTS_API_VERSION });
+    if (expectedPinyin) qs.set('pinyin', expectedPinyin);
+    const res = {
+      headers: {},
+      setHeader(key, value) {
+        this.headers[key] = value;
+      },
+      end(body) {
+        this.body = body;
+      },
+    };
+    await ttsHandler({ method, url: `/api/tts?${qs}`, headers }, res);
+    assert.equal(res.headers['Accept-Ranges'], 'bytes');
+    return res;
+  };
+
+  for (const [header, start, end, expectedPinyin] of [
+    ['bytes=0-1', 0, 1],
+    ['bytes=0-1', 0, 1, 'piàoliang'],
+    ['bytes=10-', 10, 255],
+    ['bytes=-16', 240, 255],
+  ]) {
+    const res = await call('GET', { range: header }, expectedPinyin);
+    assert.equal(res.statusCode, 206);
+    assert.equal(res.headers['Content-Type'], 'audio/mpeg');
+    assert.equal(res.headers['Content-Range'], `bytes ${start}-${end}/256`);
+    assert.equal(res.headers['Content-Length'], String(end - start + 1));
+    assert.equal(res.headers['X-TTS-Cacheable'], expectedPinyin ? '0' : '1');
+    assert.equal(res.headers['Cache-Control'], 'no-store');
+    assert.deepEqual(res.body, audio.subarray(start, end + 1));
+  }
+
+  const unsatisfiable = await call('GET', { Range: 'bytes=256-' });
+  assert.equal(unsatisfiable.statusCode, 416);
+  assert.equal(unsatisfiable.headers['Content-Range'], 'bytes */256');
+  assert.equal(unsatisfiable.headers['Cache-Control'], 'no-store');
+  assert.equal(unsatisfiable.body, undefined);
+
+  const full = await call('GET');
+  assert.equal(full.statusCode, 200);
+  assert.equal(full.headers['Content-Type'], 'audio/mpeg');
+  assert.equal(full.headers['Content-Length'], '256');
+  assert.equal(full.headers['Content-Range'], undefined);
+  assert.equal(full.headers['Cache-Control'], 'public, max-age=31536000, s-maxage=31536000, immutable');
+  assert.deepEqual(full.body, audio);
+  const head = await call('HEAD');
+  assert.equal(head.statusCode, 200);
+  assert.deepEqual(head.headers, full.headers);
+  assert.equal(head.body, undefined);
+
+  const headRange = await call('HEAD', { Range: 'bytes=0-1' });
+  assert.equal(headRange.statusCode, 206);
+  assert.equal(headRange.headers['Content-Range'], 'bytes 0-1/256');
+  assert.equal(headRange.headers['Content-Length'], '2');
+  assert.equal(headRange.body, undefined);
 });
 
 test('iOS TTS routing: Vercel serves mandarin/api directly and PWA caches /api/tts clips', () => {

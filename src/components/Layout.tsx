@@ -5,6 +5,7 @@ import { LESSON_ILLUSTRATIONS } from '../data/lessonIllustrations.ts';
 import {
   AUDIO_ERROR_EVENT,
   getMandarinVoiceCount,
+  isAppleWebKit,
   playMandarinAudio,
   unlockMobileAudio,
   type AudioErrorDetail,
@@ -877,7 +878,9 @@ export function Layout({
       voice: settings.voiceGender,
       onStart: () =>
         setAudioTestStatus(
-          `Voice OK · ${count} Mandarin voice${count === 1 ? '' : 's'} detected`
+          isAppleWebKit() || count === 0
+            ? 'Voice OK · Neural Mandarin audio active'
+            : `Voice OK · ${count} Mandarin voice${count === 1 ? '' : 's'} detected`
         ),
       onError: (code, message) => setAudioTestStatus(`Voice test failed (${code}): ${message}`),
     });
