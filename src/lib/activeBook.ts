@@ -3,6 +3,8 @@ import { isValidBookId } from '../data/bookCatalog.ts';
 import type { PrereqStatusRecord, ZaojuEntry } from './db.ts';
 import type { ReviewLogEntry, StudyRecord } from './fsrs.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
+import { isHanziStageLog } from './hanziGuidedPractice.ts';
+import { getGuidedActivityLessonId } from './studyActivity.ts';
 import { resolveCanonicalRoute } from './router.ts';
 import {
   getLessonStudyContext,
@@ -407,7 +409,9 @@ export function resolveBootBookContext(
   }
 
   for (const log of params.logs ?? []) {
-    const attr = attributeExplicitLog(log.lexemeId);
+    if (isHanziStageLog(log)) continue;
+    const guidedLesson = getGuidedActivityLessonId(log);
+    const attr = guidedLesson ? parseCanonicalLessonId(guidedLesson, 'b5') : attributeExplicitLog(log.lexemeId);
     if (!attr) continue;
     recordEvidence(attr.bookId, parseTimestamp(log.timestamp), attr.lessonNumber);
   }

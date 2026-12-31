@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import {
   __resetAudioStateForTests,
@@ -1998,7 +1999,7 @@ test('/api/tts validates text, voice, method, and escapes SSML in plain text', a
     'invalid_version'
   );
   assert.equal(
-    parseTtsQuery(new URLSearchParams({ text: '你好', voice: 'female', v: '2' })).error,
+    parseTtsQuery(new URLSearchParams({ text: '你好', voice: 'female', v: '1' })).error,
     'invalid_version'
   );
   assert.equal(
@@ -2066,6 +2067,31 @@ test('iOS TTS routing: Vercel serves mandarin/api directly and PWA caches /api/t
   );
   const vite = read('vite.config.ts');
   assert.ok(vite.includes('/\\/api\\/tts\\?/'), 'PWA should runtime-cache /api/tts MP3s');
-  assert.ok(vite.includes('tts-audio-cache-v1'));
+  assert.ok(vite.includes('tts-audio-cache-v3'));
   assert.ok(vite.includes('/^\\/mandarin\\//'), 'navigate fallback should exclude mandarin clips');
+});
+
+test('Astra #2: Workbox caches only explicitly verified TTS responses', async (t) => {
+  const vite = read('vite.config.ts');
+  const rule = /cacheName: 'tts-audio-cache-v3'[\s\S]*?cacheableResponse: (\{[^\n]+\})/.exec(vite);
+  assert.ok(rule, 'use the actual TTS runtime cache rule');
+  const config = runInNewContext('(' + rule[1] + ')');
+  const restoreGlobals = ['self', 'location'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.defineProperty(globalThis, 'self', { configurable: true, value: { __WB_DISABLE_DEV_LOGS: true } });
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('https://example.test') });
+  t.after(() => {
+    for (const [key, descriptor] of restoreGlobals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  const { CacheableResponse } = await import('workbox-cacheable-response/CacheableResponse.js');
+  const policy = new CacheableResponse(config);
+  assert.equal(policy.isResponseCacheable(new Response(null, {
+    status: 200, headers: { 'Cache-Control': 'no-store', 'X-TTS-Cacheable': '0' },
+  })), false);
+  assert.equal(policy.isResponseCacheable(new Response(null, { status: 200 })), false);
+  assert.equal(policy.isResponseCacheable(new Response(null, {
+    status: 200, headers: { 'X-TTS-Cacheable': '1' },
+  })), true);
 });

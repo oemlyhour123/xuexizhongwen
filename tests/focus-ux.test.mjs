@@ -215,7 +215,7 @@ test('Unassessed cloze reveal leaves the rating open while checked failure sugge
   assert.equal(resolveAssistedReviewOutcome({ ...unassessed, baseSuggestedRating: 1 }).suggestedRating, 1);
   assert.equal(resolveAssistedReviewOutcome({ ...unassessed, assisted: true }).suggestedRating, 1);
   const review = read('src/pages/ReviewPage.tsx');
-  assert.match(review, /const checked = isPronunciation \? pronunciationChoice !== null : isTone\s*\? selectedToneChoice !== null : produceCheck !== null && produceCheck.status !== 'pinyin-unconverted'/);
+  assert.match(review, /const checked = isPronunciation \? pronunciationChoice !== null : isTone\s*\? selectedToneChoice !== null : isCloze\s*\? clozeChecked\s*: produceCheck !== null && produceCheck.status !== 'pinyin-unconverted'/);
   assert.match(review, /checked \? \(isCorrect \? Rating.Good : Rating.Again\) : undefined/);
 });
 

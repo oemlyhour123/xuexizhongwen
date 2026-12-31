@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ALL_HANZI, PREREQS_CATALOG } from '../src/data/curriculum.ts';
+import { formatScript } from '../src/lib/scriptConverter.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -24,6 +26,11 @@ for (const file of files) {
   for (const ch of matches) {
     hanziSet.add(ch);
   }
+}
+
+// Vocabulary tiles also preview the traditional glyph selected by script mode.
+for (const { char } of [...ALL_HANZI, ...PREREQS_CATALOG]) {
+  hanziSet.add(formatScript(char, 'traditional'));
 }
 
 let copied = 0;

@@ -31,6 +31,7 @@ import { StrokeGuideOverlay } from '../components/StrokeGuideOverlay.tsx';
 import { resolveCanvasPalette } from '../components/StrokeQuizCanvas.tsx';
 import { CharacterRail } from '../components/study/CharacterRail.tsx';
 import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
+import { LessonVocabularyGrid } from '../components/study/LessonVocabularyGrid.tsx';
 import { ToneColoredPinyin, ToneColoredWord } from '../components/ToneText.tsx';
 import {
   Button,
@@ -56,21 +57,23 @@ import {
   deleteZaojuEntry,
   logStudyActivity,
   makeClientId,
-  recordStrokePracticeResult,
+  recordHanziDrillStage,
   toggleZaojuPinToFsrs,
   type AppSettings,
   type PrereqStatusRecord,
   type ZaojuEntry,
 } from '../lib/db.ts';
-import type { StudyRecord } from '../lib/fsrs.ts';
+import type { ReviewLogEntry, StudyRecord } from '../lib/fsrs.ts';
 import {
   buildGuidedPracticeQueue,
   computeHanziMastery,
+  deriveHanziDrillProgress,
   type GuidedPracticeStep,
 } from '../lib/hanziGuidedPractice.ts';
 import { offlineCharDataLoader } from '../lib/hanziLoader.ts';
 import { getWordExampleSentence, getWordPinyin, getWordTones } from '../lib/hanziWordSentences.ts';
 import { createHanziWriterHost, type HanziWriterHost } from '../lib/hanziWriterHost.ts';
+import type { CharacterTileEntry } from '../lib/lessonVocabulary.ts';
 import { matchToneNumberedPinyin, numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
 import {
   shouldAutoplayHanziLabRecall,
@@ -94,7 +97,13 @@ import { lintZaojuSentence } from '../lib/zaojuLinter.ts';
 import type { HanziItem, ToneNum } from '../types/curriculum.ts';
 
 type ContrastSubTab = 'lookalikes' | 'polyphones';
-type LabView = 'stroke' | 'wordweb' | 'contrast';
+const LAB_TABS = [
+  { id: 'stroke', label: 'Stroke Lab (写一写)', display: 'Stroke Lab' },
+  { id: 'wordweb', label: 'Word-Web (读一读)', display: 'Word Web' },
+  { id: 'contrast', label: 'Contrast Trainer (比一比 & 多音字)', display: 'Contrast' },
+  { id: 'words', label: 'Word List', display: 'Word List' },
+] as const;
+type LabView = (typeof LAB_TABS)[number]['id'];
 type DrillStage = 'trace' | 'ghost' | 'recall';
 type LookAlikeFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4' | 'final';
 type PolyUnitFilter = 'all' | 'unit-1' | 'unit-2' | 'unit-3' | 'unit-4';
@@ -130,6 +139,7 @@ interface HanziLabPageProps {
   initialMode?: 'lesson' | 'contrast';
   initialContrastSubTab?: ContrastSubTab;
   records: StudyRecord[];
+  logs?: ReviewLogEntry[];
   prereqs?: PrereqStatusRecord[];
   settings: AppSettings;
   zaojuEntries?: ZaojuEntry[];
@@ -137,6 +147,7 @@ interface HanziLabPageProps {
   onFocusModeChange?: (focused: boolean) => void;
   onOpenWorkshop?: (lessonId: string) => void;
   onOpenQuiz?: (quizId: string) => void;
+  onPracticeWriting: (entry: CharacterTileEntry) => void;
   onStateChange?: (next: {
     lessonId?: string;
     char?: string;
@@ -151,6 +162,7 @@ export function HanziLabPage({
   initialMode = 'lesson',
   initialContrastSubTab = 'lookalikes',
   records,
+  logs,
   prereqs,
   settings,
   zaojuEntries,
@@ -158,6 +170,7 @@ export function HanziLabPage({
   onFocusModeChange,
   onOpenWorkshop,
   onOpenQuiz,
+  onPracticeWriting,
   onStateChange,
 }: HanziLabPageProps) {
   const [labView, setLabView] = useState<LabView>(
@@ -200,6 +213,8 @@ export function HanziLabPage({
     Record<string, { trace?: boolean; ghost?: boolean; recall?: boolean }>
   >({});
   const [stageSavedMsg, setStageSavedMsg] = useState<string | null>(null);
+  const [stageError, setStageError] = useState<string | null>(null);
+  const [promotedCelebration, setPromotedCelebration] = useState<string | null>(null);
   const [writeStampVisible, setWriteStampVisible] = useState(false);
   const [hasRadicalStrokes, setHasRadicalStrokes] = useState(false);
   const [hoveredComponentIdx, setHoveredComponentIdx] = useState<number | null>(null);
@@ -286,13 +301,13 @@ export function HanziLabPage({
       if (lessonHit) {
         setLessonId(lessonHit.lessonId);
         setSelectedChar(lessonHit.char);
-        setLabView('stroke');
+        setLabView((view) => view === 'words' ? view : 'stroke');
         setGuidedSteps(null);
       } else if (HANZI_BY_CHAR.has(initialChar)) {
         const item = HANZI_BY_CHAR.get(initialChar)!;
         setLessonId(item.lessonId);
         setSelectedChar(initialChar);
-        setLabView('stroke');
+        setLabView((view) => view === 'words' ? view : 'stroke');
         setGuidedSteps(null);
       }
     } else if (initialLessonId) {
@@ -338,12 +353,23 @@ export function HanziLabPage({
   );
   const activeLexemeId = getHanziLexemeId(activeItem);
   const activeRecord = recordMap.get(activeLexemeId);
-  const activeDurableMastery = computeHanziMastery(activeRecord);
+  const activeDrillProgress = useMemo(
+    () => deriveHanziDrillProgress(activeLexemeId, logs, activeRecord),
+    [activeLexemeId, logs, activeRecord]
+  );
+  const activeDurableMastery = computeHanziMastery(activeRecord, undefined, activeDrillProgress);
   const isActiveDurableMastered = activeDurableMastery.tier === 'mastered';
   const hasActiveDurableWritingPractice =
     (activeRecord?.writingFsrsCard?.reps ?? 0) > 0 || Boolean(activeRecord?.lastWrittenAt);
   const activeCharIndex = allLessonHanzi.findIndex((h) => h.char === activeItem.char);
-  const activeStages = drillStagesDone[activeItem.char] ?? {};
+  const activeStages = {
+    trace: Boolean(activeDrillProgress.traceAt || drillStagesDone[activeLexemeId]?.trace),
+    ghost: Boolean(activeDrillProgress.ghostAt || drillStagesDone[activeLexemeId]?.ghost),
+    recall: Boolean(activeDrillProgress.recallAt || drillStagesDone[activeLexemeId]?.recall),
+  };
+  const isActiveThreeStageKnown = Boolean(
+    activeStages.trace && activeStages.ghost && activeStages.recall
+  );
   const isDark =
     settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
 
@@ -471,6 +497,8 @@ export function HanziLabPage({
     setDrillStage('trace');
     setShowOutline(true);
     setStageSavedMsg(null);
+    setStageError(null);
+    setPromotedCelebration(null);
     setWriteStampVisible(false);
     setHoveredComponentIdx(null);
     setPinnedComponentIdx(null);
@@ -637,6 +665,11 @@ export function HanziLabPage({
       void playMandarinAudio({
         text: activeItem.char,
         voice: settings.voiceGender,
+        expectedPinyin: activeItem.pinyin,
+        tones: [activeItem.tone],
+        lexemeId: activeLexemeId,
+        preferNeural: true,
+        strictCompleteWord: true,
         silentOnAutoplayBlock: true,
         onAutoplayBlocked: onBlocked,
       });
@@ -646,7 +679,21 @@ export function HanziLabPage({
   const handlePlayWord = (word: string) => {
     notifyHanziManualPlayback();
     setPlayingWord(word);
-    playMandarinAudio({ text: word, voice: settings.voiceGender }).then(
+    const comp = activeItem.compounds.find((c) => c.word === word);
+    const pinyin =
+      comp?.pinyin ?? (word === activeItem.char ? activeItem.pinyin : getWordPinyin(word));
+    const tones: ToneNum[] =
+      comp?.tones ?? (word === activeItem.char ? [activeItem.tone] : getWordTones(word));
+    const lexemeId = resolveLexemeId(word);
+    playMandarinAudio({
+      text: word,
+      voice: settings.voiceGender,
+      ...(pinyin ? { expectedPinyin: pinyin } : {}),
+      ...(tones.length > 0 ? { tones } : {}),
+      ...(lexemeId ? { lexemeId } : {}),
+      preferNeural: true,
+      strictCompleteWord: Boolean(lexemeId),
+    }).then(
       () => setPlayingWord((prev) => (prev === word ? null : prev)),
       () => setPlayingWord((prev) => (prev === word ? null : prev))
     );
@@ -842,47 +889,73 @@ export function HanziLabPage({
           if (charSessionRef.current !== sessionAtStart) return;
           quizActiveRef.current = false;
           setQuizActive(false);
-          const charKey = activeItem.char;
-          setDrillStagesDone((prev) => ({
-            ...prev,
-            [charKey]: { ...(prev[charKey] ?? {}), [stage]: true },
-          }));
-
-          if (stage === 'trace') {
-            setStrokeStatus(
-              `Trace complete (${summary.totalMistakes} misses) → advancing to Ghost…`
-            );
-            stageAdvanceTimerRef.current = window.setTimeout(() => {
-              if (charSessionRef.current !== sessionAtStart) return;
-              startStageQuiz('ghost', 0, undefined, 'advance');
-            }, 450);
-          } else if (stage === 'ghost') {
-            setStrokeStatus(
-              `Ghost complete (${summary.totalMistakes} misses) → advancing to Recall…`
-            );
-            stageAdvanceTimerRef.current = window.setTimeout(() => {
-              if (charSessionRef.current !== sessionAtStart) return;
-              startStageQuiz('recall', 0, undefined, 'advance');
-            }, 450);
-          } else {
-            cancelHanziAutoplay();
-            setRecallAutoplayTrigger(null);
-            setWriteStampVisible(true);
-            const res = await recordStrokePracticeResult(
-              getHanziLexemeId(activeItem),
-              summary.totalMistakes,
-              1,
-              stageHintsRef.current,
-              settings.desiredRetention
-            );
-            onRefreshData();
+          const lexemeId = getHanziLexemeId(activeItem);
+          setStageError(null);
+          try {
+            // Persist first: the UI stage badge only flips after the DB transaction succeeds.
+            const res = await recordHanziDrillStage({
+              lexemeId,
+              stage,
+              attemptId: makeClientId(),
+              desiredRetention: settings.desiredRetention,
+              ...(stage === 'recall'
+                ? {
+                    strokeResult: {
+                      mistakes: summary.totalMistakes,
+                      charCount: 1,
+                      hintsUsed: stageHintsRef.current,
+                    },
+                  }
+                : {}),
+            });
             if (charSessionRef.current !== sessionAtStart) return;
-            setStageSavedMsg(`Saved to Writing FSRS · next in ${res.nextInterval}`);
-            setStrokeStatus(
-              `Recall done · “${summary.character}” with ${formatCount(summary.totalMistakes)} ${
-                summary.totalMistakes === 1 ? 'mistake' : 'mistakes'
-              }.`
-            );
+            setDrillStagesDone((prev) => ({
+              ...prev,
+              [lexemeId]: { ...(prev[lexemeId] ?? {}), [stage]: true },
+            }));
+
+            if (stage === 'trace') {
+              setStrokeStatus(
+                `Trace complete (${summary.totalMistakes} misses) → advancing to Ghost…`
+              );
+              stageAdvanceTimerRef.current = window.setTimeout(() => {
+                if (charSessionRef.current !== sessionAtStart) return;
+                startStageQuiz('ghost', 0, undefined, 'advance');
+              }, 450);
+            } else if (stage === 'ghost') {
+              setStrokeStatus(
+                `Ghost complete (${summary.totalMistakes} misses) → advancing to Recall…`
+              );
+              stageAdvanceTimerRef.current = window.setTimeout(() => {
+                if (charSessionRef.current !== sessionAtStart) return;
+                startStageQuiz('recall', 0, undefined, 'advance');
+              }, 450);
+            } else {
+              cancelHanziAutoplay();
+              setRecallAutoplayTrigger(null);
+              setWriteStampVisible(true);
+              onRefreshData();
+              if (res.promotedToKnown) {
+                setPromotedCelebration(
+                  `写会! Trace → Ghost → Recall complete — “${activeItem.char}” is now Known.`
+                );
+                setStageSavedMsg(`写会 · Marked Known · next in ${res.nextInterval}`);
+              } else {
+                setPromotedCelebration(null);
+                setStageSavedMsg(`Saved to Writing FSRS · next in ${res.nextInterval}`);
+              }
+              setStrokeStatus(
+                `Recall done · “${summary.character}” with ${formatCount(summary.totalMistakes)} ${
+                  summary.totalMistakes === 1 ? 'mistake' : 'mistakes'
+                }.`
+              );
+            }
+          } catch (err) {
+            if (charSessionRef.current !== sessionAtStart) return;
+            const message =
+              err instanceof Error ? err.message : 'Could not save your drill progress.';
+            setStageError(`${stage} stage did not save: ${message}`);
+            setStrokeStatus(`Could not save ${stage} progress — try again.`);
           }
         },
       });
@@ -1416,6 +1489,16 @@ export function HanziLabPage({
     </StudySurface>
   );
 
+  const selectLabView = (view: LabView) => {
+    setLabView(view);
+    onStateChange?.({
+      mode: view === 'contrast' ? 'contrast' : 'lesson',
+      contrastSubTab: view === 'contrast' ? contrastSubTab : undefined,
+      lessonId,
+      char: activeItem.char,
+    });
+  };
+
   return (
     <>
       {guidedSteps && (
@@ -1432,7 +1515,7 @@ export function HanziLabPage({
         />
       )}
       <div className={guidedSteps ? 'hidden' : 'space-y-5'}>
-        {/* Lesson picker & 3-way mode switcher */}
+        {/* Lesson picker and workspace modes */}
         <LessonPicker
           compact={labView === 'stroke'}
           layout="bar"
@@ -1443,7 +1526,7 @@ export function HanziLabPage({
             setLessonId(id);
             setSelectedChar(firstChar);
             setWorkspaceTab('write');
-            setLabView((prev) => (prev === 'wordweb' ? 'wordweb' : 'stroke'));
+            setLabView((prev) => prev === 'contrast' ? 'stroke' : prev);
             onStateChange?.({ lessonId: id, char: firstChar, mode: 'lesson' });
           }}
           rightSlot={
@@ -1451,64 +1534,23 @@ export function HanziLabPage({
               role="tablist"
               aria-label="Hanzi Lab modes"
               onKeyDown={(e) =>
-                handleRovingTabKeyDown(e, ['stroke', 'wordweb', 'contrast'], labView, (id) => {
-                  const next = id as LabView;
-                  setLabView(next);
-                  if (next === 'contrast') {
-                    onStateChange?.({ mode: 'contrast', contrastSubTab });
-                  } else {
-                    onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
-                  }
-                })
+                handleRovingTabKeyDown(e, LAB_TABS.map((tab) => tab.id), labView, (id) => selectLabView(id as LabView))
               }
-              className="bg-[var(--surface-muted)] p-1 rounded-[12px] border border-[var(--border)] grid grid-cols-3 gap-1 w-full sm:w-auto"
+              className="bg-[var(--surface-muted)] p-1 rounded-[12px] border border-[var(--border)] grid grid-cols-4 gap-1 w-full sm:w-auto"
             >
-              {(
-                [
-                  {
-                    id: 'stroke' as const,
-                    label: 'Stroke Lab (写一写)',
-                    display: 'Stroke Lab',
-                    onSelect: () => {
-                      setLabView('stroke');
-                      onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
-                    },
-                  },
-                  {
-                    id: 'wordweb' as const,
-                    label: 'Word-Web (读一读)',
-                    display: 'Word Web',
-                    onSelect: () => {
-                      setLabView('wordweb');
-                      onStateChange?.({ mode: 'lesson', lessonId, char: activeItem?.char });
-                    },
-                  },
-                  {
-                    id: 'contrast' as const,
-                    label: 'Contrast Trainer (比一比 & 多音字)',
-                    display: 'Contrast',
-                    onSelect: () => {
-                      setLabView('contrast');
-                      onStateChange?.({
-                        mode: 'contrast',
-                        contrastSubTab,
-                        lessonId,
-                        char: activeItem?.char,
-                      });
-                    },
-                  },
-                ] as const
-              ).map((tab) => {
+              {LAB_TABS.map((tab) => {
                 const active = labView === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     role="tab"
+                    data-tab-id={tab.id}
+                    tabIndex={active ? 0 : -1}
                     aria-selected={active}
                     aria-label={tab.label}
-                    onClick={tab.onSelect}
-                    className={`min-h-[44px] rounded-[9px] text-xs px-3 py-1.5 leading-tight transition-colors duration-[var(--dur-fast)] inline-flex items-center justify-center text-center whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
+                    onClick={() => selectLabView(tab.id)}
+                    className={`min-h-[44px] rounded-[9px] text-xs px-1.5 sm:px-3 py-1.5 leading-tight transition-colors duration-[var(--dur-fast)] inline-flex items-center justify-center text-center cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
                       active
                         ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-[var(--shadow-subtle)] border border-[var(--border)]'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium border border-transparent'
@@ -1522,7 +1564,24 @@ export function HanziLabPage({
           }
         />
 
-        {labView === 'contrast' ? (
+        {labView === 'words' ? (
+          <LessonVocabularyGrid
+            bookId="b5"
+            lessonNumber={activeLesson.number}
+            allowUnitScope
+            records={records}
+            scriptMode={settings.scriptMode}
+            voice={settings.voiceGender}
+            onRefreshData={onRefreshData}
+            onPracticeWriting={(entry) => {
+              if (entry.bookId === 'b5') {
+                setLabView('stroke');
+                setWorkspaceTab('write');
+              }
+              onPracticeWriting(entry);
+            }}
+          />
+        ) : labView === 'contrast' ? (
           <div className="space-y-5">
             {/* Contrast Trainer header & sub-tabs */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--divider)] pb-3">
@@ -2661,6 +2720,37 @@ export function HanziLabPage({
                       })}
                     </div>
 
+                    {/* Durable mastery path: Trace → Ghost → Recall = Known (写会) */}
+                    <div
+                      role="status"
+                      aria-label="Trace to Ghost to Recall mastery path"
+                      className="w-full flex flex-wrap items-center justify-center gap-1.5 text-xs text-[var(--ink-muted)]"
+                    >
+                      {DRILL_STAGES.map((s, idx) => (
+                        <span key={`path-${s.id}`} className="inline-flex items-center gap-1.5">
+                          <span
+                            className={
+                              activeStages[s.id]
+                                ? 'font-semibold text-[var(--jade-text)]'
+                                : undefined
+                            }
+                          >
+                            {s.label}
+                          </span>
+                          <span aria-hidden="true">{idx < DRILL_STAGES.length - 1 ? '→' : '='}</span>
+                        </span>
+                      ))}
+                      <strong
+                        className={
+                          isActiveThreeStageKnown
+                            ? 'text-[var(--mastery-gold-text)]'
+                            : 'text-[var(--ink-muted)]'
+                        }
+                      >
+                        Known (写会)
+                      </strong>
+                    </div>
+
                     {/* Primary practice controls */}
                     <div className="grid grid-cols-2 @[340px]:grid-cols-4 gap-2 w-full">
                       <button
@@ -2733,10 +2823,26 @@ export function HanziLabPage({
                     {/* Single unobtrusive status line */}
                     <div className="w-full pt-2 border-t border-[var(--divider)] space-y-1">
                       <StatusLine
-                        tone={stageSavedMsg ? 'success' : 'neutral'}
+                        tone={stageError ? 'danger' : stageSavedMsg ? 'success' : 'neutral'}
                         message={strokeStatus}
                         className="justify-center"
                       />
+                      {stageError && (
+                        <p
+                          role="alert"
+                          className="text-xs text-[var(--danger-text)] font-semibold text-center"
+                        >
+                          {stageError}
+                        </p>
+                      )}
+                      {promotedCelebration && (
+                        <div
+                          role="status"
+                          className="rounded-[10px] border border-[var(--mastery-gold-border)] bg-[var(--mastery-gold-soft)] px-3 py-2 text-xs font-semibold text-[var(--mastery-gold-text)] text-center"
+                        >
+                          {promotedCelebration}
+                        </div>
+                      )}
                       {stageSavedMsg && (
                         <p className="text-xs text-[var(--jade-text)] font-semibold text-center">
                           {stageSavedMsg}

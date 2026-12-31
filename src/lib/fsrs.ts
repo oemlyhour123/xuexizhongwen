@@ -15,6 +15,18 @@ export type SkillStage = 'recognize' | 'listen-tone' | 'cloze' | 'produce';
 export type LearningStrand = 'input' | 'language' | 'output' | 'fluency';
 export type ReviewTrack = 'recognition' | 'writing';
 
+/**
+ * Durable Hanzi Lab drill progress for one canonical lexeme:
+ * Trace -> Ghost -> Recall => Known (写会). Timestamps are ISO strings.
+ */
+export interface HanziDrillProgress {
+  traceAt?: string;
+  ghostAt?: string;
+  recallAt?: string;
+  masteredAt?: string;
+  knownPromotedAt?: string;
+}
+
 export interface StudyRecord {
   lexemeId: string;
   fsrsCard: Card; // Recognition FSRS card (preserved for backward compatibility)
@@ -29,6 +41,8 @@ export interface StudyRecord {
   updatedAt?: string;
   lastErrorType?: 'tone' | 'lookalike' | 'measure-word' | 'grammar';
   quarantined?: boolean;
+  /** Durable Trace -> Ghost -> Recall progress from Hanzi Lab. */
+  hanziDrill?: HanziDrillProgress;
 }
 
 export interface ReviewLogEntry {
@@ -113,6 +127,67 @@ export function createKnownFsrsCard(now: Date = new Date()): Card {
     lapses: 0,
     state: State.Review,
     last_review: now,
+  };
+}
+
+/**
+ * Promotes a lexeme's recognition card to Known without shortening an already-long
+ * schedule. A graduated Review card with stability >= 14 days or a due date more than
+ * 14 days out is preserved as-is; otherwise a standard 14-day Known card is created,
+ * keeping the largest rep/lapse counters.
+ */
+export function promoteCardToKnownPreservingSchedule(
+  existing: StudyRecord | undefined,
+  now: Date = new Date()
+): StudyRecord {
+  const nowIso = now.toISOString();
+  const knownCard = createKnownFsrsCard(now);
+  const existingCard = existing ? reviveFsrsCard(existing.fsrsCard) : null;
+  const horizonMs = now.getTime() + 14 * 86400000;
+
+  let nextCard: Card;
+  if (
+    existingCard &&
+    existingCard.state === State.Review &&
+    (existingCard.stability >= 14 || existingCard.due.getTime() > horizonMs)
+  ) {
+    nextCard = {
+      ...existingCard,
+      state: State.Review,
+      reps: Math.max(1, existingCard.reps),
+      lapses: Math.max(0, existingCard.lapses),
+      last_review: existingCard.last_review ?? now,
+    };
+  } else {
+    nextCard = {
+      ...knownCard,
+      reps: Math.max(knownCard.reps, existingCard?.reps ?? 0),
+      lapses: Math.max(knownCard.lapses, existingCard?.lapses ?? 0),
+    };
+  }
+
+  if (existing) {
+    return {
+      ...existing,
+      fsrsCard: nextCard,
+      skillStage:
+        existing.skillStage && existing.skillStage !== 'recognize'
+          ? existing.skillStage
+          : 'listen-tone',
+      lastReviewedAt: nowIso,
+      updatedAt: nowIso,
+      quarantined: false,
+    };
+  }
+
+  return {
+    lexemeId: '',
+    fsrsCard: nextCard,
+    skillStage: 'listen-tone',
+    lapses: 0,
+    tapCount: 0,
+    lastReviewedAt: nowIso,
+    updatedAt: nowIso,
   };
 }
 
@@ -598,3 +673,60 @@ export function aggregateQuizOutcomes(
 }
 
 export { Grades, Rating, State, type Card, type Grade, type ReviewLog };
+
+export type TrackRevisionFingerprint = string;
+
+function fingerprintCard(card: unknown): string {
+  if (!card || typeof card !== 'object') return 'none';
+  const c = card as Record<string, unknown>;
+  const datePart = (v: unknown): string => {
+    if (v instanceof Date) return String(v.getTime());
+    if (typeof v === 'string' || typeof v === 'number') {
+      const t = new Date(v).getTime();
+      return Number.isFinite(t) ? String(t) : String(v);
+    }
+    return '';
+  };
+  return [
+    datePart(c.due),
+    datePart(c.last_review),
+    String(c.stability ?? ''),
+    String(c.difficulty ?? ''),
+    String(c.elapsed_days ?? ''),
+    String(c.scheduled_days ?? ''),
+    String(c.reps ?? ''),
+    String(c.lapses ?? ''),
+    String(c.state ?? ''),
+    String(c.learning_steps ?? ''),
+  ].join('~');
+}
+
+/**
+ * Stable revision fingerprint for ONE FSRS track of a record.
+ * Deliberately excludes the other track's fields and the record-wide `updatedAt`,
+ * so a writing review and a recognition review on two devices never conflict.
+ */
+export function getTrackRevisionFingerprint(
+  record: StudyRecord | null | undefined,
+  track: ReviewTrack
+): TrackRevisionFingerprint {
+  if (!record) return `${track}|missing`;
+  if (track === 'writing') {
+    return [
+      'writing',
+      record.lexemeId,
+      fingerprintCard(record.writingFsrsCard),
+      String(record.writingLapses ?? 0),
+      String(record.lastWrittenAt ?? ''),
+    ].join('|');
+  }
+  return [
+    'recognition',
+    record.lexemeId,
+    fingerprintCard(record.fsrsCard),
+    String(record.skillStage ?? ''),
+    String(record.lapses ?? 0),
+    String(record.lastReviewedAt ?? ''),
+    String(record.lastErrorType ?? ''),
+  ].join('|');
+}

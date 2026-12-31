@@ -3033,8 +3033,8 @@ test('Phase 2 Wave 2B iPhone/iPad UX invariants: study pages container grids, to
   );
   assert.ok(!hanziLab.includes('min-h-[32px]'), 'HanziLab rail arrows must not keep 32px targets');
   assert.ok(
-    hanziLab.includes('grid grid-cols-3 gap-1 w-full sm:w-auto'),
-    'HanziLab mode switcher must be a single-row grid-cols-3 at every width'
+    hanziLab.includes('grid grid-cols-4 gap-1 w-full sm:w-auto'),
+    'HanziLab mode switcher must fit all four modes on one row'
   );
   const hanziPinyinIdx = hanziLab.indexOf('id="hanzi-pinyin-input"');
   assert.ok(hanziPinyinIdx !== -1, 'HanziLab pinyin input must keep its id');

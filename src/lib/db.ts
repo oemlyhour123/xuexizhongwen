@@ -11,20 +11,31 @@ import {
 import {
   aggregateQuizOutcomes,
   createInitialRecord,
-  createKnownFsrsCard,
   formatIntervalShort,
   gradeRecord,
   gradeWritingRecord,
+  getTrackRevisionFingerprint,
+  type TrackRevisionFingerprint,
+  promoteCardToKnownPreservingSchedule,
   reviveFsrsCard,
   Rating,
-  State,
   type Grade,
   type LearningStrand,
   type QuizOutcome,
   type ReviewLogEntry,
+  type ReviewTrack,
   type StudyRecord,
 } from './fsrs.ts';
 import { gradeStrokePerformance } from './strokeGrading.ts';
+import {
+  HANZI_DRILL_STAGES,
+  deriveHanziDrillProgress,
+  makeHanziStageLogKey,
+  preserveLegacyHanziPromotion,
+  promoteCompletedHanziDrill,
+  shouldPromoteHanziDrill,
+  type HanziDrillStage,
+} from './hanziGuidedPractice.ts';
 import {
   CURRENT_BACKUP_SCHEMA_VERSION,
   mergeImportedSettings,
@@ -40,10 +51,12 @@ import type { QuizAttemptRecord } from './quizEngine.ts';
 import {
   mergeStudyRecords,
   mergeSyncSnapshots,
+  reconcileHanziDrillFromLogs,
   reconcileIncrementalRowsByClientId,
   type SyncSnapshot,
 } from './syncMerge.ts';
 import { isSeedOnlyStudyRecords } from './activeBook.ts';
+import { getVocabularyPracticeKey } from './studyActivity.ts';
 import type { LintIssue } from './zaojuLinter.ts';
 
 export type PrereqKnowledgeStatus = 'unknown' | 'known' | 'needs-review';
@@ -74,7 +87,7 @@ export interface ZaojuEntry {
 }
 
 export interface LastStudyLocation {
-  tab: 'reader' | 'hanzi' | 'workshop' | 'quiz' | 'review';
+  tab: 'reader' | 'hanzi' | 'workshop' | 'quiz' | 'review' | 'practice';
   lessonId?: string;
   char?: string;
   updatedAt: string;
@@ -442,6 +455,13 @@ export async function getLocalLearnerSummary(): Promise<LocalLearnerSummary> {
   };
 }
 
+const LEARNER_DATA_REVISION_KEY = 'learnerDataRevision';
+
+export async function getLearnerDataRevision(): Promise<string> {
+  const row = await db.settings.get(LEARNER_DATA_REVISION_KEY);
+  return typeof row?.value === 'string' ? row.value : 'initial';
+}
+
 export async function resetLocalLearnerDataForAccountSwitch(): Promise<void> {
   await db.transaction(
     'rw',
@@ -452,6 +472,7 @@ export async function resetLocalLearnerDataForAccountSwitch(): Promise<void> {
       db.zaojuEntries,
       db.quizAttempts,
       db.itemFlags,
+      db.settings,
     ],
     async () => {
       await db.studyRecords.clear();
@@ -460,6 +481,7 @@ export async function resetLocalLearnerDataForAccountSwitch(): Promise<void> {
       await db.zaojuEntries.clear();
       await db.quizAttempts.clear();
       await db.itemFlags.clear();
+      await db.settings.put({ key: LEARNER_DATA_REVISION_KEY, value: makeClientId() });
     }
   );
   clearPreRestoreSnapshot();
@@ -499,11 +521,14 @@ export async function replaceLocalAccountSnapshotFromCloud(
 
   assertCurrent();
 
-  const revivedRecords: StudyRecord[] = remoteSnapshot.studyRecords.map((r) => ({
-    ...r,
-    fsrsCard: reviveFsrsCard(r.fsrsCard),
-    ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
-  }));
+  const revivedRecords = reconcileHanziDrillFromLogs(
+    remoteSnapshot.studyRecords.map((r) => ({
+      ...r,
+      fsrsCard: reviveFsrsCard(r.fsrsCard),
+      ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
+    })),
+    remoteSnapshot.reviewLogs
+  );
 
   const preparedLogs: ReviewLogEntry[] = remoteSnapshot.reviewLogs.map((row) => {
     const copy: ReviewLogEntry = {
@@ -609,6 +634,7 @@ export async function replaceLocalAccountSnapshotFromCloud(
         { key: 'app', value: committedSettings },
         { key: 'settingsUpdatedAt', value: nextSettingsUpdatedAt },
         { key: 'accountOwnerUserId', value: normalizedUserId },
+        { key: LEARNER_DATA_REVISION_KEY, value: makeClientId() },
       ]);
     }
   );
@@ -750,46 +776,10 @@ export async function markLexemeKnown(
 
   return db.transaction('rw', db.studyRecords, async () => {
     const now = new Date();
-    const nowIso = now.toISOString();
     const existing = await db.studyRecords.get(canonical);
-    const knownCard = createKnownFsrsCard(now);
-
-    if (existing) {
-      const existingCard = reviveFsrsCard(existing.fsrsCard);
-      const nextCard = {
-        ...knownCard,
-        reps: Math.max(1, existingCard.reps),
-        stability: Math.max(knownCard.stability, existingCard.stability || 0),
-        scheduled_days: Math.max(knownCard.scheduled_days, existingCard.scheduled_days || 0),
-        state: State.Review,
-        last_review: now,
-      };
-      const updated: StudyRecord = {
-        ...existing,
-        lexemeId: canonical,
-        fsrsCard: nextCard,
-        skillStage:
-          existing.skillStage && existing.skillStage !== 'recognize'
-            ? existing.skillStage
-            : 'listen-tone',
-        lastReviewedAt: nowIso,
-        updatedAt: nowIso,
-        quarantined: false,
-      };
-      await db.studyRecords.put(updated);
-    } else {
-      const created: StudyRecord = {
-        lexemeId: canonical,
-        fsrsCard: knownCard,
-        skillStage: 'listen-tone',
-        lapses: 0,
-        tapCount: 0,
-        lastReviewedAt: nowIso,
-        updatedAt: nowIso,
-      };
-      await db.studyRecords.put(created);
-    }
-
+    const updated = promoteCardToKnownPreservingSchedule(existing, now);
+    updated.lexemeId = canonical;
+    await db.studyRecords.put(updated);
     return { ok: true, lexemeId: canonical };
   });
 }
@@ -853,6 +843,10 @@ export async function logStudyActivity(
   });
 }
 
+export async function recordVocabularyPractice(canonicalLessonId: string): Promise<void> {
+  await logStudyActivity(getVocabularyPracticeKey(canonicalLessonId), 'language', 60);
+}
+
 export async function saveQuizAttempt(attempt: QuizAttemptRecord): Promise<number> {
   return db.quizAttempts.add({
     ...attempt,
@@ -898,6 +892,77 @@ export async function applyQuizOutcomesToFsrs(
  * Records a completed stroke-writing attempt into the independent writing FSRS track.
  * Never mutates recognition-track `fsrsCard`, `lapses`, `lastReviewedAt`, or `skillStage`.
  */
+export { getTrackRevisionFingerprint, type TrackRevisionFingerprint } from './fsrs.ts';
+
+export interface CommitReviewGradeInput {
+  lexemeId: string;
+  track: ReviewTrack;
+  grade: Grade;
+  /** Fingerprint captured when the card was rendered; must still match on commit. */
+  expectedFingerprint: TrackRevisionFingerprint;
+  now?: Date;
+  desiredRetention?: number;
+  durationSec?: number;
+  strand?: LearningStrand;
+  /** Optional recognition error classification saved on the record. */
+  errorType?: StudyRecord['lastErrorType'];
+  clientId?: string;
+}
+
+export interface CommitReviewGradeResult {
+  ok: boolean;
+  updated?: StudyRecord;
+  conflict?: boolean;
+  currentFingerprint?: TrackRevisionFingerprint;
+}
+
+/**
+ * Atomically grades one FSRS track and appends its review log in a single Dexie
+ * transaction. Rejects (without writing anything) when the target track changed since
+ * the card was rendered, so stale/duplicate grades can never overwrite newer state.
+ */
+export async function commitReviewGrade(
+  input: CommitReviewGradeInput
+): Promise<CommitReviewGradeResult> {
+  const canonical = resolveLexemeId(input.lexemeId, input.lexemeId) ?? input.lexemeId;
+  const now = input.now ?? new Date();
+  const nowIso = now.toISOString();
+  const desiredRetention = input.desiredRetention ?? 0.88;
+
+  return db.transaction('rw', [db.studyRecords, db.reviewLogs], async () => {
+    const existing = await db.studyRecords.get(canonical);
+    const currentFingerprint = getTrackRevisionFingerprint(existing, input.track);
+    if (!existing || currentFingerprint !== input.expectedFingerprint) {
+      return {
+        ok: false,
+        conflict: true,
+        currentFingerprint,
+      };
+    }
+
+    const { updated } =
+      input.track === 'writing'
+        ? gradeWritingRecord(existing, input.grade, now, desiredRetention)
+        : gradeRecord(existing, input.grade, now, desiredRetention);
+
+    if (input.track === 'recognition' && input.errorType !== undefined) {
+      updated.lastErrorType = input.errorType;
+    }
+
+    await db.studyRecords.put(updated);
+    await db.reviewLogs.add({
+      clientId: input.clientId ?? makeClientId(),
+      lexemeId: canonical,
+      strand: input.strand ?? 'language',
+      rating: input.grade,
+      durationSec: Math.max(1, Math.round(input.durationSec ?? 2)),
+      timestamp: nowIso,
+    });
+
+    return { ok: true, updated };
+  });
+}
+
 export async function recordStrokePracticeResult(
   lexemeId: string,
   mistakes: number,
@@ -933,6 +998,161 @@ export async function recordStrokePracticeResult(
       updated,
       rating,
       nextInterval: formatIntervalShort(updated.writingFsrsCard!.due, now),
+    };
+  });
+}
+
+export interface RecordHanziDrillStageInput {
+  lexemeId: string;
+  stage: HanziDrillStage;
+  /** Optional caller attempt id: makes stage + recall log writes idempotent on retries. */
+  attemptId?: string;
+  /** Recall-only stroke outcome used to grade the writing FSRS track. */
+  strokeResult?: { mistakes: number; charCount?: number; hintsUsed?: number };
+  desiredRetention?: number;
+  now?: Date;
+}
+
+export interface RecordHanziDrillStageResult {
+  updatedRecord?: StudyRecord;
+  drillProgress: ReturnType<typeof deriveHanziDrillProgress>;
+  promotedToKnown: boolean;
+  nextInterval: string;
+}
+
+function ratingFromStrokeResult(
+  strokeResult: RecordHanziDrillStageInput['strokeResult']
+): Grade | undefined {
+  if (!strokeResult) return undefined;
+  const suggested = gradeStrokePerformance(
+    strokeResult.mistakes,
+    strokeResult.charCount ?? 1,
+    strokeResult.hintsUsed ?? 0
+  ).suggestedRating;
+  const map: Record<1 | 2 | 3 | 4, Grade> = {
+    1: Rating.Again,
+    2: Rating.Hard,
+    3: Rating.Good,
+    4: Rating.Easy,
+  };
+  return map[suggested];
+}
+
+/**
+ * Persists one durable Hanzi Lab drill stage (Trace -> Ghost -> Recall = Known 写会).
+ *
+ * - Trace / Ghost append a stage marker log and only update an ALREADY enrolled record;
+ *   they never create a StudyRecord.
+ * - Recall grades the writing FSRS track and appends a normal writing log.
+ * - Completing all three stages records `hanziDrill.masteredAt` and promotes recognition
+ *   to Known exactly once, preserving any longer existing schedule.
+ * - All writes happen in one transaction over studyRecords + reviewLogs + prereqStatus.
+ */
+export async function recordHanziDrillStage(
+  input: RecordHanziDrillStageInput
+): Promise<RecordHanziDrillStageResult> {
+  const canonical = resolveLexemeId(input.lexemeId, input.lexemeId) ?? input.lexemeId;
+  const now = input.now ?? new Date();
+  const nowIso = now.toISOString();
+  const desiredRetention = input.desiredRetention ?? 0.88;
+
+  return db.transaction('rw', [db.studyRecords, db.reviewLogs, db.prereqStatus], async () => {
+    const existing = await db.studyRecords.get(canonical);
+    const prior = existing && preserveLegacyHanziPromotion(existing);
+    const stageClientId = input.attemptId
+      ? `hanzi-stage:${canonical}:${input.stage}:${input.attemptId}`
+      : makeClientId();
+    const duplicateStage = input.attemptId
+      ? await db.reviewLogs.filter((log) => log.clientId === stageClientId).first()
+      : undefined;
+
+    if (!duplicateStage) {
+      await db.reviewLogs.add({
+        clientId: stageClientId,
+        lexemeId: makeHanziStageLogKey(canonical, input.stage),
+        strand: 'language',
+        rating: 0,
+        durationSec: 5,
+        timestamp: nowIso,
+      });
+    }
+
+    let working: StudyRecord | undefined = prior;
+    if (input.stage === 'recall') {
+      const writingClientId = input.attemptId
+        ? `hanzi-recall:${canonical}:${input.attemptId}`
+        : makeClientId();
+      const duplicateWriting = input.attemptId
+        ? await db.reviewLogs.filter((log) => log.clientId === writingClientId).first()
+        : undefined;
+      if (!duplicateWriting) {
+        const base = working ?? createInitialRecord(canonical, now, 'recognize');
+        const rating = ratingFromStrokeResult(input.strokeResult) ?? Rating.Good;
+        const { updated } = gradeWritingRecord(base, rating, now, desiredRetention);
+        working = updated;
+        await db.studyRecords.put(updated);
+        await db.reviewLogs.add({
+          clientId: writingClientId,
+          lexemeId: canonical,
+          strand: 'language',
+          rating,
+          durationSec: 12,
+          timestamp: nowIso,
+        });
+      }
+    }
+
+    const stageKeys = HANZI_DRILL_STAGES.map((stage) => makeHanziStageLogKey(canonical, stage));
+    const stageLogs = await db.reviewLogs.where('lexemeId').anyOf(stageKeys).toArray();
+    const drillProgress = deriveHanziDrillProgress(canonical, stageLogs, working);
+
+    let updatedRecord: StudyRecord | undefined = working;
+    let promotedToKnown = false;
+    const mayWriteRecord = input.stage === 'recall' || Boolean(working);
+    if (mayWriteRecord) {
+      let next: StudyRecord = working ?? createInitialRecord(canonical, now, 'recognize');
+      next = {
+        ...next,
+        hanziDrill: drillProgress,
+        updatedAt: nowIso,
+      };
+      if (shouldPromoteHanziDrill(drillProgress)) {
+        next = promoteCompletedHanziDrill(next, drillProgress, now);
+        promotedToKnown = true;
+      }
+      await db.studyRecords.put(next);
+      updatedRecord = next;
+
+      if (promotedToKnown && drillProgress.masteredAt) {
+        const char = canonical.startsWith('c-') || canonical.startsWith('p-')
+          ? canonical.slice(2)
+          : canonical;
+        const isPrereq =
+          char.length === 1 && PREREQS_CATALOG.some((item) => item.char === char);
+        if (isPrereq) {
+          const currentStatus = await db.prereqStatus.get(char);
+          if (currentStatus?.status !== 'needs-review') {
+            await db.prereqStatus.put({ char, status: 'known', updatedAt: nowIso });
+          }
+        }
+      }
+      const writingDue = updatedRecord.writingFsrsCard
+        ? reviveFsrsCard(updatedRecord.writingFsrsCard).due
+        : null;
+      return {
+        updatedRecord,
+        drillProgress: next.hanziDrill ?? drillProgress,
+        promotedToKnown,
+        nextInterval: writingDue ? formatIntervalShort(writingDue, now) : '—',
+      };
+    }
+
+    const writingCard = prior?.writingFsrsCard;
+    return {
+      updatedRecord,
+      drillProgress,
+      promotedToKnown: false,
+      nextInterval: writingCard ? formatIntervalShort(reviveFsrsCard(writingCard).due, now) : '—',
     };
   });
 }
@@ -1149,7 +1369,13 @@ export interface BulkPrereqTransactionResult {
   affectedChars: string[];
   priorRecords: PrereqStatusRecord[];
   createdLexemeIds: string[];
+  /** Timestamp written to every updated prereq row, used to detect later edits on undo. */
+  appliedAt: string;
 }
+
+// Lets undo detect rows changed after the bulk write even when the caller only
+// passes the original `priorRecords` array (keeps the legacy 3-argument API).
+const bulkPrereqAppliedAtBySnapshot = new WeakMap<readonly PrereqStatusRecord[], string>();
 
 /**
  * Applies a batch of prerequisite mastery updates and any needed FSRS enrollments in a
@@ -1165,7 +1391,7 @@ export async function applyBulkPrereqUpdates(
   }
   const affectedChars = Array.from(deduped.keys());
   if (affectedChars.length === 0) {
-    return { affectedChars: [], priorRecords: [], createdLexemeIds: [] };
+    return { affectedChars: [], priorRecords: [], createdLexemeIds: [], appliedAt: new Date().toISOString() };
   }
 
   return db.transaction('rw', [db.prereqStatus, db.studyRecords], async () => {
@@ -1197,7 +1423,8 @@ export async function applyBulkPrereqUpdates(
       }
     }
 
-    return { affectedChars, priorRecords: prior, createdLexemeIds };
+    bulkPrereqAppliedAtBySnapshot.set(prior, nowIso);
+    return { affectedChars, priorRecords: prior, createdLexemeIds, appliedAt: nowIso };
   });
 }
 
@@ -1209,19 +1436,26 @@ export async function applyBulkPrereqUpdates(
 export async function undoBulkPrereqUpdates(
   affectedChars: readonly string[],
   priorRecords: readonly PrereqStatusRecord[],
-  createdLexemeIds: readonly string[] = []
+  createdLexemeIds: readonly string[] = [],
+  appliedAt?: string
 ): Promise<void> {
   const priorMap = new Map(priorRecords.map((r) => [r.char, r]));
   const nowIso = new Date().toISOString();
+  const bulkAppliedAt = appliedAt ?? bulkPrereqAppliedAtBySnapshot.get(priorRecords) ?? null;
 
   await db.transaction('rw', [db.prereqStatus, db.studyRecords], async () => {
-    const toPut: PrereqStatusRecord[] = affectedChars.map((char) => {
+    const currentRows = await db.prereqStatus.bulkGet([...affectedChars]);
+    const toPut: PrereqStatusRecord[] = [];
+    affectedChars.forEach((char, idx) => {
+      const current = currentRows[idx];
+      // A later write (e.g. Hanzi Lab or a fresh diagnostic answer) wins over undo.
+      if (bulkAppliedAt && current && current.updatedAt !== bulkAppliedAt) return;
       const prev = priorMap.get(char);
-      return {
+      toPut.push({
         char,
         status: prev ? prev.status : 'unknown',
         updatedAt: nowIso,
-      };
+      });
     });
     if (toPut.length > 0) {
       await db.prereqStatus.bulkPut(toPut);
@@ -1236,7 +1470,8 @@ export async function undoBulkPrereqUpdates(
           (rec.fsrsCard?.reps ?? 0) === 0 &&
           !rec.lastReviewedAt &&
           !rec.writingFsrsCard &&
-          !rec.lastWrittenAt;
+          !rec.lastWrittenAt &&
+          !rec.hanziDrill;
         if (untouched) {
           safeToDelete.push(rec.lexemeId);
         }
@@ -1316,11 +1551,14 @@ export async function importBackupJson(
         )
       )
     : null;
-  const revivedRecords: StudyRecord[] = studyRecords.map((r) => ({
-    ...r,
-    fsrsCard: reviveFsrsCard(r.fsrsCard),
-    ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
-  }));
+  const revivedRecords: StudyRecord[] = reconcileHanziDrillFromLogs(
+    studyRecords.map((r) => ({
+      ...r,
+      fsrsCard: reviveFsrsCard(r.fsrsCard),
+      ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
+    })),
+    (parsed.reviewLogs ?? []) as ReviewLogEntry[]
+  );
 
   await db.transaction(
     'rw',
@@ -1381,6 +1619,7 @@ export async function importBackupJson(
           })
         );
       }
+      await db.settings.put({ key: LEARNER_DATA_REVISION_KEY, value: makeClientId() });
       if (mergedSettings) {
         await db.settings.bulkPut([
           { key: 'app', value: { ...DEFAULT_SETTINGS, ...mergedSettings } },

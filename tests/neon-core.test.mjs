@@ -190,7 +190,7 @@ test('N3: reviewSession preserves 2:1 unified interleaving and counts down clean
         ? gradeWritingRecord(current.record, Rating.Good, now, 0.88)
         : gradeRecord(current.record, Rating.Good, now, 0.88);
     recordMap.set(updated.lexemeId, updated);
-    session = advanceReviewSession(session, current.item, updated, now);
+    session = advanceReviewSession(session, current.item, updated, Rating.Good, now);
     expectedRemaining -= 1;
 
     const prog = getSessionProgress(session);
@@ -226,7 +226,7 @@ test('N3: reviewSession preserves 2:1 unified interleaving and counts down clean
   );
   const { updated: lapsed } = gradeRecord(againRec, Rating.Again, now, 0.88);
   const map2 = new Map([[lapsed.lexemeId, lapsed]]);
-  s2 = advanceReviewSession(s2, s2.items[0], lapsed, now);
+  s2 = advanceReviewSession(s2, s2.items[0], lapsed, Rating.Again, now);
   assert.equal(getSessionProgress(s2).readyNow, 0);
   assert.equal(getSessionProgress(s2).waitingCount, 1);
   assert.ok(s2.nextDueAt && s2.nextDueAt > now.getTime());

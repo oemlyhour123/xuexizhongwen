@@ -78,6 +78,9 @@ export function GuidedHanziSession({
       void playMandarinAudio({
         text: activeWord,
         voice: voiceGender,
+        ...(activeStep?.contextPinyin ? { expectedPinyin: activeStep.contextPinyin } : {}),
+        preferNeural: true,
+        strictCompleteWord: true,
         silentOnAutoplayBlock: true,
         onAutoplayBlocked: onBlocked,
       });
@@ -264,7 +267,13 @@ export function GuidedHanziSession({
             data-recall-replay="true"
             onClick={() => {
               notifyGuidedManualPlayback();
-              void playMandarinAudio({ text: step.contextWord, voice: voiceGender });
+              void playMandarinAudio({
+                text: step.contextWord,
+                voice: voiceGender,
+                expectedPinyin: step.contextPinyin,
+                preferNeural: true,
+                strictCompleteWord: true,
+              });
             }}
           >
             <Volume2 className="w-5 h-5 text-[var(--accent-text)]" aria-hidden="true" />
@@ -299,6 +308,7 @@ export function GuidedHanziSession({
           kind={step.kind === 'recall' ? 'recall' : 'trace'}
           item={step.item}
           contextWord={step.contextWord}
+          contextPinyin={step.contextPinyin}
           theme={theme}
           voiceGender={voiceGender}
           desiredRetention={desiredRetention}

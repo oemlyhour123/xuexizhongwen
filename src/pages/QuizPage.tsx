@@ -46,7 +46,7 @@ import {
   ZHONGWEN_BOOK_VOLUMES,
   type ZhongwenBookNumber,
 } from '../data/bookCatalog.ts';
-import { BOOK5_UNITS } from '../data/curriculum.ts';
+import { BOOK5_UNITS, LEXEME_MAP } from '../data/curriculum.ts';
 import {
   ALL_BOOKS1TO4_QUIZZES,
   BOOKS1TO4_BOOK_TESTS,
@@ -65,7 +65,7 @@ import {
   REVIEW_QUIZZES,
   getQuizVariant,
 } from '../data/quizBank.ts';
-import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
+import { getWordAudioMetadata, playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import {
   applyQuizOutcomesToFsrs,
   db,
@@ -680,10 +680,13 @@ export function QuizPage({
       setSpeaking(true);
       let charged = false;
       try {
+        const audioLexeme = question.lexemeId ? LEXEME_MAP.get(question.lexemeId) : undefined;
         await playMandarinAudio({
           text: question.audioText,
           voice: settings.voiceGender,
           rate: 0.95,
+          ...getWordAudioMetadata(question.audioText, audioLexeme),
+          preferNeural: true,
           silentOnAutoplayBlock: automatic,
           onAutoplayBlocked: automatic ? opts?.onAutoplayBlocked : undefined,
           onStart: () => {

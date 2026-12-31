@@ -52,6 +52,7 @@ export interface StrokeQuizCanvasProps {
   word: string;
   theme: 'light' | 'dark' | 'system';
   mode?: 'recall' | 'guided';
+  ghostOutline?: boolean;
   examMode?: boolean;
   maskTargetChars?: boolean;
   size?: number;
@@ -115,15 +116,22 @@ export function resolveCanvasPalette(isDark: boolean): ResolvedCanvasPalette {
   };
 }
 
-/** Remounts per word so a new card can never inherit stale stroke state. */
+/**
+ * Remounts on any word/mode/exam identity change so a new card can never
+ * inherit stale stroke state, attempts, timers, or HanziWriter callbacks.
+ */
 export function StrokeQuizCanvas(props: StrokeQuizCanvasProps) {
-  return <StrokeQuizCanvasInner key={props.word} {...props} />;
+  const identityKey = `${props.word}::${props.mode ?? 'recall'}::${
+    props.examMode ? 'exam' : 'standard'
+  }`;
+  return <StrokeQuizCanvasInner key={identityKey} {...props} />;
 }
 
 function StrokeQuizCanvasInner({
   word,
   theme,
   mode = 'recall',
+  ghostOutline = false,
   examMode = false,
   maskTargetChars = false,
   size: compactSize = 200,
@@ -262,6 +270,8 @@ function StrokeQuizCanvasInner({
 
   useEffect(() => {
     return () => {
+      // Invalidate async callbacks before disposal when the keyed identity changes.
+      runIdRef.current += 1;
       hostRef.current?.dispose();
       hostRef.current = null;
     };
@@ -292,17 +302,18 @@ function StrokeQuizCanvasInner({
     if (!hostRef.current) {
       hostRef.current = createHanziWriterHost(el);
     }
+    const host = hostRef.current;
 
     let writer;
     try {
-      writer = hostRef.current.ensure(char, {
+      writer = host.ensure(char, {
         width: canvasSize,
         height: canvasSize,
         padding: 12,
         showOutline: examMode ? false : outlineRef.current,
         showCharacter: false,
         strokeColor: palette.stroke,
-        outlineColor: palette.outline,
+        outlineColor: ghostOutline ? palette.ghostOutline : palette.outline,
         drawingColor: palette.drawing,
         radicalColor: palette.radical,
         drawingWidth: getStrokeDrawingWidth(canvasSize, pointerTypeRef.current),
@@ -311,6 +322,7 @@ function StrokeQuizCanvasInner({
           offlineCharDataLoader(
             ch,
             (data) => {
+              if (hostRef.current !== host) return;
               if (runId === runIdRef.current) {
                 setTotalStrokes(data.strokes.length);
                 if (focusLayout) setMedians(data.medians);
@@ -318,6 +330,7 @@ function StrokeQuizCanvasInner({
               onLoad(data);
             },
             (err) => {
+              if (hostRef.current !== host) return;
               if (runId === runIdRef.current) {
                 setLoadError(
                   err instanceof Error ? err.message : 'Local stroke data unavailable.'
@@ -466,6 +479,7 @@ function StrokeQuizCanvasInner({
     theme,
     systemDark,
     mode,
+    ghostOutline,
     examMode,
     size,
     focusLayout,

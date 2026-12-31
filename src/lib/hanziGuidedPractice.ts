@@ -4,8 +4,8 @@
  * and in Node unit tests.
  */
 import type { HanziItem } from '../types/curriculum.ts';
-import type { StudyRecord } from '../lib/fsrs.ts';
-import { getHanziLexemeId } from '../data/curriculum.ts';
+import { promoteCardToKnownPreservingSchedule, type HanziDrillProgress, type ReviewLogEntry, type StudyRecord } from './fsrs.ts';
+import { getHanziLexemeId, resolveCharacterLexemeId } from '../data/curriculum.ts';
 
 /* -------------------------------------------------------------------------- */
 /* 1. HanziWriter coordinate transform & directional stroke guide builder     */
@@ -354,27 +354,183 @@ export interface HanziMasteryState {
   readStabilityDays: number;
 }
 
+/* -------------------------------------------------------------------------- */
+/* 3b. Durable Trace -> Ghost -> Recall drill logs                            */
+/* -------------------------------------------------------------------------- */
+
+export const HANZI_STAGE_PREFIX = 'hanzi-stage::';
+export type HanziDrillStage = 'trace' | 'ghost' | 'recall';
+export const HANZI_DRILL_STAGES: readonly HanziDrillStage[] = ['trace', 'ghost', 'recall'];
+
+/** Deterministic reviewLogs key for one durable Hanzi Lab stage attempt. */
+export function makeHanziStageLogKey(canonicalLexemeId: string, stage: HanziDrillStage): string {
+  return `${HANZI_STAGE_PREFIX}${stage}::${canonicalLexemeId}`;
+}
+
+export function parseHanziStageLogKey(
+  key: string | null | undefined
+): { lexemeId: string; stage: HanziDrillStage } | null {
+  if (typeof key !== 'string' || !key.startsWith(HANZI_STAGE_PREFIX)) return null;
+  const rest = key.slice(HANZI_STAGE_PREFIX.length);
+  const sep = rest.indexOf('::');
+  if (sep <= 0) return null;
+  const stage = rest.slice(0, sep);
+  const lexemeId = rest.slice(sep + 2);
+  if ((stage !== 'trace' && stage !== 'ghost' && stage !== 'recall') || !lexemeId) return null;
+  return { lexemeId, stage };
+}
+
+/** True when a review log row (or its lexemeId key) is a Hanzi Lab stage marker. */
+export function isHanziStageLog(
+  logOrKey: string | { lexemeId?: string } | null | undefined
+): boolean {
+  const key = typeof logOrKey === 'string' ? logOrKey : logOrKey?.lexemeId;
+  return typeof key === 'string' && parseHanziStageLogKey(key) !== null;
+}
+
+function validIso(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  return Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+function earliestIso(a?: string, b?: string): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(b) < Date.parse(a) ? b : a;
+}
+
+function normalizeCanonicalHanziLexemeId(id: string): string {
+  if (!id) return id;
+  if (id.startsWith('c-') || id.startsWith('p-')) return id;
+  return resolveCharacterLexemeId(id) ?? id;
+}
+
+/**
+ * Reconstructs durable Hanzi drill progress from the record's persisted `hanziDrill`
+ * stamps plus append-only stage logs. Each stage keeps its earliest valid timestamp,
+ * so replaying or re-syncing logs is idempotent across devices.
+ */
+export function deriveHanziDrillProgress(
+  canonicalLexemeId: string,
+  reviewLogs: ReadonlyArray<Pick<ReviewLogEntry, 'lexemeId' | 'timestamp'>> | null | undefined,
+  record?: StudyRecord
+): HanziDrillProgress {
+  const canonical = normalizeCanonicalHanziLexemeId(canonicalLexemeId);
+  let traceAt = validIso(record?.hanziDrill?.traceAt);
+  let ghostAt = validIso(record?.hanziDrill?.ghostAt);
+  let recallAt = validIso(record?.hanziDrill?.recallAt);
+  let masteredAt = validIso(record?.hanziDrill?.masteredAt);
+
+  for (const log of reviewLogs ?? []) {
+    if (!log) continue;
+    const parsed = parseHanziStageLogKey(log.lexemeId);
+    if (!parsed || parsed.lexemeId !== canonical) continue;
+    const ts = validIso(log.timestamp);
+    if (!ts) continue;
+    if (parsed.stage === 'trace') traceAt = earliestIso(traceAt, ts);
+    else if (parsed.stage === 'ghost') ghostAt = earliestIso(ghostAt, ts);
+    else recallAt = earliestIso(recallAt, ts);
+  }
+
+  if (!masteredAt && traceAt && ghostAt && recallAt) {
+    masteredAt = new Date(
+      Math.max(Date.parse(traceAt), Date.parse(ghostAt), Date.parse(recallAt))
+    ).toISOString();
+  }
+
+  const clean: HanziDrillProgress = {};
+  if (traceAt) clean.traceAt = traceAt;
+  if (ghostAt) clean.ghostAt = ghostAt;
+  if (recallAt) clean.recallAt = recallAt;
+  if (masteredAt) clean.masteredAt = masteredAt;
+  const knownPromotedAt = validIso(record?.hanziDrill?.knownPromotedAt);
+  if (knownPromotedAt) clean.knownPromotedAt = knownPromotedAt;
+  return clean;
+}
+
+/** Older records promoted on a recall that first completed all three stages. */
+export function preserveLegacyHanziPromotion(record: StudyRecord): StudyRecord {
+  const drill = record.hanziDrill;
+  if (!drill || drill.knownPromotedAt || !drill.traceAt || !drill.ghostAt ||
+      !drill.recallAt || !drill.masteredAt || !record.lastReviewedAt) return record;
+  const mastered = Date.parse(drill.masteredAt);
+  if (mastered !== Date.parse(drill.recallAt) ||
+      !(Date.parse(drill.traceAt) <= mastered && Date.parse(drill.ghostAt) <= mastered &&
+        Date.parse(record.lastReviewedAt) >= mastered)) return record;
+  return { ...record, hanziDrill: { ...drill, knownPromotedAt: drill.masteredAt } };
+}
+
+export function shouldPromoteHanziDrill(progress: HanziDrillProgress): boolean {
+  return Boolean(progress.traceAt && progress.ghostAt && progress.recallAt && !progress.knownPromotedAt);
+}
+
+export function promoteCompletedHanziDrill(
+  record: StudyRecord,
+  progress: HanziDrillProgress,
+  now: Date
+): StudyRecord {
+  return {
+    ...promoteCardToKnownPreservingSchedule(record, now),
+    hanziDrill: { ...progress, knownPromotedAt: now.toISOString() },
+    ...(record.quarantined ? { quarantined: true } : {}),
+  };
+}
+
+const MASTERY_STABILITY_DAYS = 2;
+
+export function isRecognitionMastered(record: StudyRecord | undefined): boolean {
+  return Boolean(record && !record.quarantined && record.fsrsCard.stability >= MASTERY_STABILITY_DAYS);
+}
+
+export function isWritingMastered(
+  record: StudyRecord | undefined,
+  reviewLogs?: readonly ReviewLogEntry[]
+): boolean {
+  if (!record || record.quarantined) return false;
+  const progress = reviewLogs ? deriveHanziDrillProgress(record.lexemeId, reviewLogs, record) : record.hanziDrill;
+  return (record.writingFsrsCard?.stability ?? 0) >= MASTERY_STABILITY_DAYS ||
+    Boolean(progress?.masteredAt || (progress?.traceAt && progress?.ghostAt && progress?.recallAt));
+}
+
 export function computeHanziMastery(
   record: StudyRecord | undefined,
-  sessionStages?: { trace?: boolean; ghost?: boolean; recall?: boolean }
+  sessionStages?: { trace?: boolean; ghost?: boolean; recall?: boolean },
+  drillProgress?: HanziDrillProgress
 ): HanziMasteryState {
   const writeStab = record?.writingFsrsCard?.stability ?? 0;
   const readStab = record?.fsrsCard?.stability ?? 0;
 
-  const writeProgress =
-    writeStab >= 2 ? 1 : writeStab > 0 ? Math.min(0.92, 0.35 + (writeStab / 2) * 0.57) : 0;
-  const stageProgress = sessionStages?.recall
-    ? 0.9
-    : sessionStages?.ghost
-      ? 0.65
-      : sessionStages?.trace
-        ? 0.35
-        : 0;
-  const readBonus = readStab >= 2 ? 0.25 : readStab > 0 ? 0.12 : 0;
+  const durable = drillProgress ?? record?.hanziDrill;
+  const durableMastered = record
+    ? isWritingMastered({ ...record, hanziDrill: durable })
+    : Boolean(durable?.masteredAt);
+
+  const writeProgress = durableMastered
+    ? 1
+    : writeStab > 0
+      ? Math.min(0.92, 0.35 + (writeStab / MASTERY_STABILITY_DAYS) * 0.57)
+      : 0;
+  // Durable drill stamps take precedence over ephemeral session-only flags.
+  const stageProgress = durableMastered
+    ? 1
+    : durable?.recallAt
+      ? 0.9
+      : durable?.ghostAt
+        ? 0.65
+        : durable?.traceAt
+          ? 0.35
+          : sessionStages?.recall
+            ? 0.9
+            : sessionStages?.ghost
+              ? 0.65
+              : sessionStages?.trace
+                ? 0.35
+                : 0;
+  const readBonus = isRecognitionMastered(record) ? 0.25 : readStab > 0 ? 0.12 : 0;
 
   const progress = Math.min(1, Math.max(writeProgress, stageProgress, readBonus));
   const tier =
-    writeStab >= 2 || (Boolean(sessionStages?.recall) && writeStab >= 1)
+    durableMastered || (Boolean(sessionStages?.recall) && writeStab >= 1)
       ? 'mastered'
       : progress > 0
         ? 'learning'

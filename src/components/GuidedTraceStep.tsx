@@ -48,6 +48,8 @@ export interface GuidedTraceStepProps {
   kind: 'trace' | 'recall';
   item: HanziItem;
   contextWord: string;
+  /** Active reading pinyin for the context word (polyphone-safe). */
+  contextPinyin?: string;
   theme: AppSettings['theme'];
   voiceGender: AppSettings['voiceGender'];
   desiredRetention: number;
@@ -63,6 +65,7 @@ export function GuidedTraceStep({
   kind,
   item,
   contextWord,
+  contextPinyin,
   theme,
   voiceGender,
   desiredRetention,
@@ -114,6 +117,7 @@ export function GuidedTraceStep({
   const latestRef = useRef({
     item,
     contextWord,
+    contextPinyin,
     voiceGender,
     desiredRetention,
     onStepComplete,
@@ -122,6 +126,7 @@ export function GuidedTraceStep({
   latestRef.current = {
     item,
     contextWord,
+    contextPinyin,
     voiceGender,
     desiredRetention,
     onStepComplete,
@@ -337,6 +342,9 @@ export function GuidedTraceStep({
           void playMandarinAudio({
             text: latest.contextWord,
             voice: latest.voiceGender,
+            ...(latest.contextPinyin ? { expectedPinyin: latest.contextPinyin } : {}),
+            preferNeural: true,
+            strictCompleteWord: true,
             silentOnAutoplayBlock: true,
           });
           if (kind === 'recall') {

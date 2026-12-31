@@ -19,6 +19,7 @@ import { SealStamp } from '../components/SealStamp.tsx';
 import { ToneColoredPinyin, ToneColoredWord } from '../components/ToneText.tsx';
 import { AudioController, READER_SPEED_OPTIONS } from '../components/study/AudioController.tsx';
 import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
+import { ReaderPartView } from '../components/study/ReaderPartView.tsx';
 import { ReaderToolbar, type RegisterTab } from '../components/study/ReaderToolbar.tsx';
 import {
   renderWordInspectorContent,
@@ -63,6 +64,7 @@ import {
   preparePlaybackAudioElement,
   stopAllAudio,
   type AudioProgressInfo,
+  type PlayMandarinAudioOptions,
   type ShadowingRecorder,
   type VoiceGender,
 } from '../lib/audio.ts';
@@ -72,6 +74,8 @@ import {
   enrollLexemeIfMissing,
   enrollLessonIntoFsrs,
   getShadowingClipsForLesson,
+  getLearnerDataRevision,
+  getLocalAccountOwner,
   logStudyActivity,
   markLexemeKnown,
   saveShadowingClip,
@@ -83,6 +87,7 @@ import {
   type ShadowingClipRecord,
 } from '../lib/db.ts';
 import type { ReviewLogEntry, StudyRecord } from '../lib/fsrs.ts';
+import { isRecognitionMastered } from '../lib/hanziGuidedPractice.ts';
 import {
   computeActiveTokenIndex,
   firstSpokenTokenIndex,
@@ -97,19 +102,43 @@ import {
 import {
   createReaderMediaContext,
   isAsrResultAttachable,
+  isReaderMediaRunCurrent,
   switchReaderMediaScope,
 } from '../lib/readerMediaSession.ts';
+import {
+  areAllFragmentsListened,
+  buildFragmentSentence,
+  buildPartWordCheck,
+  buildReaderParts,
+  canMarkWholeLessonRead,
+  getReaderListeningLogKeys,
+  getReaderRegisterSentences,
+  loadCompletedReaderParts,
+  loadLastReaderPart,
+  loadReaderPassageMode,
+  loadReaderFragmentProgress,
+  saveCompletedReaderParts,
+  saveLastReaderPart,
+  saveReaderPassageMode,
+  saveReaderFragmentProgress,
+  type ReaderPartItem,
+  type ReaderPassageMode,
+} from '../lib/readerParts.ts';
 import {
   convertTokensToScript,
   formatScript,
   toTraditional,
   type ScriptMode,
 } from '../lib/scriptConverter.ts';
+import { getCanonicalLessonId } from '../lib/studyContext.ts';
 import { isShortcutBlocked } from '../lib/shortcutGuard.ts';
 import type { HanziItem, Sentence, TextToken } from '../types/curriculum.ts';
 
 interface ReaderPageProps {
+  ownerScopeKey: string;
+  learnerData: { revision: string; localOwner: string | null };
   initialLessonId?: string;
+  preferParts?: boolean;
   records: StudyRecord[];
   logs?: ReviewLogEntry[];
   prereqs: PrereqStatusRecord[];
@@ -159,11 +188,11 @@ function sentenceBadgeLabel(index: number): string {
 
 interface ParagraphGroup {
   key: string;
-  items: Array<{ sentence: Sentence; index: number }>;
+  items: Array<{ sentence: ReaderPartItem; index: number }>;
 }
 
 function groupSentencesIntoParagraphs(
-  sentences: Sentence[],
+  sentences: ReaderPartItem[],
   lessonId: string,
   register: RegisterTab
 ): ParagraphGroup[] {
@@ -220,6 +249,14 @@ function groupSentencesIntoParagraphs(
   return groups;
 }
 
+function readerSentenceAudio(item: ReaderPartItem) {
+  return item.isFragment ? {
+    expectedPinyin: item.tokens.map((token) => token.sandhi || token.pinyin).filter(Boolean).join(' '),
+    preferNeural: true,
+    strictCompleteWord: true,
+  } : { audioKey: item.audioKey };
+}
+
 function IllustrationPlate({
   plate,
   scriptMode,
@@ -264,7 +301,10 @@ function IllustrationPlate({
 }
 
 export function ReaderPage({
+  ownerScopeKey,
+  learnerData,
   initialLessonId = 'lesson-1',
+  preferParts = false,
   records,
   logs,
   prereqs,
@@ -288,8 +328,10 @@ export function ReaderPage({
   const [voice, setVoice] = useState<VoiceGender>(settings.voiceGender);
   const [aaOpen, setAaOpen] = useState(false);
   const aaTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const [forceProseOnLesson7, setForceProseOnLesson7] = useState(false);
-  const [selectedPoemId, setSelectedPoemId] = useState<PoemMeta['id']>('youziyin');
+  const [passageMode, setPassageMode] = useState<ReaderPassageMode>(() => preferParts ? 'parts' : loadReaderPassageMode());
+  const [recitationOpen, setRecitationOpen] = useState(false);
+  const [partSelections, setPartSelections] = useState<Record<string, string>>({});
+  const [completedParts, setCompletedParts] = useState<Record<string, string[]>>({});
   const [activeSentenceId, setActiveSentenceId] = useState<string | null>(null);
   const [refTab, setRefTab] = useState<'hanzi' | 'vocab' | 'sentences' | 'bridge'>('hanzi');
   const [quickRefTab, setQuickRefTab] = useState<'hanzi' | 'vocab'>('hanzi');
@@ -357,15 +399,29 @@ export function ReaderPage({
   const asrRunRef = useRef(0);
   const recordedUrlsRef = useRef<Record<string, string>>({});
   const recordedTakeIdRef = useRef<Record<string, number>>({});
-  const mediaCtxRef = useRef(createReaderMediaContext(initialLessonId, 'main', 'youziyin'));
+  const mediaCtxRef = useRef(createReaderMediaContext(initialLessonId));
+  const interruptSpeakingRef = useRef<(() => void) | null>(null);
+  const clipPlaybackRef = useRef<{ audio: HTMLAudioElement; cleanup: () => void } | null>(null);
+  const fragmentProgressRef = useRef(new Map<string, ReturnType<typeof loadReaderFragmentProgress>>());
+  const pendingFragmentCreditsRef = useRef(new Set<string>());
+  const readerMountedRef = useRef(false);
+  useLayoutEffect(() => {
+    readerMountedRef.current = true;
+    return () => {
+      readerMountedRef.current = false;
+      fragmentProgressRef.current.clear();
+      pendingFragmentCreditsRef.current.clear();
+    };
+  }, []);
   const loopActiveRef = useRef<string | null>(null);
   const playAllActiveRef = useRef(false);
 
   const reloadClipsForLesson = useCallback(async () => {
     try {
-      setSavedClips(await getShadowingClipsForLesson(lessonId));
+      const clips = await getShadowingClipsForLesson(lessonId);
+      if (mediaCtxRef.current.lessonId === lessonId) setSavedClips(clips);
     } catch {
-      setSavedClips([]);
+      if (mediaCtxRef.current.lessonId === lessonId) setSavedClips([]);
     }
   }, [lessonId]);
 
@@ -374,7 +430,11 @@ export function ReaderPage({
   }, [initialLessonId]);
 
   useEffect(() => {
-    setForceProseOnLesson7(false);
+    if (preferParts) setPassageMode('parts');
+  }, [preferParts, initialLessonId]);
+
+  useEffect(() => {
+    setRecitationOpen(false);
     setJustMarkedRead(false);
     setReadError(null);
     setEnrollNotice(null);
@@ -431,6 +491,8 @@ export function ReaderPage({
       recorderRef.current?.cancel();
       Object.values(recordedUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
       recordedUrlsRef.current = {};
+      clipPlaybackRef.current?.audio.pause();
+      clipPlaybackRef.current?.cleanup();
       stopAllAudio();
     };
   }, []);
@@ -472,55 +534,34 @@ export function ReaderPage({
     ? formatScript(lessonUnitMeta.titleZh.split('·')[0].trim(), scriptMode)
     : undefined;
 
-  const sentences: Sentence[] = useMemo(() => {
-    switch (register) {
-      case 'dialogue':
-        return lesson.dialogue;
-      case 'reading':
-        return lesson.readingText;
-      case 'adult':
-        return lesson.adultDialogue;
-      default:
-        return lesson.mainText;
+  const canonicalLessonId = getCanonicalLessonId('b5', lesson.number);
+  const parts = useMemo(() => buildReaderParts(lesson, register), [lesson, register]);
+  const fullItems = useMemo(() => getReaderRegisterSentences(lesson, register)
+    .map((sentence) => buildFragmentSentence(sentence, 0, sentence.tokens.length, sentence.id)), [lesson, register]);
+  const partScope = lessonId + '.' + register;
+  const storedPartId = useMemo(() => loadLastReaderPart(lessonId, register), [lessonId, register]);
+  const lastPartId = partSelections[partScope] ?? storedPartId;
+  const activePart = parts.find((part) => part.id === lastPartId) ?? parts[0];
+  const inParts = passageMode === 'parts';
+  const partIndex = parts.findIndex((part) => part.id === activePart?.id);
+  const canMarkRead = canMarkWholeLessonRead(register, partIndex, parts.length, passageMode);
+  const fragmentOwnerScope = JSON.stringify([ownerScopeKey, learnerData.revision]);
+  const selectedPoemId = inParts && recitationOpen ? activePart?.poemId ?? null : null;
+  const visibleItems = inParts ? activePart?.items ?? fullItems : fullItems;
+  const isPoetryEligible = parts.some((part) => part.poemId !== undefined);
+  const fragmentsBySentenceId = useMemo(() => {
+    const index = new Map<string, ReaderPartItem[]>();
+    for (const item of parts.flatMap((part) => part.items)) {
+      const fragments = index.get(item.sentenceId) ?? [];
+      fragments.push(item);
+      index.set(item.sentenceId, fragments);
     }
-  }, [lesson, register]);
-
-  // Cancel active playback, recording & ASR whenever lesson/register/poem switches (F-15).
-  useEffect(() => {
-    const { context, changed } = switchReaderMediaScope(mediaCtxRef.current, {
-      lessonId,
-      register,
-      selectedPoemId:
-        lessonId === 'lesson-7' &&
-        (register === 'main' || register === 'reading') &&
-        !forceProseOnLesson7
-          ? selectedPoemId
-          : null,
-    });
-    if (!changed) return;
-    mediaCtxRef.current = context;
-    playRunRef.current += 1;
-    playAllActiveRef.current = false;
-    loopActiveRef.current = null;
-    stopAllAudio();
-    setIsPlayingAll(false);
-    setPlayingSentenceId(null);
-    setLoopSentenceId(null);
-    setSpokenToken(null);
-    asrRunRef.current += 1;
-    recognizerRef.current?.abort();
-    setListeningForId(null);
-    recordSeqRef.current += 1;
-    recorderRef.current?.cancel();
-    setRecordingForId(null);
-  }, [lessonId, register, selectedPoemId, forceProseOnLesson7]);
-
-  useEffect(() => {
-    setActiveSentenceId((prev) => {
-      if (prev && sentences.some((s) => s.id === prev)) return prev;
-      return sentences[0]?.id ?? null;
-    });
-  }, [sentences]);
+    return index;
+  }, [parts]);
+  const storedCompletedIds = useMemo(() => loadCompletedReaderParts(lessonId, register), [lessonId, register]);
+  const completedIds = new Set(completedParts[partScope] ?? storedCompletedIds);
+  const wordCheck = useMemo(() => activePart && inParts ? buildPartWordCheck(activePart, lesson) : undefined,
+    [activePart, inParts, lesson]);
 
   const visibilityState = useMemo(() => {
     const prereqKnownChars = new Set<string>();
@@ -531,7 +572,8 @@ export function ReaderPage({
     }
     const masteredLexemeIds = new Set<string>();
     for (const r of records) {
-      if (r.fsrsCard.stability >= 3.0) {
+      // Keep pinyin visible until recognition stability reaches three days.
+      if (isRecognitionMastered(r) && r.fsrsCard.stability >= 3) {
         masteredLexemeIds.add(r.lexemeId);
       }
     }
@@ -577,6 +619,8 @@ export function ReaderPage({
     playRunRef.current += 1;
     playAllActiveRef.current = false;
     loopActiveRef.current = null;
+    clipPlaybackRef.current?.audio.pause();
+    clipPlaybackRef.current?.cleanup();
     stopAllAudio();
     setIsPlayingAll(false);
     setPlayingSentenceId(null);
@@ -584,6 +628,127 @@ export function ReaderPage({
     setSpokenToken(null);
     setTimingSource(null);
   }, []);
+
+  const interruptReaderMedia = useCallback(() => {
+    stopPlayback();
+    asrRunRef.current += 1;
+    recognizerRef.current?.abort();
+    setListeningForId(null);
+    recordSeqRef.current += 1;
+    recorderRef.current?.cancel();
+    setRecordingForId(null);
+  }, [stopPlayback]);
+
+  const interruptAllMedia = useCallback(() => {
+    interruptSpeakingRef.current?.();
+    interruptReaderMedia();
+  }, [interruptReaderMedia]);
+
+  const setPart = (id: string, nextRegister = register) => {
+    saveLastReaderPart(lessonId, nextRegister, id);
+    setPartSelections((previous) => ({ ...previous, [lessonId + '.' + nextRegister]: id }));
+  };
+
+  const completeParts = (ids: readonly string[]) => {
+    const updated = [...new Set([...completedIds, ...ids])];
+    setCompletedParts((previous) => ({ ...previous, [partScope]: updated }));
+    saveCompletedReaderParts(lessonId, register, updated);
+  };
+  const completePart = (id: string) => completeParts([id]);
+
+  const selectPart = (id: string) => {
+    interruptAllMedia();
+    setPart(id);
+  };
+
+  const selectRegister = (next: RegisterTab) => {
+    if (next === register) return;
+    interruptAllMedia();
+    setRegister(next);
+    setRecitationOpen(false);
+  };
+
+  const selectPoem = (id: PoemMeta['id']) => {
+    if (id === selectedPoemId) return;
+    const poem = LESSON7_POEMS.find((entry) => entry.id === id);
+    if (!poem) return;
+    interruptAllMedia();
+    setRegister(poem.register);
+    setPart(id, poem.register);
+  };
+
+  const changePassageMode = (mode: ReaderPassageMode) => {
+    if (mode === passageMode && !recitationOpen) return;
+    interruptAllMedia();
+    setRecitationOpen(false);
+    saveReaderPassageMode(mode);
+    setPassageMode(mode);
+  };
+
+  const openPoetryFromFullText = () => {
+    changePassageMode('parts');
+    setRecitationOpen(true);
+  };
+
+  const toggleRecitation = () => {
+    interruptAllMedia();
+    setRecitationOpen((open) => !open);
+  };
+
+  useLayoutEffect(() => {
+    const { context, changed } = switchReaderMediaScope(mediaCtxRef.current, {
+      lessonId, register, selectedPoemId,
+      partId: inParts ? activePart?.id ?? null : null,
+    });
+    if (!changed) {
+      setActiveSentenceId((current) => visibleItems.some(({ id }) => id === current) ? current : visibleItems[0]?.id ?? null);
+      return;
+    }
+    mediaCtxRef.current = context;
+    interruptAllMedia();
+    setSelectedToken(null);
+    setAudioNotice(null);
+    setActiveSentenceId(visibleItems[0]?.id ?? null);
+  }, [lessonId, register, selectedPoemId, inParts, activePart, visibleItems, interruptAllMedia]);
+
+  const recordListening = useCallback(async (item: ReaderPartItem, kind: 'read' | 'listen' | 'shadow') => {
+    if (!readerMountedRef.current) return;
+    const { sentenceId } = item;
+    const creditKey = partScope + '.' + sentenceId;
+    let duration = item.charEnd - item.charStart;
+    let fragmentProgress: ReturnType<typeof loadReaderFragmentProgress> | undefined;
+    if (item.isFragment) {
+      fragmentProgress = fragmentProgressRef.current.get(partScope) ??
+        loadReaderFragmentProgress(fragmentOwnerScope, lessonId, register,
+          logs ?? [], fragmentsBySentenceId.keys());
+      fragmentProgressRef.current.set(partScope, fragmentProgress);
+      fragmentProgress.listened.add(item.fragmentId);
+      saveReaderFragmentProgress(fragmentOwnerScope, lessonId, register, fragmentProgress);
+      if (pendingFragmentCreditsRef.current.has(creditKey) ||
+          !areAllFragmentsListened(sentenceId, fragmentsBySentenceId, fragmentProgress.listened)) return;
+      pendingFragmentCreditsRef.current.add(creditKey);
+      duration = fragmentsBySentenceId.get(sentenceId)?.at(-1)?.charEnd ?? duration;
+    }
+    try {
+      const credited = await db.transaction('rw', db.settings, db.reviewLogs, async () => {
+        if (await getLearnerDataRevision() !== learnerData.revision ||
+            await getLocalAccountOwner() !== learnerData.localOwner || !readerMountedRef.current) return false;
+        if (item.isFragment &&
+            await db.reviewLogs.where('lexemeId').anyOf(getReaderListeningLogKeys(sentenceId)).first()) return true;
+        await logStudyActivity(kind + '-' + sentenceId, kind === 'shadow' ? 'fluency' : 'input',
+          Math.max(4, Math.round(duration * 0.4)));
+        return true;
+      });
+      if (fragmentProgress && credited && readerMountedRef.current) {
+        fragmentProgress.credited.add(sentenceId);
+        saveReaderFragmentProgress(fragmentOwnerScope, lessonId, register, fragmentProgress);
+      }
+    } catch {
+      // Retain the completed fragments so the next playback can retry logging.
+    } finally {
+      if (fragmentProgress) pendingFragmentCreditsRef.current.delete(creditKey);
+    }
+  }, [fragmentOwnerScope, fragmentsBySentenceId, learnerData, lessonId, logs, partScope, register]);
 
   const beginSentenceKaraoke = (s: Sentence) => {
     setActiveSentenceId(s.id);
@@ -614,12 +779,7 @@ export function ReaderPage({
       return;
     }
     const useBookContainer =
-      readerView === 'book' &&
-      !(
-        lessonId === 'lesson-7' &&
-        (register === 'main' || register === 'reading') &&
-        !forceProseOnLesson7
-      );
+      !inParts && readerView === 'book';
     const container = useBookContainer
       ? bookProseRef.current
       : sentenceTokensRef.current[spokenToken.sentenceId];
@@ -655,14 +815,14 @@ export function ReaderPage({
     showAllTranslations,
     revealedIds,
     activeSentenceId,
-    forceProseOnLesson7,
+    inParts,
   ]);
 
   // During Play All, keep the active sentence comfortably in view above the floating controller
   useEffect(() => {
     if (!playingSentenceId) return;
     const el =
-      readerView === 'book'
+      !inParts && readerView === 'book'
         ? sentenceInlineRef.current[playingSentenceId]
         : sentenceArticleRef.current[playingSentenceId];
     if (!el) return;
@@ -673,9 +833,12 @@ export function ReaderPage({
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
     }
-  }, [playingSentenceId, readerView]);
+  }, [playingSentenceId, readerView, inParts]);
 
-  const handlePlaySentence = async (s: Sentence) => {
+  const handlePlaySentence = async (sentence: Sentence) => {
+    const s = visibleItems.find((item) => item.id === sentence.id);
+    if (!s) return;
+    interruptAllMedia();
     const runId = playRunRef.current + 1;
     playRunRef.current = runId;
     playAllActiveRef.current = false;
@@ -690,17 +853,17 @@ export function ReaderPage({
     const text = sentencePlainText(s);
     await playMandarinAudio({
       text,
-      audioKey: s.audioKey,
+      ...readerSentenceAudio(s),
       voice,
       rate,
       onProgress: progressHandlerFor(s, runId),
       onError: (_code, msg) => {
         failed = true;
-        setAudioNotice(msg);
+        if (playRunRef.current === runId) setAudioNotice(msg);
       },
     });
     if (!failed && playRunRef.current === runId) {
-      await logStudyActivity(`read-${s.id}`, 'input', Math.max(4, Math.round(text.length * 0.4)));
+      await recordListening(s, 'read');
       onRefreshData();
     }
     if (playRunRef.current === runId) {
@@ -709,12 +872,13 @@ export function ReaderPage({
     }
   };
 
-  const handleToggleLoop = async (s: Sentence) => {
+  const handleToggleLoop = async (s: ReaderPartItem) => {
     if (loopSentenceId === s.id) {
       stopPlayback();
       return;
     }
 
+    interruptAllMedia();
     const runId = playRunRef.current + 1;
     playRunRef.current = runId;
     playAllActiveRef.current = false;
@@ -730,21 +894,17 @@ export function ReaderPage({
       beginSentenceKaraoke(s);
       await playMandarinAudio({
         text,
-        audioKey: s.audioKey,
+        ...readerSentenceAudio(s),
         voice,
         rate,
         onProgress: progressHandlerFor(s, runId),
         onError: (_code, msg) => {
           aborted = true;
-          setAudioNotice(msg);
+          if (playRunRef.current === runId) setAudioNotice(msg);
         },
       });
       if (aborted || loopActiveRef.current !== s.id || playRunRef.current !== runId) break;
-      await logStudyActivity(
-        `shadow-${s.id}`,
-        'fluency',
-        Math.max(4, Math.round(text.length * 0.4))
-      );
+      await recordListening(s, 'shadow');
       if (aborted || loopActiveRef.current !== s.id || playRunRef.current !== runId) break;
       await new Promise((r) => setTimeout(r, 700));
     }
@@ -763,22 +923,7 @@ export function ReaderPage({
       return;
     }
 
-    // When Lesson 7 poetry view is active, Play All plays ONLY the selected poem (F-15).
-    const activePoemMode =
-      lessonId === 'lesson-7' &&
-      (register === 'main' || register === 'reading') &&
-      !forceProseOnLesson7;
-    const targetSentences: Sentence[] = activePoemMode
-      ? (() => {
-          const poem = LESSON7_POEMS.find((p) => p.id === selectedPoemId) ?? LESSON7_POEMS[0];
-          const map = new Map<string, Sentence>();
-          for (const s of [...lesson.mainText, ...lesson.readingText]) map.set(s.id, s);
-          return poem.sentenceIds
-            .map((id) => map.get(id))
-            .filter((s): s is Sentence => Boolean(s));
-        })()
-      : sentences;
-
+    interruptAllMedia();
     const runId = playRunRef.current + 1;
     playRunRef.current = runId;
     loopActiveRef.current = null;
@@ -788,27 +933,23 @@ export function ReaderPage({
     setAudioNotice(null);
     let aborted = false;
 
-    for (const s of targetSentences) {
+    for (const s of visibleItems) {
       if (!playAllActiveRef.current || playRunRef.current !== runId) break;
       beginSentenceKaraoke(s);
       const text = sentencePlainText(s);
       await playMandarinAudio({
         text,
-        audioKey: s.audioKey,
+        ...readerSentenceAudio(s),
         voice,
         rate,
         onProgress: progressHandlerFor(s, runId),
         onError: (_code, msg) => {
           aborted = true;
-          setAudioNotice(msg);
+          if (playRunRef.current === runId) setAudioNotice(msg);
         },
       });
       if (aborted || !playAllActiveRef.current || playRunRef.current !== runId) break;
-      await logStudyActivity(
-        `listen-${s.id}`,
-        'input',
-        Math.max(4, Math.round(text.length * 0.4))
-      );
+      await recordListening(s, 'listen');
       if (aborted || !playAllActiveRef.current || playRunRef.current !== runId) break;
       await new Promise((r) => setTimeout(r, 400));
     }
@@ -823,13 +964,9 @@ export function ReaderPage({
   }, [
     isPlayingAll,
     stopPlayback,
-    lessonId,
-    register,
-    forceProseOnLesson7,
-    selectedPoemId,
-    lesson.mainText,
-    lesson.readingText,
-    sentences,
+    interruptAllMedia,
+    visibleItems,
+    recordListening,
     voice,
     rate,
     onRefreshData,
@@ -840,7 +977,7 @@ export function ReaderPage({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== ' ' && e.code !== 'Space') return;
       if (isShortcutBlocked(e)) return;
-      if (sentences.length === 0) return;
+      if (visibleItems.length === 0) return;
       e.preventDefault();
       if (isPlayingAll || playingSentenceId || loopSentenceId) {
         stopPlayback();
@@ -850,9 +987,11 @@ export function ReaderPage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sentences.length, isPlayingAll, playingSentenceId, loopSentenceId, stopPlayback, handlePlayAll]);
+  }, [visibleItems.length, isPlayingAll, playingSentenceId, loopSentenceId, stopPlayback, handlePlayAll]);
 
   const handleToggleRecord = async (sentenceId: string) => {
+    const sentence = visibleItems.find((item) => item.id === sentenceId);
+    if (!sentence) return;
     setActiveSentenceId(sentenceId);
     setAudioNotice(null);
     const rec = recorderRef.current;
@@ -865,16 +1004,17 @@ export function ReaderPage({
       const myStopSeq = recordSeqRef.current + 1;
       recordSeqRef.current = myStopSeq;
       const result = await rec.stop();
-      if (recordSeqRef.current === myStopSeq) {
-        setRecordingForId(null);
+      if (recordSeqRef.current !== myStopSeq) {
+        if (result) URL.revokeObjectURL(result.url);
+        return;
       }
+      setRecordingForId(null);
       if (result) {
         const oldUrl = recordedUrlsRef.current[sentenceId];
         if (oldUrl) URL.revokeObjectURL(oldUrl);
         setRecordedUrls((prev) => ({ ...prev, [sentenceId]: result.url }));
         recordedTakeIdRef.current[sentenceId] = mediaCtxRef.current.takeId;
         if (settings.saveShadowingClips) {
-          const sentence = sentences.find((s) => s.id === sentenceId);
           try {
             await saveShadowingClip({
               lessonId,
@@ -886,7 +1026,7 @@ export function ReaderPage({
             });
             await reloadClipsForLesson();
           } catch {
-            setAudioNotice('Recording is available for this session only (local save failed).');
+            if (recordSeqRef.current === myStopSeq) setAudioNotice('Recording is available for this session only (local save failed).');
           }
         }
         await logStudyActivity(`rec-${sentenceId}`, 'output', 6);
@@ -900,13 +1040,10 @@ export function ReaderPage({
       return;
     }
 
+    interruptAllMedia();
     const myRecordSeq = recordSeqRef.current + 1;
     recordSeqRef.current = myRecordSeq;
     try {
-      stopPlayback();
-      asrRunRef.current += 1;
-      recognizerRef.current?.abort();
-      setListeningForId(null);
       setRecordingForId(sentenceId);
       const started = await rec.start();
       if (!started || recordSeqRef.current !== myRecordSeq) {
@@ -940,18 +1077,19 @@ export function ReaderPage({
       return;
     }
     setAudioNotice(null);
-    stopPlayback();
+    interruptAllMedia();
+    const capturedScope = mediaCtxRef.current;
     const capturedTake = {
       lessonId,
       sentenceId: s.id,
-      takeId: mediaCtxRef.current.takeId,
+      takeId: recordedTakeIdRef.current[s.id] ?? capturedScope.takeId,
     };
     const runId = asrRunRef.current + 1;
     asrRunRef.current = runId;
     setListeningForId(s.id);
     try {
       const { transcript } = await rec.listenOnce(7000);
-      if (asrRunRef.current !== runId) return;
+      if (asrRunRef.current !== runId || !isReaderMediaRunCurrent(mediaCtxRef.current, capturedScope)) return;
       const target = sentencePlainText(s);
       const targetPinyin = s.tokens
         .filter((tk) => tk.source !== 'punct')
@@ -1005,59 +1143,64 @@ export function ReaderPage({
     }
   };
 
-  const playSessionRecording = (sentenceId: string, url: string) => {
+  const playReaderClip = (url: string, onClose: () => void) => {
+    interruptAllMedia();
     const audio = new Audio(url);
     preparePlaybackAudioElement(audio);
-    setPlayingRecordedId(sentenceId);
-    const cleanup = () => setPlayingRecordedId((cur) => (cur === sentenceId ? null : cur));
+    const cleanup = () => {
+      if (clipPlaybackRef.current?.audio !== audio) return;
+      clipPlaybackRef.current = null;
+      onClose();
+    };
+    clipPlaybackRef.current = { audio, cleanup };
     audio.onended = cleanup;
     audio.onerror = cleanup;
     void audio.play().catch(cleanup);
+  };
+
+  const playSessionRecording = (sentenceId: string, url: string) => {
+    playReaderClip(url, () => setPlayingRecordedId(null));
+    setPlayingRecordedId(sentenceId);
   };
 
   const playClipBlob = (clip: ShadowingClipRecord) => {
     const url = URL.createObjectURL(clip.blob);
-    const audio = new Audio(url);
-    preparePlaybackAudioElement(audio);
-    if (clip.id !== undefined) setPlayingClipId(clip.id);
-    const cleanup = () => {
+    playReaderClip(url, () => {
       URL.revokeObjectURL(url);
-      if (clip.id !== undefined) {
-        setPlayingClipId((cur) => (cur === clip.id ? null : cur));
-      }
-    };
-    audio.onended = cleanup;
-    audio.onerror = cleanup;
-    void audio.play().catch(cleanup);
+      setPlayingClipId(null);
+    });
+    if (clip.id !== undefined) setPlayingClipId(clip.id);
+  };
+
+  const playAuxiliaryAudio = (options: PlayMandarinAudioOptions) => {
+    interruptAllMedia();
+    void playMandarinAudio(options);
   };
 
   const handleTapToken = async (tok: TextToken) => {
     if (tok.source === 'punct') return;
+    interruptAllMedia();
+    const scope = mediaCtxRef.current;
     const lexemeId = resolveLexemeId(tok.text, tok.lexemeId);
-    let tapNotice: string | undefined;
-
-    // Only track tap counts on words already enrolled in FSRS; bare taps never auto-enroll.
+    setSelectedToken({ token: tok, lexemeId });
+    void playMandarinAudio({
+      text: tok.text,
+      voice,
+      rate,
+      ...(tok.sandhi || tok.pinyin ? { expectedPinyin: tok.sandhi || tok.pinyin } : {}),
+      ...(lexemeId ? { lexemeId } : {}),
+      preferNeural: Boolean(lexemeId),
+      strictCompleteWord: Boolean(lexemeId),
+    });
     if (lexemeId && recordMap.has(lexemeId)) {
-      const res = await trackWordTap(lexemeId);
-      if (res.tapCount >= 2) {
-        tapNotice = `Tapped ${res.tapCount}× — logged for adaptive Pinyin`;
+      const { tapCount } = await trackWordTap(lexemeId);
+      if (tapCount >= 2 && isReaderMediaRunCurrent(mediaCtxRef.current, scope)) {
+        setSelectedToken((selected) => selected?.token === tok
+          ? { ...selected, tapNotice: 'Tapped ' + tapCount + '× — logged for adaptive Pinyin' }
+          : selected);
       }
       onRefreshData();
     }
-
-    // A tapped word takes over audio: clear any sentence playback UI first
-    if (playingSentenceId || isPlayingAll || loopSentenceId) {
-      playRunRef.current += 1;
-      playAllActiveRef.current = false;
-      loopActiveRef.current = null;
-      setIsPlayingAll(false);
-      setPlayingSentenceId(null);
-      setLoopSentenceId(null);
-      setSpokenToken(null);
-    }
-
-    setSelectedToken({ token: tok, lexemeId, tapNotice });
-    await playMandarinAudio({ text: tok.text, voice, rate });
   };
 
   const handleMarkKnown = async (tok: TextToken, lexemeId?: string) => {
@@ -1125,13 +1268,8 @@ export function ReaderPage({
     : undefined;
   const selectedRecord = resolvedSelectedId ? recordMap.get(resolvedSelectedId) : undefined;
   const isSelectedTracked = Boolean(selectedRecord);
-  const isSelectedMastered = Boolean(
-    selectedRecord && selectedRecord.fsrsCard.stability >= 3.0
-  );
+  const isSelectedMastered = isRecognitionMastered(selectedRecord);
   const isSelectedLearning = isSelectedTracked && !isSelectedMastered;
-
-  const isPoetryEligible =
-    lessonId === 'lesson-7' && (register === 'main' || register === 'reading');
 
   const illustrations = useMemo(
     () => getLessonIllustrations(lessonId, register),
@@ -1139,8 +1277,8 @@ export function ReaderPage({
   );
 
   const paragraphGroups = useMemo(
-    () => groupSentencesIntoParagraphs(sentences, lessonId, register),
-    [sentences, lessonId, register]
+    () => groupSentencesIntoParagraphs(visibleItems, lessonId, register),
+    [visibleItems, lessonId, register]
   );
 
   const lessonEnrollIds = useMemo(
@@ -1182,15 +1320,20 @@ export function ReaderPage({
   };
 
   const handleMarkLessonRead = async () => {
-    if (markingRead) return;
+    if (markingRead || isLessonRead || !canMarkRead || !visibleItems.length) return;
+    const scope = mediaCtxRef.current;
     setMarkingRead(true);
     setReadError(null);
     try {
-      await logStudyActivity(`read-complete-${lesson.id}`, 'input', 60, 4);
-      setIsLessonRead(true);
-      setJustMarkedRead(true);
+      await logStudyActivity(`read-complete-${canonicalLessonId}`, 'input', 60, 4);
+      if (inParts && activePart) completePart(activePart.id);
+      if (mediaCtxRef.current.lessonId === scope.lessonId) {
+        setIsLessonRead(true);
+        setJustMarkedRead(true);
+      }
       onRefreshData();
     } catch (err) {
+      if (mediaCtxRef.current.lessonId !== scope.lessonId) return;
       setReadError(
         err instanceof Error
           ? `Could not save reading completion (${err.message}). Please try again.`
@@ -1202,11 +1345,11 @@ export function ReaderPage({
   };
 
   const targetSentence =
-    sentences.find((s) => s.id === (playingSentenceId ?? loopSentenceId ?? activeSentenceId)) ??
-    sentences[0];
+    visibleItems.find((s) => s.id === (playingSentenceId ?? loopSentenceId ?? activeSentenceId)) ??
+    visibleItems[0];
   const targetIdx = Math.max(
     0,
-    sentences.findIndex((s) => s.id === targetSentence?.id)
+    visibleItems.findIndex((s) => s.id === targetSentence?.id)
   );
   const isAudioActive = Boolean(isPlayingAll || playingSentenceId || loopSentenceId);
   const isTargetLooping = Boolean(targetSentence && loopSentenceId === targetSentence.id);
@@ -1244,7 +1387,7 @@ export function ReaderPage({
           expandedOriginChar,
           onToggleOriginChar: (ch: string) =>
             setExpandedOriginChar((cur) => (cur === ch ? null : ch)),
-          onSpeak: (text: string) => void playMandarinAudio({ text, voice, rate }),
+          onSpeak: (text: string) => playAuxiliaryAudio({ text, voice, rate }),
           onTrackForReview: (tok: TextToken, lid?: string) => void handleTrackForReview(tok, lid),
           onMarkKnown: (tok: TextToken, lid?: string) => void handleMarkKnown(tok, lid),
           onOpenInHanziLab,
@@ -1303,9 +1446,7 @@ export function ReaderPage({
               aria-pressed={readerView === 'study'}
               onClick={() => {
                 onUpdateSettings({ readerView: 'study' });
-                if (isPoetryEligible && !forceProseOnLesson7) {
-                  setForceProseOnLesson7(true);
-                }
+                if (recitationOpen) toggleRecitation();
               }}
               className={`min-h-[44px] px-2.5 rounded-[8px] text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                 readerView === 'study'
@@ -1570,6 +1711,30 @@ export function ReaderPage({
     );
   };
 
+  const renderPartItemActions = (item: ReaderPartItem) => (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1">
+        <Button variant="quiet" size="sm" onClick={() => void handlePlaySentence(item)}>Listen</Button>
+        <Button variant="quiet" size="sm" aria-pressed={loopSentenceId === item.id} onClick={() => void handleToggleLoop(item)}>
+          {loopSentenceId === item.id ? 'Stop loop' : 'A-B Loop'}
+        </Button>
+        {asrSupported && (
+          <Button variant="quiet" size="sm" aria-pressed={listeningForId === item.id}
+            onClick={() => void handleCheckPronunciation(item)}>
+            {listeningForId === item.id ? 'Stop listening' : 'Pronunciation'}
+          </Button>
+        )}
+        {recordedUrls[item.id] && (
+          <Button variant="quiet" size="sm" onClick={() => playSessionRecording(item.id, recordedUrls[item.id])}>
+            {playingRecordedId === item.id ? 'Playing take…' : 'Play my take'}
+          </Button>
+        )}
+      </div>
+      {renderPronunciationResult(item.id)}
+      {renderSavedClips(item.id)}
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       {/* Compact Lesson Picker workspace bar with direct Write / Quiz quick-links */}
@@ -1578,9 +1743,9 @@ export function ReaderPage({
         layout="bar"
         selectedLessonId={lessonId}
         onSelectLesson={(id) => {
-          stopPlayback();
+          interruptAllMedia();
           setLessonId(id);
-          setForceProseOnLesson7(false);
+          setRecitationOpen(false);
           setSelectedToken(null);
           onLessonChange?.(id);
         }}
@@ -1605,16 +1770,11 @@ export function ReaderPage({
       {/* Sticky Editorial Register Toolbar + Consolidated ReaderOptionsPanel */}
       <ReaderToolbar
         register={register}
-        onSelectRegister={(next) => {
-          stopPlayback();
-          setRegister(next);
-        }}
+        onSelectRegister={selectRegister}
         readerView={readerView}
         onChangeReaderView={(view) => {
           onUpdateSettings({ readerView: view });
-          if (view === 'study' && isPoetryEligible && !forceProseOnLesson7) {
-            setForceProseOnLesson7(true);
-          }
+          if (view === 'study' && recitationOpen) toggleRecitation();
         }}
         scriptMode={scriptMode}
         onChangeScriptMode={(mode) => onUpdateSettings({ scriptMode: mode })}
@@ -1634,6 +1794,14 @@ export function ReaderPage({
           </ReaderOptionsPanel>
         }
       />
+
+      <div className="mx-auto flex max-w-[1080px]">
+        <SegmentedControl ariaLabel="Reader passage" semantics="radiogroup" value={passageMode}
+          onChange={changePassageMode} options={[
+            { id: 'parts', label: 'Parts' },
+            { id: 'full', label: 'Full text' },
+          ]} />
+      </div>
 
       {/* Main Reading Spread + Wide-Desktop Margin Inspector */}
       <div
@@ -1666,7 +1834,7 @@ export function ReaderPage({
             </InlineNotice>
           )}
 
-          {sentences.length === 0 ? (
+          {visibleItems.length === 0 ? (
             <div className="rounded-[18px] border border-[var(--border)] bg-[var(--surface)] editorial-sheet">
               <EmptyState
                 chineseMark="无"
@@ -1675,31 +1843,84 @@ export function ReaderPage({
                 action={
                   <Button
                     variant="primary"
-                    onClick={() => {
-                      stopPlayback();
-                      setRegister('main');
-                    }}
+                    onClick={() => selectRegister('main')}
                   >
                     Go to 课文 Text
                   </Button>
                 }
               />
             </div>
-          ) : isPoetryEligible && !forceProseOnLesson7 ? (
-            <PoetryRecitationView
-              lesson={lesson}
-              initialRegister={register === 'reading' ? 'reading' : 'main'}
-              selectedPoemId={selectedPoemId}
-              onSelectedPoemChange={setSelectedPoemId}
+          ) : inParts && activePart ? (
+            <ReaderPartView
+              key={partScope}
+              parts={parts}
+              part={activePart}
+              visibleItems={visibleItems}
+              completedIds={completedIds}
+              lessonId={canonicalLessonId}
               scriptMode={scriptMode}
-              pinyinMode={settings.pinyinMode}
+              voice={voice}
+              textClass={readerTextClass}
+              readerView={readerView}
               toneColors={settings.toneColors}
-              toneColorScope={toneColorScope}
-              visibilityState={visibilityState}
-              playingSentenceId={playingSentenceId}
-              onPlaySentence={handlePlaySentence}
-              onTapToken={handleTapToken}
-              onSwitchToStandardReader={() => setForceProseOnLesson7(true)}
+              hanziToneColors={hanziToneColorsEnabled}
+              showPinyin={(token) => shouldShowPinyin(settings.pinyinMode, token, visibilityState)}
+              showTranslations={showAllTranslations}
+              revealedIds={revealedIds}
+              activeId={activeSentenceId ?? targetSentence?.id ?? null}
+              selectedToken={selectedToken?.token}
+              spokenToken={spokenToken}
+              playingAll={isPlayingAll}
+              lessonRead={isLessonRead}
+              markingRead={markingRead}
+              illustration={illustrations.filter(({ id }) => activePart.illustrationIds.includes(id)).map((plate) => (
+                <IllustrationPlate key={plate.id} plate={plate} scriptMode={scriptMode} variant="centered" />
+              ))}
+              recitation={selectedPoemId ? (
+                <PoetryRecitationView
+                  lesson={lesson}
+                  initialRegister={register === 'reading' ? 'reading' : 'main'}
+                  selectedPoemId={selectedPoemId}
+                  onSelectedPoemChange={selectPoem}
+                  scriptMode={scriptMode}
+                  pinyinMode={settings.pinyinMode}
+                  toneColors={settings.toneColors}
+                  toneColorScope={toneColorScope}
+                  visibilityState={visibilityState}
+                  playingSentenceId={playingSentenceId}
+                  onPlaySentence={handlePlaySentence}
+                  onTapToken={handleTapToken}
+                  onSwitchToStandardReader={toggleRecitation}
+                />
+              ) : undefined}
+              onToggleRecitation={isPoetryEligible ? toggleRecitation : undefined}
+              wordCheck={wordCheck}
+              renderItemActions={renderPartItemActions}
+              registerItem={(id, element) => { sentenceArticleRef.current[id] = element; }}
+              onTapToken={(item, token) => {
+                setActiveSentenceId(item.id);
+                void handleTapToken(token);
+              }}
+              onSelectItem={setActiveSentenceId}
+              onToggleTranslation={(id) => setRevealedIds((ids) => {
+                const next = new Set(ids);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                return next;
+              })}
+              onSelectPart={selectPart}
+              onNextPart={(nextId) => {
+                completePart(activePart.id);
+                selectPart(nextId);
+              }}
+              canMarkRead={canMarkRead}
+              onCompleteSection={() => completePart(activePart.id)}
+              onMarkLessonRead={() => void handleMarkLessonRead()}
+              onListenPart={() => void handlePlayAll()}
+              interruptReaderMedia={interruptReaderMedia}
+              interruptSpeakingRef={interruptSpeakingRef}
+              onBeforeAuxiliaryAudio={interruptAllMedia}
+              onRefreshData={onRefreshData}
             />
           ) : readerView === 'book' ? (
             <article
@@ -1719,10 +1940,10 @@ export function ReaderPage({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {isPoetryEligible && forceProseOnLesson7 && (
+                  {isPoetryEligible && (
                     <button
                       type="button"
-                      onClick={() => setForceProseOnLesson7(false)}
+                      onClick={() => openPoetryFromFullText()}
                       className="inline-flex items-center min-h-[44px] px-2.5 rounded-[8px] text-[var(--accent-text)] font-semibold hover:bg-[var(--accent-soft)] cursor-pointer transition-colors"
                     >
                       Poetry Mode
@@ -2144,12 +2365,12 @@ export function ReaderPage({
                 />
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span className="text-xs text-[var(--ink-muted)] font-mono tabular-nums">
-                    {formatCount(sentences.length)} sentences
+                    {formatCount(visibleItems.length)} sentences
                   </span>
-                  {isPoetryEligible && forceProseOnLesson7 && (
+                  {isPoetryEligible && (
                     <button
                       type="button"
-                      onClick={() => setForceProseOnLesson7(false)}
+                      onClick={() => openPoetryFromFullText()}
                       className="inline-flex items-center min-h-[44px] px-3 rounded-[8px] bg-[var(--surface-selected)] text-[var(--accent-text)] text-xs font-semibold cursor-pointer"
                     >
                       Poetry Mode
@@ -2169,7 +2390,7 @@ export function ReaderPage({
               </header>
 
               <div className="rounded-[18px] bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--divider)] overflow-hidden editorial-sheet">
-                {sentences.map((s, sIdx) => {
+                {visibleItems.map((s, sIdx) => {
                   const isPlaying = playingSentenceId === s.id;
                   const isLooping = loopSentenceId === s.id;
                   const isActive = activeSentenceId === s.id;
@@ -2460,7 +2681,7 @@ export function ReaderPage({
           )}
 
           {/* Visible end-of-passage completion & continuation bar */}
-          <section
+          {(!inParts || activePart?.id === parts.at(-1)?.id) && <section
             data-reading-completion="true"
             aria-label="Reading completion and next steps"
             className="rounded-[16px] border border-[var(--border)] bg-[var(--surface)] px-5 py-4 space-y-4"
@@ -2469,7 +2690,7 @@ export function ReaderPage({
               <StudyExpression context="reading" scriptMode={scriptMode} />
 
               <div className="shrink-0">
-                {isLessonRead ? (
+                {canMarkRead && isLessonRead ? (
                   <div className="inline-flex items-center gap-2 min-h-[44px] px-2" role="status">
                     <SealStamp
                       label="已读"
@@ -2482,7 +2703,7 @@ export function ReaderPage({
                       Read
                     </span>
                   </div>
-                ) : (
+                ) : canMarkRead && !inParts && visibleItems.length > 0 ? (
                   <Button
                     variant="primary"
                     size="sm"
@@ -2493,7 +2714,15 @@ export function ReaderPage({
                   >
                     Mark lesson read
                   </Button>
-                )}
+                ) : !inParts && register !== 'main' && parts.length > 0 ? (
+                  parts.every(({ id }) => completedIds.has(id)) ? (
+                    <span role="status" className="text-sm text-[var(--ink-muted)]">Section complete</span>
+                  ) : (
+                    <Button variant="primary" size="sm" onClick={() => completeParts(parts.map(({ id }) => id))}>
+                      Mark section complete
+                    </Button>
+                  )
+                ) : null}
               </div>
             </div>
 
@@ -2542,7 +2771,7 @@ export function ReaderPage({
                 </Button>
               )}
             </div>
-          </section>
+          </section>}
 
           {/* End-of-lesson completion & collapsed reference disclosure */}
           <div className="border-t border-[var(--divider)] pt-2 space-y-2">
@@ -2607,7 +2836,7 @@ export function ReaderPage({
                       </Button>
                     )}
 
-                    {isLessonRead ? (
+                    {canMarkRead && isLessonRead ? (
                       <div className="inline-flex items-center gap-2 min-h-[44px] px-2" role="status">
                         <SealStamp
                           label="已读"
@@ -2618,7 +2847,7 @@ export function ReaderPage({
                         />
                         <span className="text-xs text-[var(--ink-muted)]">Read</span>
                       </div>
-                    ) : (
+                    ) : canMarkRead ? (
                       <Button
                         variant="primary"
                         size="sm"
@@ -2629,7 +2858,7 @@ export function ReaderPage({
                       >
                         Mark Lesson Read
                       </Button>
-                    )}
+                    ) : null}
                   </div>
                 </div>
 
@@ -2764,7 +2993,16 @@ export function ReaderPage({
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      void playMandarinAudio({ text: h.char, voice, rate })
+                                      playAuxiliaryAudio({
+                                        text: h.char,
+                                        voice,
+                                        rate,
+                                        expectedPinyin: h.pinyin,
+                                        tones: [h.tone],
+                                        lexemeId: lexId,
+                                        preferNeural: true,
+                                        strictCompleteWord: true,
+                                      })
                                     }
                                     aria-label={`Play pronunciation of ${h.char}`}
                                     className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-[8px] hover:bg-[var(--surface-muted)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
@@ -2861,7 +3099,16 @@ export function ReaderPage({
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      void playMandarinAudio({ text: v.word, voice, rate })
+                                      playAuxiliaryAudio({
+                                        text: v.word,
+                                        voice,
+                                        rate,
+                                        expectedPinyin: v.pinyin,
+                                        tones: v.tones,
+                                        lexemeId: v.id,
+                                        preferNeural: true,
+                                        strictCompleteWord: true,
+                                      })
                                     }
                                     aria-label={`Play pronunciation of ${v.word}`}
                                     className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-[8px] hover:bg-[var(--surface-muted)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
@@ -2913,6 +3160,7 @@ export function ReaderPage({
                             records={records}
                             onRefreshData={onRefreshData}
                             popoverMode="inline"
+                            beforeAudio={interruptAllMedia}
                             showPinyin={ks.tokens.some(
                               (tok) =>
                                 tok.source !== 'punct' &&
@@ -2925,7 +3173,7 @@ export function ReaderPage({
                           <div className="flex flex-wrap items-center gap-1 text-xs text-[var(--ink-muted)]">
                             <button
                               type="button"
-                              onClick={() => void handlePlaySentence(ks)}
+                              onClick={() => playAuxiliaryAudio({ text: sentencePlainText(ks), audioKey: ks.audioKey, voice, rate })}
                               className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 rounded-[8px] font-medium cursor-pointer transition-colors ${
                                 isPlaying
                                   ? 'bg-[var(--surface-selected)] text-[var(--accent-text)] font-semibold'
@@ -3022,7 +3270,22 @@ export function ReaderPage({
                               <button
                                 key={ch}
                                 type="button"
-                                onClick={() => void playMandarinAudio({ text: ch, voice, rate })}
+                                onClick={() => {
+                                  const charLexemeId = resolveCharacterLexemeId(ch);
+                                  const charEntry = charLexemeId
+                                    ? LEXEME_MAP.get(charLexemeId)
+                                    : undefined;
+                                  playAuxiliaryAudio({
+                                    text: ch,
+                                    voice,
+                                    rate,
+                                    ...(charEntry?.pinyin ? { expectedPinyin: charEntry.pinyin } : {}),
+                                    ...(charEntry?.tones ? { tones: charEntry.tones } : {}),
+                                    ...(charLexemeId ? { lexemeId: charLexemeId } : {}),
+                                    preferNeural: true,
+                                    strictCompleteWord: true,
+                                  });
+                                }}
                                 className="min-h-[44px] px-3 rounded-[10px] bg-[var(--amber-soft)] border border-transparent hover:border-[var(--amber)] text-sm font-hanzi font-semibold text-[var(--amber-text)] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                                 aria-label={`Hear pronunciation of ${ch}`}
                               >
@@ -3074,7 +3337,7 @@ export function ReaderPage({
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      void playMandarinAudio({
+                                      playAuxiliaryAudio({
                                         text: p.lessonMeta!.keySentence!,
                                         voice,
                                         rate,
@@ -3222,7 +3485,16 @@ export function ReaderPage({
                             type="button"
                             onClick={() => target
                               ? onOpenInHanziLab(target.char, target.lessonId)
-                              : void playMandarinAudio({ text: v.word, voice, rate })}
+                              : playAuxiliaryAudio({
+                                  text: v.word,
+                                  voice,
+                                  rate,
+                                  expectedPinyin: v.pinyin,
+                                  tones: v.tones,
+                                  lexemeId: v.id,
+                                  preferNeural: true,
+                                  strictCompleteWord: true,
+                                })}
                             aria-label={target ? `Open ${target.char} from ${v.word} in Hanzi Lab` : `Listen to ${v.word}`}
                             className="w-full min-h-[44px] flex items-center gap-2.5 py-1.5 text-left rounded-[8px] hover:bg-[var(--surface-muted)] transition-colors duration-[var(--dur-fast)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                           >
@@ -3259,14 +3531,14 @@ export function ReaderPage({
       </div>
 
       {/* Measured floating Audio Controller (only persistent floating control in Reader) */}
-      {sentences.length > 0 && targetSentence && (
+      {visibleItems.length > 0 && targetSentence && (
         <AudioController
           isAudioActive={isAudioActive}
           isTargetLooping={isTargetLooping}
           isTargetRecording={isTargetRecording}
           rate={rate}
           currentIndex={targetIdx}
-          totalCount={sentences.length}
+          totalCount={visibleItems.length}
           onTogglePlayAll={() => (isAudioActive ? stopPlayback() : void handlePlayAll())}
           onToggleLoop={() => void handleToggleLoop(targetSentence)}
           onSelectRate={setRate}

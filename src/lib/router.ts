@@ -12,17 +12,21 @@ export type AppTab =
   | 'reader'
   | 'hanzi'
   | 'quiz'
+  | 'practice'
   | 'review'
   | 'workshop'
   | 'diagnostic';
 
 export const DEFAULT_BOOK_ID = 'b5';
 
+export type LessonRouteMode = 'reader' | 'read' | 'listen' | 'speak' | 'words' | 'quiz' | 'parts';
+
 export interface AppRouteState {
   tab: AppTab;
   bookId: string;
   lessonId?: string;
-  lessonMode?: 'reader' | 'listen';
+  lessonMode?: LessonRouteMode;
+  practiceSkill?: 'words';
   quizId?: string;
   quizBook?: 1 | 2 | 3 | 4 | 5;
   char?: string;
@@ -158,12 +162,24 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteState {
   const section = rest[0];
 
   if (section === 'lesson' || section === 'reader') {
-    const lessonMode = params.get('mode') === 'listen' ? 'listen' : undefined;
+    const mode = params.get('mode');
+    const lessonMode = mode === 'listen' || (bookId === 'b5' && mode === 'parts') || (bookId !== 'b5' &&
+      (mode === 'read' || mode === 'speak' || mode === 'words' || mode === 'quiz')) ? mode : undefined;
     return {
       tab: 'reader',
       bookId,
       lessonId: parseLessonIdSegment(rest[1] ?? params.get('lesson') ?? undefined, bookId),
       ...(lessonMode ? { lessonMode } : {}),
+    };
+  }
+
+  if (section === 'practice') {
+    const lesson = params.get('lesson');
+    return {
+      tab: 'practice',
+      bookId,
+      ...(lesson ? { lessonId: parseLessonIdSegment(lesson, bookId) } : {}),
+      ...(params.get('skill') === 'words' ? { practiceSkill: 'words' } : {}),
     };
   }
 
@@ -245,6 +261,12 @@ export function buildAppPath(state: AppRouteState): string {
       return book === DEFAULT_BOOK_ID ? '/' : `/${book}`;
     case 'review':
       return '/review';
+    case 'practice': {
+      const params = new URLSearchParams();
+      if (state.lessonId) params.set('lesson', lessonNumberFromId(state.lessonId, book));
+      if (state.practiceSkill) params.set('skill', state.practiceSkill);
+      return `/${book}/practice${params.size ? `?${params}` : ''}`;
+    }
     case 'diagnostic': {
       const base =
         book !== DEFAULT_BOOK_ID && isValidBookId(book) ? `/${book}/diagnostic` : '/diagnostic';
@@ -253,7 +275,9 @@ export function buildAppPath(state: AppRouteState): string {
     case 'reader': {
       const n = lessonNumberFromId(state.lessonId, book);
       const base = `/${book}/lesson/${n}`;
-      return state.lessonMode === 'listen' ? `${base}?mode=listen` : base;
+      const mode = state.lessonMode;
+      return mode === 'listen' || (book === 'b5' && mode === 'parts') ||
+        (book !== 'b5' && mode && mode !== 'reader' && mode !== 'parts') ? base + '?mode=' + mode : base;
     }
     case 'hanzi': {
       const params = new URLSearchParams();
@@ -421,6 +445,22 @@ export function resolveCanonicalRoute(pathname: string, search = ''): CanonicalR
       isEntryRoot: false,
       explicitBook: hasBookPrefix,
       wasLegacyAlias: section === 'reader',
+      invalidRoute: false,
+    };
+  }
+
+  if (section === 'practice') {
+    const rawLesson = params.get('lesson');
+    if (rest.length !== 1 || (rawLesson !== null && !isValidLessonSegment(rawLesson))) {
+      return makeInvalidRouteResolution();
+    }
+    const route = parseAppRoute(normalizedPath, search);
+    return {
+      route,
+      canonicalPath: buildAppPath(route),
+      isEntryRoot: false,
+      explicitBook: hasBookPrefix,
+      wasLegacyAlias: !hasBookPrefix,
       invalidRoute: false,
     };
   }

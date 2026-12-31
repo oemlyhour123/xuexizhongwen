@@ -1,9 +1,10 @@
 import { Eye, EyeOff, Mic, Pause, Play, Square, Trash2, Volume2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   createShadowingRecorder,
   playMandarinAudio,
   preparePlaybackAudioElement,
+  stopAllAudio,
   type ShadowingRecorder,
 } from '../lib/audio.ts';
 import {
@@ -14,6 +15,7 @@ import {
   type AppSettings,
   type ShadowingClipRecord,
 } from '../lib/db.ts';
+import { SpeakingPractice } from './study/SpeakingPractice.tsx';
 import type { LessonData } from '../types/curriculum.ts';
 import {
   Button,
@@ -22,6 +24,7 @@ import {
   IconButton,
   InlineNotice,
   SectionHeader,
+  SegmentedControl,
   StatusLine,
   StudyExpression,
   StudySurface,
@@ -324,7 +327,69 @@ function classifyRecorderError(message: string): string {
   return message || 'Microphone access was denied or unavailable. Please try again.';
 }
 
-export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWorkshopProps) {
+function getGuidedPrompts(lesson: LessonData) {
+  const prompts = new Map<string, { id: string; text: string; pinyin: string; translation: string }>();
+  for (const sentence of [...lesson.keySentences, ...lesson.dialogue]) {
+    const text = sentence.tokens.map((token) => token.text).join('');
+    const length = (text.match(/\p{Script=Han}/gu) ?? []).length;
+    if (!length || (!lesson.keySentences.includes(sentence) && length > 24) || prompts.has(text)) continue;
+    prompts.set(text, {
+      id: sentence.id,
+      text,
+      pinyin: sentence.tokens.map((token) => token.sandhi || token.pinyin).filter(Boolean).join(' '),
+      translation: sentence.translation,
+    });
+  }
+  return [...prompts.values()];
+}
+
+export function SpeakingWorkshop(props: SpeakingWorkshopProps) {
+  const prompts = useMemo(() => getGuidedPrompts(props.lesson), [props.lesson]);
+  const [mode, setMode] = useState<'guided' | 'free'>(() => prompts.length ? 'guided' : 'free');
+  const activeMode = prompts.length ? mode : 'free';
+  return (
+    <div className="space-y-5">
+      <SegmentedControl ariaLabel="Speaking workshop mode" value={activeMode} onChange={(next) => {
+        stopAllAudio();
+        setMode(next);
+      }} options={[
+        { id: 'guided', label: 'Guided Repeat', disabled: !prompts.length },
+        { id: 'free', label: 'Free Discussion' },
+      ]} />
+      {activeMode === 'guided' && <GuidedRepeat key={props.lesson.id} prompts={prompts} {...props} />}
+      <div hidden={activeMode !== 'free'}><FreeDiscussion {...props} active={activeMode === 'free'} /></div>
+    </div>
+  );
+}
+
+function GuidedRepeat({ prompts, lesson, settings, onRefreshData }: SpeakingWorkshopProps & {
+  prompts: ReturnType<typeof getGuidedPrompts>;
+}) {
+  const [index, setIndex] = useState(0);
+  const prompt = prompts[index];
+  const next = () => setIndex(index + 1);
+  if (!prompt) {
+    return (
+      <StudySurface padding="md" className="space-y-3">
+        <p className="font-semibold text-[var(--ink)]">You reached the end of Guided Repeat.</p>
+        <Button variant="secondary" onClick={() => setIndex(0)}>Repeat from the start</Button>
+      </StudySurface>
+    );
+  }
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-[var(--ink-muted)]" aria-live="polite">Prompt {index + 1} of {prompts.length}</p>
+        <Button variant="quiet" size="sm" disabled={index === 0} onClick={() => setIndex(index - 1)}>Previous prompt</Button>
+      </div>
+      <SpeakingPractice key={prompt.id} targetZh={prompt.text} targetPinyin={prompt.pinyin} translation={prompt.translation}
+        lessonId={lesson.id} voice={settings.voiceGender} scriptMode={settings.scriptMode}
+        onContinue={next} onSkip={next} onRefreshData={onRefreshData} />
+    </div>
+  );
+}
+
+function FreeDiscussion({ lesson, settings, onRefreshData, active }: SpeakingWorkshopProps & { active: boolean }) {
   const [revealedEnglish, setRevealedEnglish] = useState<Record<string, boolean>>({});
   const [rubricChecks, setRubricChecks] = useState<Record<string, [boolean, boolean, boolean]>>({});
   const [persistedClips, setPersistedClips] = useState<Record<string, ShadowingClipRecord>>({});
@@ -391,8 +456,8 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
     };
   }, [lesson.id, loadClips]);
 
-  // Cancel active recording if the learner switches lessons mid-take.
-  useEffect(() => {
+  // Release the microphone before another lesson or speaking mode becomes active.
+  useLayoutEffect(() => {
     startSeqRef.current += 1;
     stopTimer();
     recorderRef.current?.cancel();
@@ -403,7 +468,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
     setInterruptedKey(null);
     setInterruptedReason(null);
     setStatusMessage(null);
-  }, [lesson.id, stopTimer]);
+  }, [lesson.id, active, stopTimer]);
 
   // Clean up timer, recorder, and session object URLs on unmount.
   useEffect(() => {
@@ -658,9 +723,11 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
             const checks = rubricChecks[key] ?? [false, false, false];
             const checkedCount = checks.filter(Boolean).length;
 
-            const storageNote = isTemporaryClip
-              ? 'Session only · clears when you leave'
-              : `Saved locally · ${new Date(activeClip.createdAt).toLocaleDateString()}`;
+            const storageNote = !activeClip
+              ? ''
+              : isTemporaryClip
+                ? 'Session only · clears when you leave'
+                : `Saved locally · ${new Date(activeClip.createdAt).toLocaleDateString()}`;
 
             return (
               <StudySurface key={key} padding="lg" className="space-y-6">
@@ -788,7 +855,7 @@ export function SpeakingWorkshop({ lesson, settings, onRefreshData }: SpeakingWo
                 </div>
 
                 {/* Saved response playback */}
-                {activeClip && (
+                {active && activeClip && (
                   <WaveformPlaybackRow
                     blob={activeClip.blob}
                     label={`prompt ${idx + 1} recording`}

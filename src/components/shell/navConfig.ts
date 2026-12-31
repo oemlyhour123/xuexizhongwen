@@ -1,6 +1,7 @@
 import {
   BookOpen,
   Compass,
+  Dumbbell,
   Home,
   Layers,
   ListChecks,
@@ -21,6 +22,7 @@ export interface NavItemConfig {
 export const STUDIO_NAV_ITEMS: readonly NavItemConfig[] = [
   { id: 'dashboard', label: 'Today', zh: '今日', icon: Home, group: 'primary' },
   { id: 'reader', label: 'Reader', zh: '课文', icon: BookOpen, group: 'primary' },
+  { id: 'practice', label: 'Practice', zh: '练习', icon: Dumbbell, group: 'primary' },
   { id: 'hanzi', label: 'Hanzi Lab', zh: '生字', icon: Layers, group: 'primary' },
   { id: 'quiz', label: 'Assessments', zh: '测验', icon: ListChecks, group: 'primary' },
   { id: 'review', label: 'Review', zh: '复习', icon: RotateCcw, group: 'primary' },
@@ -40,7 +42,7 @@ export const PRIMARY_MOBILE_TABS: ReadonlyArray<{
   { tab: 'hanzi', label: 'Write', zh: '生字', icon: Layers },
 ];
 
-export const MORE_MOBILE_TABS: readonly AppTab[] = ['quiz', 'workshop', 'diagnostic'];
+export const MORE_MOBILE_TABS: readonly AppTab[] = ['practice', 'quiz', 'workshop', 'diagnostic'];
 
 export function getDestinationTitle(tab: AppTab): string {
   if (tab === 'books') return 'Choose Textbook';

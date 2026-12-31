@@ -14,6 +14,7 @@ import { LegalLinks } from '../components/LegalLinks.tsx';
 import type { NavTab } from '../components/Layout.tsx';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { getSyncPresentation } from '../components/shell/navConfig.ts';
+import { GuidedLessonPath } from '../components/study/GuidedLessonPath.tsx';
 import { StudyPath } from '../components/study/StudyPath.tsx';
 import { ToneColoredWord } from '../components/ToneText.tsx';
 import {
@@ -38,6 +39,7 @@ import {
 import {
   LEXEME_MAP,
   UNIQUE_PREREQ_CATALOG,
+  getLessonById,
 } from '../data/curriculum.ts';
 import { getLessonIllustrations } from '../data/lessonIllustrations.ts';
 import { getLessonBridgeStats } from '../data/zhongwenBridge.ts';
@@ -52,7 +54,11 @@ import {
   type StudyRecord,
 } from '../lib/fsrs.ts';
 import { computeLessonProgressRing, computeStudyRhythm } from '../lib/focusReview.ts';
+import { isRecognitionMastered } from '../lib/hanziGuidedPractice.ts';
+import { buildGuidedLessonPath, type GuidedPathTarget } from '../lib/guidedPath.ts';
 import type { QuizAttemptRecord } from '../lib/quizEngine.ts';
+import { buildFoundationReadingParts, buildReaderParts, loadCompletedReaderParts, loadLastReaderPart } from '../lib/readerParts.ts';
+import type { AppRouteState } from '../lib/router.ts';
 import {
   buildGlobalReviewSummary,
   normalizeEnrollmentOutcome,
@@ -104,6 +110,8 @@ interface DashboardProps {
     opts?: {
       bookId?: BookId;
       lessonId?: string;
+      lessonMode?: AppRouteState['lessonMode'];
+      practiceSkill?: AppRouteState['practiceSkill'];
       char?: string;
       workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
       reviewId?: UnitReviewData['id'];
@@ -324,6 +332,7 @@ export function Dashboard({
     focusContext.unitNumber
   );
   const [dashboardView, setDashboardView] = useState<'lessons' | 'progress'>('lessons');
+  const [pathView, setPathView] = useState<'guided' | 'checklist'>('guided');
   const [enrollBusyKey, setEnrollBusyKey] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{
     tone: 'success' | 'info' | 'danger';
@@ -378,8 +387,7 @@ export function Dashboard({
     () =>
       records.filter(
         (r) =>
-          !r.quarantined &&
-          r.fsrsCard.stability >= 2 &&
+          isRecognitionMastered(r) &&
           BOOK5_ALL_LEXEME_IDS.has(r.lexemeId)
       ).length,
     [records]
@@ -705,6 +713,50 @@ export function Dashboard({
 
   const rhythm = computeStudyRhythm(logs);
   const ring = computeLessonProgressRing(focusEvidence);
+  const readerProgress = (() => {
+    const id = focusContext.canonicalLessonId;
+    const last = loadLastReaderPart(id, 'main');
+    if (isFoundation) {
+      const parts = buildFoundationReadingParts(focusContext.keySentence, focusContext.targetChars);
+      return 100 * Math.max(0, parts.findIndex((part) => part.id === last)) / parts.length;
+    }
+    const parts = buildReaderParts(getLessonById(id), 'main');
+    const completed = new Set(loadCompletedReaderParts(id, 'main'));
+    const count = parts.filter((part) => completed.has(part.id)).length;
+    return Math.max(parts.some((part) => part.id === last) ? 10 : 0, parts.length ? 100 * count / parts.length : 0);
+  })();
+  const guidedPath = buildGuidedLessonPath({
+    evidence: focusEvidence, logs, quizAttempts, readerPartProgress: readerProgress,
+  });
+  const resumePractice = settings.lastStudyLocation?.tab === 'practice' && settings.lastStudyLocation.lessonId
+    ? parseCanonicalLessonId(settings.lastStudyLocation.lessonId, activeBookId)
+    : undefined;
+  const openGuidedTarget = ({ tab, ...target }: GuidedPathTarget) => {
+    if (tab === 'dashboard' && target.bookId !== activeBookId && onSwitchBook) {
+      onSwitchBook(target.bookId, { lessonNumber: 1 });
+      return;
+    }
+    onNavigate(tab, tab === 'diagnostic' ? { ...target, diagnosticLessonId: target.lessonId } : target);
+  };
+  const editorialRing = (
+    <div
+      role="img"
+      aria-label={(focusEvidence.steps['read-listen'].totalCount ? 'Reading progress, ' : 'Lesson progress, ') +
+        ring.pct + '%. ' + ring.completedLabel + ', ' + ring.totalLabel + ', ' + ring.remainingLabel}
+      className="relative size-[72px] grid place-items-center rounded-full bg-[var(--surface)] border border-[var(--border)] shadow-md text-[var(--ink)]"
+    >
+      <svg viewBox="0 0 64 64" className="absolute inset-0 size-full -rotate-90" aria-hidden="true">
+        <circle cx="32" cy="32" r="26" fill="none" stroke="var(--divider)" strokeWidth="4" />
+        <circle cx="32" cy="32" r="26" fill="none" stroke={ring.isComplete ? 'var(--jade-fill)' : 'var(--accent-fill)'}
+          strokeWidth="4" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - ring.pct}
+          className="transition-[stroke-dashoffset] motion-reduce:transition-none" />
+      </svg>
+      <span className="grid gap-0.5 text-center leading-none">
+        <span className="text-sm font-semibold leading-none tabular-nums">{ring.pct}%</span>
+        <span className="text-xs leading-none">{ring.unitLabel}</span>
+      </span>
+    </div>
+  );
   const applicableSteps = studyPathSteps.filter((step) => step.status !== 'not-applicable');
   const completeSteps = applicableSteps.filter((step) => step.status === 'complete').length;
   const activeBookProgress = seriesProgress[activeBookNumber];
@@ -801,7 +853,22 @@ export function Dashboard({
           </div>
         </div>
 
-        <div className="editorial-sheet study-surface-clean rounded-[20px] border border-[var(--border)] bg-[var(--surface)] overflow-hidden grid grid-cols-1 @[860px]:grid-cols-12">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SegmentedControl ariaLabel="Study path view" semantics="radiogroup" value={pathView} onChange={setPathView}
+            options={[{ id: 'guided', label: 'Guided Path' }, { id: 'checklist', label: 'Checklist' }]} />
+          {pathView === 'guided' && (
+            <Button variant="quiet" size="sm" className="@[920px]:hidden" onClick={() => onNavigate('review')}>
+              Memory Review · {formatCount(effectiveSummary.totalDueNow)} due
+            </Button>
+          )}
+          {resumePractice?.bookId === activeBookId && (
+            <Button variant="quiet" className="min-h-[44px]" onClick={() => onNavigate('practice', {
+              bookId: activeBookId, lessonId: resumePractice.canonicalLessonId,
+            })}>Resume Practice</Button>
+          )}
+        </div>
+
+        {pathView === 'checklist' && <div className="editorial-sheet study-surface-clean rounded-[20px] border border-[var(--border)] bg-[var(--surface)] overflow-hidden grid grid-cols-1 @[860px]:grid-cols-12">
           <div className="row-start-2 @[860px]:row-start-1 @[860px]:col-span-7 space-y-5 min-w-0 p-5 sm:p-8">
             <ChapterHeading
               number={focusContext.lessonNumber}
@@ -902,23 +969,7 @@ export function Dashboard({
                   </div>
                 )}
               </div>
-              <div
-                role="img"
-                aria-label={(focusEvidence.steps['read-listen'].totalCount ? 'Reading progress, ' : 'Lesson progress, ') +
-                  ring.pct + '%. ' + ring.completedLabel + ', ' + ring.totalLabel + ', ' + ring.remainingLabel}
-                className="absolute right-2 bottom-0 size-[72px] grid place-items-center rounded-full bg-[var(--surface)] border border-[var(--border)] shadow-md text-[var(--ink)]"
-              >
-                <svg viewBox="0 0 64 64" className="absolute inset-0 size-full -rotate-90" aria-hidden="true">
-                  <circle cx="32" cy="32" r="26" fill="none" stroke="var(--divider)" strokeWidth="4" />
-                  <circle cx="32" cy="32" r="26" fill="none" stroke={ring.isComplete ? 'var(--jade-fill)' : 'var(--accent-fill)'}
-                    strokeWidth="4" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - ring.pct}
-                    className="transition-[stroke-dashoffset] motion-reduce:transition-none" />
-                </svg>
-                <span className="grid gap-0.5 text-center leading-none">
-                  <span className="text-sm font-semibold leading-none tabular-nums">{ring.pct}%</span>
-                  <span className="text-xs leading-none">{ring.unitLabel}</span>
-                </span>
-              </div>
+              <div className="absolute right-2 bottom-0">{editorialRing}</div>
               <figcaption className="min-h-11 pt-2 pr-[88px] flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--ink-muted)]">
                 {focusPlate?.captionZh && (
                   <span lang={zhLang} className="font-songti">{formatScript(focusPlate.captionZh, settings.scriptMode)}</span>
@@ -927,19 +978,24 @@ export function Dashboard({
               </figcaption>
             </figure>
           </div>
-        </div>
+        </div>}
       </section>
 
       <div className="@container">
         <div className="grid grid-cols-1 @[920px]:grid-cols-12 gap-6 items-start">
-          <StudyPath
+          {pathView === 'guided' ? (
+            <div className="@[920px]:col-span-7 min-w-0">
+              <GuidedLessonPath path={guidedPath} context={focusContext} volume={bookMeta} illustration={focusPlate}
+                scriptMode={settings.scriptMode} editorialRing={editorialRing} onNavigate={openGuidedTarget} />
+            </div>
+          ) : <StudyPath
             steps={studyPathSteps}
             accentVar={bookMeta.accentVar}
             scriptMode={settings.scriptMode}
             onSelectStep={handleSelectStep}
             className="@[920px]:col-span-7 min-w-0"
             action={<StepSummaryPips completed={completeSteps} total={applicableSteps.length} />}
-          />
+          />}
           <section aria-label="Memory Review" className="@[920px]:col-span-5 @[920px]:sticky @[920px]:top-4 min-w-0 space-y-3">
             <div className="rounded-[20px] border border-[var(--border)] bg-[var(--accent-fill)] text-[var(--ink-on-fill)] dark:bg-[var(--surface-raised)] dark:text-[var(--ink)] shadow-sm p-5 sm:p-6 space-y-4">
               <h2 className="text-lg font-semibold">Memory Review</h2>
@@ -1037,6 +1093,10 @@ export function Dashboard({
                               playMandarinAudio({
                                 text: entry.word,
                                 voice: settings.voiceGender,
+                                expectedPinyin: entry.pinyin,
+                                tones: entry.tones,
+                                preferNeural: true,
+                                strictCompleteWord: true,
                               })
                             }
                           >

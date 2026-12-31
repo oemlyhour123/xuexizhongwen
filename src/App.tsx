@@ -32,6 +32,7 @@ import {
   enrollLessonIntoFsrs,
   ensureSeeded,
   getLocalAccountOwner,
+  getLearnerDataRevision,
   getLocalLearnerSummary,
   loadSettings,
   replaceLocalAccountSnapshotFromCloud,
@@ -46,6 +47,8 @@ import {
 import type { AccountBusyAction } from './components/account/index.ts';
 import { computeStudyDataSummary } from './lib/studyDataSummary.ts';
 import { buildDailyQueue, type ReviewLogEntry, type StudyRecord } from './lib/fsrs.ts';
+import type { CharacterTileEntry } from './lib/lessonVocabulary.ts';
+import type { LessonStudioMode } from './components/LessonStudio.tsx';
 import type { QuizAttemptRecord } from './lib/quizEngine.ts';
 import {
   buildGlobalReviewSummary,
@@ -57,6 +60,7 @@ import {
   DEFAULT_BOOK_ID,
   resolveCanonicalRoute,
   type AppRouteState,
+  type LessonRouteMode,
 } from './lib/router.ts';
 import { extractHanziChars } from './lib/strokeGrading.ts';
 import {
@@ -100,6 +104,7 @@ const ReaderPage = lazy(() => import('./pages/ReaderPage.tsx').then((m) => ({ de
 const HanziLabPage = lazy(() => import('./pages/HanziLabPage.tsx').then((m) => ({ default: m.HanziLabPage })));
 const QuizPage = lazy(() => import('./pages/QuizPage.tsx').then((m) => ({ default: m.QuizPage })));
 const ReviewPage = lazy(() => import('./pages/ReviewPage.tsx').then((m) => ({ default: m.ReviewPage })));
+const PracticePage = lazy(() => import('./pages/PracticePage.tsx').then((m) => ({ default: m.PracticePage })));
 const WorkshopPage = lazy(() => import('./pages/WorkshopPage.tsx').then((m) => ({ default: m.WorkshopPage })));
 const DiagnosticPage = lazy(() =>
   import('./pages/DiagnosticPage.tsx').then((m) => ({ default: m.DiagnosticPage }))
@@ -169,9 +174,10 @@ export function App() {
     const parsed = parseCanonicalLessonId(initialRoute.lessonId || 'lesson-1', initialBookId);
     return parsed.canonicalLessonId;
   });
-  const [lessonMode, setLessonMode] = useState<'reader' | 'listen' | undefined>(
+  const [lessonMode, setLessonMode] = useState<LessonRouteMode | undefined>(
     initialRoute.lessonMode
   );
+  const [practiceSkill, setPracticeSkill] = useState<AppRouteState['practiceSkill']>(initialRoute.practiceSkill);
   const [quizId, setQuizId] = useState<string | undefined>(initialRoute.quizId);
   const [quizBook, setQuizBook] = useState<1 | 2 | 3 | 4 | 5>(
     initialRoute.quizBook ?? getBookNumberFromId(initialBookId)
@@ -202,6 +208,7 @@ export function App() {
   const [studyFocusMode, setStudyFocusMode] = useState(false);
 
   const [records, setRecords] = useState<StudyRecord[]>([]);
+  const [learnerData, setLearnerData] = useState({ revision: 'initial', localOwner: null as string | null });
   const [prereqs, setPrereqs] = useState<PrereqStatusRecord[]>([]);
   const [logs, setLogs] = useState<ReviewLogEntry[]>([]);
   const [zaojuEntries, setZaojuEntries] = useState<ZaojuEntry[]>([]);
@@ -252,7 +259,9 @@ export function App() {
   const prevSettledOwnerRef = useRef<string | null>(null);
   const userNavigatedRef = useRef(false);
   const chooserReturnScopeRef = useRef<string | null>(null);
+  const chooserOpenedFromPractice = useRef(false);
   const authActivationGenRef = useRef(0);
+  const readGenerationRef = useRef(0);
   const latestActivationPromiseRef = useRef<Promise<void> | null>(null);
   const activeCloudUserIdRef = useRef<string | null>(null);
   const pendingReturnPathRef = useRef<string | null>(null);
@@ -264,12 +273,14 @@ export function App() {
   if (accountAdoptPrompt) hadAccountAdoptPromptRef.current = true;
 
   const ownerScope = getBookPreferenceOwnerScope(accountAdoptPrompt ? null : syncState.userId);
+  const readerOwnerScopeKey = getBookPreferenceOwnerScope(learnerData.localOwner);
   const ownerScopeRef = useRef(ownerScope);
   ownerScopeRef.current = ownerScope;
 
   // Latest route state ref so stabilized callbacks never recreate on state transitions (F-01)
   const routeRef = useRef({
     bookId: activeBookId,
+    tab: activeTab,
     lessonId,
     lessonMode,
     quizId,
@@ -282,6 +293,7 @@ export function App() {
   });
   routeRef.current = {
     bookId: activeBookId,
+    tab: activeTab,
     lessonId,
     lessonMode,
     quizId,
@@ -306,6 +318,17 @@ export function App() {
     };
   }, []);
 
+  const recordStudyLocation = useCallback((loc: LastStudyLocation) => {
+    const scope = ownerScopeRef.current;
+    void saveSettings({ lastStudyLocation: loc })
+      .then((updated) => {
+        if (ownerScopeRef.current !== scope) return;
+        setSettings(updated);
+        coordinatorRef.current?.markDirty(true);
+      })
+      .catch(() => {});
+  }, []);
+
   const pushRouteUrl = useCallback((state: AppRouteState, replace = false) => {
     if (typeof window === 'undefined') return;
     const nextPath = buildAppPath(state);
@@ -317,14 +340,39 @@ export function App() {
   }, []);
 
   const readDataFromDb = useCallback(async () => {
-    const [recRows, preRows, logRows, zRows, qaRows, cfg] = await Promise.all([
-      db.studyRecords.toArray(),
-      db.prereqStatus.toArray(),
-      db.reviewLogs.toArray(),
-      db.zaojuEntries.orderBy('id').reverse().toArray(),
-      db.quizAttempts.toArray(),
-      loadSettings(),
-    ]);
+    const readGen = ++readGenerationRef.current;
+    const ownerAtStart = activeCloudUserIdRef.current;
+    // One consistent read transaction so records, logs, zaoju, quiz attempts and
+    // settings are always from the same committed snapshot (never a torn refresh).
+    const snapshot = await db.transaction(
+      'r',
+      [
+        db.studyRecords,
+        db.prereqStatus,
+        db.reviewLogs,
+        db.zaojuEntries,
+        db.quizAttempts,
+        db.settings,
+      ],
+      async () => {
+        const [recRows, preRows, logRows, zRows, qaRows, cfg, revision, localOwner] = await Promise.all([
+          db.studyRecords.toArray(),
+          db.prereqStatus.toArray(),
+          db.reviewLogs.toArray(),
+          db.zaojuEntries.orderBy('id').reverse().toArray(),
+          db.quizAttempts.toArray(),
+          loadSettings(),
+          getLearnerDataRevision(),
+          getLocalAccountOwner(),
+        ]);
+        return { recRows, preRows, logRows, zRows, qaRows, cfg, revision, localOwner };
+      }
+    );
+    // Drop stale reads: a newer refresh started, or the active account changed mid-read.
+    if (readGenerationRef.current !== readGen) return;
+    if (activeCloudUserIdRef.current !== ownerAtStart) return;
+    const { recRows, preRows, logRows, zRows, qaRows, cfg, revision, localOwner } = snapshot;
+    setLearnerData({ revision, localOwner });
     setRecords(recRows);
     setPrereqs(preRows);
     setLogs(logRows);
@@ -646,6 +694,7 @@ export function App() {
 
     if (hadAccountAdoptPromptRef.current) {
       hadAccountAdoptPromptRef.current = false;
+      setPracticeSkill(undefined);
       pendingReturnPathRef.current = null;
       prevSettledOwnerRef.current = ownerScope;
       const pref = readBookPreference(ownerScope);
@@ -696,6 +745,11 @@ export function App() {
           if (r.tab === 'books') setChooserMeta({ reason: 'switch' });
           setLessonId(nextLesson);
           setLessonMode(r.lessonMode);
+          setPracticeSkill(r.practiceSkill);
+          if (r.tab === 'practice') {
+            persistBookPref(nextBook, parseCanonicalLessonId(nextLesson, nextBook).lessonNumber);
+            recordStudyLocation({ tab: 'practice', lessonId: nextLesson, updatedAt: new Date().toISOString() });
+          }
           setQuizId(r.tab === 'quiz' ? r.quizId : undefined);
           setQuizBook(
             r.tab === 'quiz'
@@ -767,6 +821,14 @@ export function App() {
 
     if (!initialResolution.isEntryRoot) {
       const { route, explicitBook } = initialResolution;
+      if (route.tab === 'practice' && isValidBookId(route.bookId)) {
+        const pref = readBookPreference(ownerScope);
+        const selectedLesson = route.lessonId
+          ? parseCanonicalLessonId(route.lessonId, route.bookId).canonicalLessonId
+          : getCanonicalLessonId(route.bookId, pref?.lastLessonByBook[route.bookId] ?? 1);
+        setLessonId(selectedLesson);
+        recordStudyLocation({ tab: 'practice', lessonId: selectedLesson, updatedAt: new Date().toISOString() });
+      }
       if (route.tab === 'dashboard' || route.tab === 'review' || route.tab === 'books') {
         const pref = readBookPreference(ownerScope);
         const book = explicitBook && isValidBookId(route.bookId) ? route.bookId : pref?.activeBook;
@@ -832,6 +894,7 @@ export function App() {
     prereqs,
     persistBookPref,
     pushRouteUrl,
+    recordStudyLocation,
   ]);
 
   // Isolate device-local book preference when the settled account owner changes.
@@ -851,11 +914,13 @@ export function App() {
     }
     prevSettledOwnerRef.current = settledOwnerScope;
     chooserReturnScopeRef.current = null;
+    chooserOpenedFromPractice.current = false;
     userNavigatedRef.current = false;
     stopAllAudio();
     setQuizId(undefined);
     setHanziChar(undefined);
     setLessonMode(undefined);
+    setPracticeSkill(undefined);
     setDiagnosticLessonFilter(undefined);
     setDiagnosticReturnLessonId(undefined);
     setStudyFocusMode(false);
@@ -894,6 +959,7 @@ export function App() {
       const resolved = resolveCanonicalRoute(window.location.pathname, window.location.search);
       const parsed = resolved.route;
       if (resolved.invalidRoute) {
+        setPracticeSkill(undefined);
         setActiveTab('books');
         setChooserMeta({ reason: 'clean' });
         setInvalidRouteNotice(true);
@@ -904,6 +970,7 @@ export function App() {
       if (resolved.isEntryRoot) {
         setInvalidRouteNotice(false);
         setLessonMode(undefined);
+        setPracticeSkill(undefined);
         setQuizId(undefined);
         setHanziChar(undefined);
         setDiagnosticLessonFilter(undefined);
@@ -934,10 +1001,15 @@ export function App() {
       if (parsed.tab === 'books') {
         setChooserMeta({ reason: 'switch' });
       }
-      if (parsed.lessonId) {
-        setLessonId(parseCanonicalLessonId(parsed.lessonId, nextBook).canonicalLessonId);
-      } else {
-        setLessonId(getCanonicalLessonId(nextBook, pref?.lastLessonByBook[nextBook] ?? 1));
+      const restoredLesson = parsed.lessonId
+        ? parseCanonicalLessonId(parsed.lessonId, nextBook).canonicalLessonId
+        : getCanonicalLessonId(nextBook, pref?.lastLessonByBook[nextBook] ?? 1);
+      setLessonId(restoredLesson);
+      setPracticeSkill(parsed.practiceSkill);
+      if (parsed.tab === 'practice') {
+        stopAllAudio();
+        recordStudyLocation({ tab: 'practice', lessonId: restoredLesson, updatedAt: new Date().toISOString() });
+        if (resolved.wasLegacyAlias) window.history.replaceState(null, '', resolved.canonicalPath);
       }
       if (
         !isGlobal &&
@@ -969,12 +1041,13 @@ export function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [persistBookPref]);
+  }, [persistBookPref, recordStudyLocation]);
 
   // Only dismiss a chooser opened in this tab by this owner. Direct visits have no return target.
   useEffect(() => {
     if (activeTab !== 'books' || chooserReturnScopeRef.current !== ownerScope) {
       chooserReturnScopeRef.current = null;
+      chooserOpenedFromPractice.current = false;
       return;
     }
     if (accountAdoptPrompt) return;
@@ -1086,15 +1159,6 @@ export function App() {
     coordinatorRef.current?.markDirty(true);
   }, []);
 
-  const recordStudyLocation = useCallback((loc: LastStudyLocation) => {
-    void saveSettings({ lastStudyLocation: loc })
-      .then((updated) => {
-        setSettings(updated);
-        coordinatorRef.current?.markDirty(true);
-      })
-      .catch(() => {});
-  }, []);
-
   const handleEnrollLesson = useCallback(
     async (id: string): Promise<EnrollmentOutcome> => {
       try {
@@ -1189,7 +1253,7 @@ export function App() {
       opts?: {
         tab?: NavTab;
         lessonNumber?: number;
-        mode?: 'reader' | 'listen';
+        mode?: LessonRouteMode;
         quizId?: string;
       }
     ) => {
@@ -1212,6 +1276,7 @@ export function App() {
       setActiveBookId(nextBookId);
       setLessonId(nextCanonicalLessonId);
       setLessonMode(opts?.mode);
+      setPracticeSkill(undefined);
       setQuizBook(nextQuizBook);
       setQuizId(nextQuizId);
       setHanziChar(undefined);
@@ -1221,6 +1286,9 @@ export function App() {
       setInvalidRouteNotice(false);
       setStudyFocusMode(false);
       setActiveTab(nextTab);
+      if (nextTab === 'practice') {
+        recordStudyLocation({ tab: 'practice', lessonId: nextCanonicalLessonId, updatedAt: new Date().toISOString() });
+      }
 
       pushRouteUrl({
         tab: nextTab,
@@ -1238,12 +1306,15 @@ export function App() {
         mainEl?.focus({ preventScroll: true });
       }
     },
-    [persistBookPref, pushRouteUrl]
+    [persistBookPref, pushRouteUrl, recordStudyLocation]
   );
 
   const handleOpenBookChooser = useCallback(() => {
     userNavigatedRef.current = true;
-    if (window.location.pathname !== '/books') chooserReturnScopeRef.current = ownerScopeRef.current;
+    if (window.location.pathname !== '/books') {
+      chooserReturnScopeRef.current = ownerScopeRef.current;
+      chooserOpenedFromPractice.current = routeRef.current.tab === 'practice';
+    }
     stopAllAudio();
     setChooserMeta({ reason: 'switch' });
     setInvalidRouteNotice(false);
@@ -1269,7 +1340,8 @@ export function App() {
       opts?: {
         bookId?: BookId;
         lessonId?: string;
-        lessonMode?: 'reader' | 'listen';
+        lessonMode?: LessonRouteMode;
+        practiceSkill?: AppRouteState['practiceSkill'];
         char?: string;
         workshopTab?: 'grammar' | 'zaoju' | 'speaking' | 'reviews';
         reviewId?: UnitReviewData['id'];
@@ -1287,6 +1359,7 @@ export function App() {
         pendingScrollTimerRef.current = null;
       }
       const cur = routeRef.current;
+      if (cur.tab === 'practice' || tab === 'practice') stopAllAudio();
       const quizOwner = opts?.quizId ? resolveQuizBook(opts.quizId) : null;
       const nextBookId: BookId =
         opts?.bookId ??
@@ -1329,6 +1402,7 @@ export function App() {
       }
       if (opts?.lessonId || nextBookId !== cur.bookId) setLessonId(nextLessonId);
       setLessonMode(nextLessonMode);
+      setPracticeSkill(tab === 'practice' ? opts?.practiceSkill : undefined);
       setHanziChar(nextChar);
       setHanziMode(nextHanziMode);
       setHanziContrastSubTab(nextContrastSub);
@@ -1356,12 +1430,13 @@ export function App() {
         tab === 'hanzi' ||
         tab === 'workshop' ||
         tab === 'quiz' ||
-        tab === 'review'
+        tab === 'review' ||
+        tab === 'practice'
       ) {
         recordStudyLocation({
           tab,
           lessonId: nextLessonId,
-          ...(nextChar ? { char: nextChar } : {}),
+          ...(tab === 'hanzi' && nextChar ? { char: nextChar } : {}),
           updatedAt: new Date().toISOString(),
         });
       }
@@ -1374,8 +1449,9 @@ export function App() {
             ? opts?.diagnosticLessonId
               ? parseCanonicalLessonId(opts.diagnosticLessonId, nextBookId).canonicalLessonId
               : undefined
-            : nextLessonId,
+            : tab === 'practice' && !opts?.lessonId ? undefined : nextLessonId,
         lessonMode: nextLessonMode,
+        practiceSkill: tab === 'practice' ? opts?.practiceSkill : undefined,
         char: nextChar,
         hanziMode: nextHanziMode,
         hanziContrastSubTab: nextContrastSub,
@@ -1468,7 +1544,7 @@ export function App() {
   );
 
   const handleFoundationModeChange = useCallback(
-    (mode: 'reader' | 'write' | 'listen' | 'quiz') => {
+    (mode: LessonStudioMode) => {
       const cur = routeRef.current;
       if (mode === 'write') {
         setLessonMode(undefined);
@@ -1478,22 +1554,15 @@ export function App() {
           bookId: cur.bookId,
           lessonId: cur.lessonId,
         });
-      } else if (mode === 'listen') {
-        setLessonMode('listen');
+      } else {
+        const nextMode = mode === 'reader' ? 'read' : mode;
+        setLessonMode(nextMode);
         setActiveTab('reader');
         pushRouteUrl({
           tab: 'reader',
           bookId: cur.bookId,
           lessonId: cur.lessonId,
-          lessonMode: 'listen',
-        });
-      } else if (mode === 'reader') {
-        setLessonMode(undefined);
-        setActiveTab('reader');
-        pushRouteUrl({
-          tab: 'reader',
-          bookId: cur.bookId,
-          lessonId: cur.lessonId,
+          lessonMode: nextMode,
         });
       }
     },
@@ -1503,6 +1572,18 @@ export function App() {
   const handleOpenInHanziLab = useCallback(
     (ch: string, lId: string) => {
       handleNavigate('hanzi', { bookId: 'b5', lessonId: lId, char: ch, hanziMode: 'lesson' });
+    },
+    [handleNavigate]
+  );
+
+  const handleVocabularyWriting = useCallback(
+    ({ char, bookId, lessonNumber }: CharacterTileEntry) => {
+      handleNavigate('hanzi', {
+        bookId,
+        lessonId: getCanonicalLessonId(bookId, lessonNumber),
+        char,
+        hanziMode: 'lesson',
+      });
     },
     [handleNavigate]
   );
@@ -1911,7 +1992,10 @@ export function App() {
               logs={logs}
               quizAttempts={quizAttempts}
               settings={settings}
-              onSelectBook={(nextBookId) => handleSwitchBook(nextBookId, { tab: 'dashboard' })}
+              onSelectBook={(nextBookId) => handleSwitchBook(nextBookId, {
+                tab: chooserOpenedFromPractice.current && chooserReturnScopeRef.current === ownerScope
+                  ? 'practice' : 'dashboard',
+              })}
               onOpenPlacement={handleOpenPlacement}
               onOpenSettings={handleOpenSettingsFromChooser}
               accountProfile={accountProfile}
@@ -1954,13 +2038,14 @@ export function App() {
               <FoundationLessonPage
                 bookId={activeBookId as Exclude<BookId, 'b5'>}
                 lessonNumber={parsedActiveLesson.lessonNumber}
-                initialMode={lessonMode === 'listen' ? 'listen' : 'reader'}
+                initialMode={lessonMode === 'parts' ? 'read' : lessonMode ?? 'words'}
                 records={records}
                 logs={logs}
                 quizAttempts={quizAttempts}
                 settings={settings}
                 onSelectLesson={handleFoundationLessonSelect}
                 onOpenInHanziLab={handleOpenInHanziLab}
+                onPracticeWriting={handleVocabularyWriting}
                 onModeChange={handleFoundationModeChange}
                 onOpenQuiz={handleOpenLessonQuiz}
                 onOpenDiagnostic={handleOpenDiagnosticForLesson}
@@ -1973,7 +2058,11 @@ export function App() {
               />
             ) : (
               <ReaderPage
+                key={JSON.stringify([readerOwnerScopeKey, learnerData.revision])}
+                ownerScopeKey={readerOwnerScopeKey}
+                learnerData={learnerData}
                 initialLessonId={lessonId}
+                preferParts={lessonMode === 'parts' || lessonMode === 'listen'}
                 records={records}
                 logs={logs}
                 prereqs={prereqs}
@@ -2000,12 +2089,14 @@ export function App() {
                 bookId={activeBookId as Exclude<BookId, 'b5'>}
                 lessonNumber={parsedActiveLesson.lessonNumber}
                 initialMode="write"
+                initialWritingChar={hanziChar}
                 records={records}
                 logs={logs}
                 quizAttempts={quizAttempts}
                 settings={settings}
                 onSelectLesson={handleFoundationLessonSelect}
                 onOpenInHanziLab={handleOpenInHanziLab}
+                onPracticeWriting={handleVocabularyWriting}
                 onModeChange={handleFoundationModeChange}
                 onOpenQuiz={handleOpenLessonQuiz}
                 onOpenDiagnostic={handleOpenDiagnosticForLesson}
@@ -2023,6 +2114,7 @@ export function App() {
                 initialMode={hanziMode}
                 initialContrastSubTab={hanziContrastSubTab}
                 records={records}
+                logs={logs}
                 prereqs={prereqs}
                 settings={settings}
                 zaojuEntries={activeZaojuEntries}
@@ -2032,9 +2124,27 @@ export function App() {
                   handleNavigate('workshop', { lessonId: lId, workshopTab: 'zaoju' })
                 }
                 onOpenQuiz={handleOpenReviewQuiz}
+                onPracticeWriting={handleVocabularyWriting}
                 onStateChange={handleHanziStateChange}
               />
             ))}
+
+          {activeTab === 'practice' && (
+            <PracticePage
+              key={activeBookId}
+              bookId={activeBookId}
+              lessonNumber={parsedActiveLesson.lessonNumber}
+              initialSkill={practiceSkill}
+              records={records}
+              quizAttempts={quizAttempts}
+              dueCount={reviewSummary.totalDueNow}
+              nowMs={clockNowMs}
+              settings={settings}
+              onNavigate={handleNavigate}
+              onPracticeWriting={handleVocabularyWriting}
+              onRefreshData={refreshData}
+            />
+          )}
 
           {activeTab === 'quiz' && (
             <QuizPage

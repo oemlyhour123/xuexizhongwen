@@ -13,7 +13,11 @@
  * CDN and the browser cache each (text, voice) clip after the first synthesis.
  */
 
-export const TTS_API_VERSION = '1';
+import { toAzureSapiPinyin, validateTtsPinyin } from '../src/lib/ttsPinyin.mjs';
+
+export { sanitizeTtsPinyin, toAzureSapiPinyin, TTS_MAX_PINYIN_LENGTH } from '../src/lib/ttsPinyin.mjs';
+
+export const TTS_API_VERSION = '2';
 export const TTS_MAX_TEXT_LENGTH = 180;
 export const TTS_MAX_AUDIO_BYTES = 4 * 1024 * 1024;
 /**
@@ -22,14 +26,15 @@ export const TTS_MAX_AUDIO_BYTES = 4 * 1024 * 1024;
  * returns a cacheable-safe 502 JSON error instead of a platform timeout.
  */
 export const TTS_SYNTHESIS_TIMEOUT_MS = 7500;
+/** Azure gets at most this long so Edge still has time within the shared deadline. */
+export const TTS_AZURE_CUTOFF_MS = 3500;
 
 export const TTS_VOICES = Object.freeze({
   female: 'zh-CN-XiaoxiaoNeural',
   male: 'zh-CN-YunxiNeural',
 });
 
-const TTS_QUERY_KEYS = new Set(['text', 'voice', 'v']);
-
+const TTS_QUERY_KEYS = new Set(['text', 'voice', 'v', 'pinyin']);
 export function sanitizeTtsText(raw) {
   if (typeof raw !== 'string') return '';
   return raw
@@ -82,7 +87,19 @@ export function parseTtsQuery(searchParams) {
   if (rawVoice !== 'female' && rawVoice !== 'male') {
     return { ok: false, status: 400, error: 'invalid_voice' };
   }
-  return { ok: true, text, voiceKey: rawVoice, voiceName: TTS_VOICES[rawVoice] };
+  let pinyin = null;
+  if (seen.has('pinyin')) {
+    pinyin = validateTtsPinyin(searchParams.get('pinyin'), text);
+    if (!pinyin) return { ok: false, status: 400, error: 'invalid_pinyin' };
+  }
+  return {
+    ok: true,
+    text,
+    voiceKey: rawVoice,
+    voiceName: TTS_VOICES[rawVoice],
+    pinyin,
+    expectedHanCount: (text.match(/\p{Script=Han}/gu) ?? []).length,
+  };
 }
 
 /** Read a fetch body while enforcing the audio size cap during streaming. */
@@ -126,14 +143,18 @@ async function readLimitedBody(res, maxBytes) {
   return buf;
 }
 
-async function synthesizeWithAzure(text, voiceName) {
+async function synthesizeWithAzure(text, voiceName, opts = {}) {
   const key = (process.env.AZURE_SPEECH_KEY ?? '').trim();
   const region = (process.env.AZURE_SPEECH_REGION ?? '').trim();
   if (!key || !region) return null;
-  const ssml = `<speak version="1.0" xml:lang="zh-CN"><voice xml:lang="zh-CN" name="${voiceName}">${escapeSsmlText(text)}</voice></speak>`;
+  const spoken = opts.phoneme
+    ? `<phoneme alphabet="sapi" ph="${escapeSsmlText(opts.phoneme)}">${escapeSsmlText(text)}</phoneme>`
+    : escapeSsmlText(text);
+  const ssml = `<speak version="1.0" xml:lang="zh-CN"><voice xml:lang="zh-CN" name="${voiceName}">${spoken}</voice></speak>`;
+  const timeoutMs = Math.max(100, Math.min(opts.timeoutMs ?? TTS_AZURE_CUTOFF_MS, TTS_AZURE_CUTOFF_MS));
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller
-    ? setTimeout(() => controller.abort(), TTS_SYNTHESIS_TIMEOUT_MS)
+    ? setTimeout(() => controller.abort(), timeoutMs)
     : null;
   try {
     const res = await fetch(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
@@ -156,14 +177,15 @@ async function synthesizeWithAzure(text, voiceName) {
   }
 }
 
-async function synthesizeWithEdge(text, voiceName) {
+async function synthesizeWithEdge(text, voiceName, timeoutMs = TTS_SYNTHESIS_TIMEOUT_MS) {
+  const budget = Math.max(100, Math.min(timeoutMs, TTS_SYNTHESIS_TIMEOUT_MS));
   const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
   // msedge-tts accepts its own connect/idle deadlines; the Promise timer below
   // additionally caps the total attempt (connect + metadata request + audio),
   // so a slow handshake can no longer outlive the serverless function limit.
   const tts = new MsEdgeTTS({
-    connectionTimeoutMs: TTS_SYNTHESIS_TIMEOUT_MS,
-    synthesisTimeoutMs: TTS_SYNTHESIS_TIMEOUT_MS,
+    connectionTimeoutMs: budget,
+    synthesisTimeoutMs: budget,
   });
   let audioStream = null;
   let metadataStream = null;
@@ -197,7 +219,7 @@ async function synthesizeWithEdge(text, voiceName) {
         if (err) reject(err);
         else resolve(value);
       };
-      timer = setTimeout(() => finish(new Error('tts_timeout')), TTS_SYNTHESIS_TIMEOUT_MS);
+      timer = setTimeout(() => finish(new Error('tts_timeout')), budget);
       tts
         .setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
           wordBoundaryEnabled: false,
@@ -234,12 +256,52 @@ async function synthesizeWithEdge(text, voiceName) {
   }
 }
 
-export async function synthesizeSpeech(text, voiceName) {
-  const azureAudio = await synthesizeWithAzure(text, voiceName);
-  if (azureAudio && azureAudio.length > 128) return azureAudio;
-  const edgeAudio = await synthesizeWithEdge(text, voiceName);
+/**
+ * Synthesizes speech and reports which engine actually produced the audio.
+ * One shared 7.5s deadline covers both providers; Azure is cut off at 3.5s so
+ * Edge always gets a chance. Azure errors fall back to Edge instead of failing.
+ */
+export async function synthesizeSpeechWithMeta(text, voiceName, opts = {}) {
+  const startedAt = Date.now();
+  const totalBudget = Math.max(100, opts.timeoutMs ?? TTS_SYNTHESIS_TIMEOUT_MS);
+  const deadline = startedAt + totalBudget;
+  const sapiPinyin = opts.pinyin ? toAzureSapiPinyin(opts.pinyin, text) : '';
+
+  let azureAudio = null;
+  const azureBudget = Math.min(TTS_AZURE_CUTOFF_MS, deadline - Date.now());
+  if (azureBudget > 30) {
+    try {
+      azureAudio = await synthesizeWithAzure(text, voiceName, {
+        phoneme: sapiPinyin || null,
+        timeoutMs: azureBudget,
+      });
+    } catch {
+      // Any Azure failure (network, HTTP error, timeout) falls back to Edge.
+      azureAudio = null;
+    }
+  }
+  if (azureAudio && azureAudio.length > 128) {
+    return {
+      audio: azureAudio,
+      provider: 'azure',
+      phonemeApplied: Boolean(sapiPinyin),
+    };
+  }
+
+  const edgeBudget = deadline - Date.now();
+  if (edgeBudget <= 30) throw new Error('tts_timeout');
+  const edgeAudio = await synthesizeWithEdge(text, voiceName, edgeBudget);
   if (!edgeAudio || edgeAudio.length < 128) throw new Error('empty_tts_audio');
-  return edgeAudio;
+  return {
+    audio: edgeAudio,
+    provider: 'edge',
+    phonemeApplied: false,
+  };
+}
+
+export async function synthesizeSpeech(text, voiceName, opts = {}) {
+  const { audio } = await synthesizeSpeechWithMeta(text, voiceName, opts);
+  return audio;
 }
 
 export default async function handler(req, res) {
@@ -266,12 +328,21 @@ export default async function handler(req, res) {
     return;
   }
   try {
-    const audio = await synthesizeSpeech(parsed.text, parsed.voiceName);
+    const result = await synthesizeSpeechWithMeta(parsed.text, parsed.voiceName, {
+      pinyin: parsed.pinyin,
+    });
+    // A valid pinyin hint that fell back to Edge was NOT phoneme-enforced, so
+    // never let a CDN/browser cache that potentially wrong-reading clip.
+    const cacheable = !(parsed.pinyin && !result.phonemeApplied);
     res.statusCode = 200;
     res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Content-Length', String(audio.length));
-    res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
-    res.end(audio);
+    res.setHeader('Content-Length', String(result.audio.length));
+    res.setHeader('X-TTS-Cacheable', cacheable ? '1' : '0');
+    res.setHeader(
+      'Cache-Control',
+      cacheable ? 'public, max-age=31536000, s-maxage=31536000, immutable' : 'no-store'
+    );
+    res.end(result.audio);
   } catch (err) {
     console.error('[api/tts] synthesis failed:', err?.message || err);
     res.statusCode = 502;

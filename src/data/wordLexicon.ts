@@ -41,6 +41,13 @@ export interface LexiconEntry {
 const HAN_RE = /\p{Script=Han}/u;
 const ALL_HAN_RE = /^\p{Script=Han}+$/u;
 
+/** Reject source labels and untranslated headwords when selecting a definition. */
+export function getVerifiedEnglishGloss(gloss: string | undefined, word: string): string | undefined {
+  const value = gloss?.trim();
+  if (!value || value === word || /^Books 1[–-]4 vocabulary\s*\(/i.test(value)) return undefined;
+  return value;
+}
+
 export function countHanzi(text: string): number {
   let count = 0;
   for (const ch of text) {
@@ -55,7 +62,8 @@ export function normalizeLexiconPinyin(raw: string, word: string): string {
   if (!clean) return '';
   const count = countHanzi(word);
   if (count <= 1) return clean.replace(/\s+/g, ' ');
-  if (/\s/.test(clean)) return clean.split(/\s+/).filter(Boolean).join(' ');
+  // Preserve erhua syllables such as 点儿 diǎnr / 一会儿 yí huìr as one unit.
+  if (clean.endsWith('r') && word.endsWith('儿')) return clean;
   const syllables = splitMarkedSyllables(clean, count);
   return syllables.length === count ? syllables.join(' ') : clean;
 }
@@ -119,7 +127,7 @@ function buildWordLexicon(): WordLexicon {
       pinyin: py || auto?.pinyin || word,
       tones: tones.length ? tones : auto?.tones ?? [5],
       pos: vocab.pos?.trim() || 'word',
-      en: vocab.gloss?.trim() || word,
+      en: getVerifiedEnglishGloss(vocab.gloss, word) ?? word,
       lexemeId: resolveLexemeId(word, vocab.id),
       source: 'book5-vocab',
     });
@@ -136,7 +144,7 @@ function buildWordLexicon(): WordLexicon {
         pinyin: normalizeLexiconPinyin(comp.pinyin?.trim() || auto?.pinyin || word, word),
         tones: comp.tones?.length ? [...comp.tones] : auto?.tones ?? [5],
         pos: 'compound',
-        en: comp.gloss?.trim() || word,
+        en: getVerifiedEnglishGloss(comp.gloss, word) ?? word,
         lexemeId: resolveLexemeId(word),
         source: 'book5-hanzi',
       });
@@ -160,7 +168,7 @@ function buildWordLexicon(): WordLexicon {
         pinyin: compoundSource && seed.pinyin ? seedPinyin : existing.pinyin || seedPinyin,
         tones: compoundSource && seed.tones?.length ? seedTones : existing.tones.length ? existing.tones : seedTones,
         pos: existing.pos && existing.pos !== 'compound' ? existing.pos : seed.pos,
-        en: existing.en && existing.en !== existing.word ? existing.en : seed.en,
+        en: getVerifiedEnglishGloss(existing.en, word) ?? getVerifiedEnglishGloss(seed.en, word) ?? word,
         km: existing.km ?? seed.km,
         contextNote: seed.contextNote ?? existing.contextNote,
         lexemeId: resolveLexemeId(word, existing.lexemeId ?? seed.lexemeId),
@@ -172,7 +180,7 @@ function buildWordLexicon(): WordLexicon {
         pinyin: seedPinyin,
         tones: seedTones,
         pos: seed.pos,
-        en: seed.en,
+        en: getVerifiedEnglishGloss(seed.en, word) ?? word,
         km: seed.km,
         contextNote: seed.contextNote,
         lexemeId: resolveLexemeId(word, seed.lexemeId),
@@ -191,7 +199,7 @@ function buildWordLexicon(): WordLexicon {
       pinyin: hanzi.pinyin?.trim() || auto?.pinyin || hanzi.char,
       tones: [hanzi.tone],
       pos: 'character',
-      en: hanzi.gloss?.trim() || hanzi.char,
+      en: getVerifiedEnglishGloss(hanzi.gloss, hanzi.char) ?? hanzi.char,
       lexemeId: resolveLexemeId(hanzi.char, getHanziLexemeId(hanzi)),
       source: 'book5-hanzi',
     });
@@ -208,7 +216,7 @@ function buildWordLexicon(): WordLexicon {
       pinyin: primaryPinyin,
       tones: [prereq.tone],
       pos: 'character',
-      en: prereq.gloss?.trim() || prereq.char,
+      en: getVerifiedEnglishGloss(prereq.gloss, prereq.char) ?? prereq.char,
       lexemeId: resolveCharacterLexemeId(prereq.char),
       source: 'book1-4',
     });
@@ -224,7 +232,7 @@ function buildWordLexicon(): WordLexicon {
       pinyin: auto.pinyin || word,
       tones: auto.tones,
       pos: 'word',
-      en: `Books 1–4 vocabulary (Book ${item.book}, Lesson ${item.lesson})`,
+      en: word,
       lexemeId: resolveLexemeId(word),
       source: 'book1-4',
     });

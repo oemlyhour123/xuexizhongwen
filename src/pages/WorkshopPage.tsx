@@ -1373,6 +1373,9 @@ export function WorkshopPage({
                         playMandarinAudio({
                           text: activeTargetWord,
                           voice: settings.voiceGender,
+                          ...(activePrompt?.pinyin ? { expectedPinyin: activePrompt.pinyin } : {}),
+                          preferNeural: true,
+                          strictCompleteWord: true,
                         })
                       }
                     >
@@ -2093,7 +2096,13 @@ export function WorkshopPage({
                             label={`Hear ${item.pinyin}`}
                             variant="quiet"
                             onClick={() =>
-                              playMandarinAudio({ text: item.answer, voice: settings.voiceGender })
+                              playMandarinAudio({
+                                text: item.answer,
+                                voice: settings.voiceGender,
+                                expectedPinyin: item.pinyin,
+                                preferNeural: true,
+                                strictCompleteWord: true,
+                              })
                             }
                           >
                             <Volume2 className="w-4 h-4" />
@@ -2265,6 +2274,9 @@ export function WorkshopPage({
                                   playMandarinAudio({
                                     text: item.target,
                                     voice: settings.voiceGender,
+                                    expectedPinyin: item.pinyin,
+                                    preferNeural: true,
+                                    strictCompleteWord: true,
                                   })
                                 }
                                 className="min-h-[44px] inline-flex items-center gap-1.5 px-2 text-sm font-pinyin text-[var(--jade-text)] cursor-pointer"

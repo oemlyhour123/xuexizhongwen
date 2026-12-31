@@ -303,7 +303,7 @@ export function OriginalReading({ book, lesson }: { book: number; lesson: number
           </span>
           <span className="or-toggle-text">
             <span className="or-toggle-title">
-              Original textbook
+              {expanded ? 'Close original textbook' : 'Open original textbook'}
               <span className={`or-badge or-badge--${phase}`}>{badge}</span>
             </span>
             <span className="or-toggle-subtitle">{subtitle}</span>

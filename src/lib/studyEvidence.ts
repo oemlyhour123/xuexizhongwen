@@ -1,8 +1,9 @@
 import type { BookId } from '../types/curriculum.ts';
 import type { PrereqKnowledgeStatus, PrereqStatusRecord, ZaojuEntry } from './db.ts';
 import type { ReviewLogEntry, StudyRecord } from './fsrs.ts';
-import { computeHanziMastery } from './hanziGuidedPractice.ts';
+import { computeHanziMastery, isHanziStageLog } from './hanziGuidedPractice.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
+import { getGuidedActivityLessonId, isGuidedSpeakingPass } from './studyActivity.ts';
 import {
   getFoundationListenCompleteKey,
   getFoundationReadCompleteKey,
@@ -127,6 +128,8 @@ function hasExactSpeakingLog(
   const prefix = `speak-${canonicalLessonId}-`;
   const indices = new Set<string>();
   for (const log of logs) {
+    if (isGuidedSpeakingPass(log, canonicalLessonId)) indices.add(log.lexemeId);
+    if (isHanziStageLog(log)) continue;
     if (log.lexemeId.startsWith(prefix)) {
       const suffix = log.lexemeId.slice(prefix.length);
       if (/^\d+$/.test(suffix)) {
@@ -198,6 +201,7 @@ export function computeLessonEvidence(input: LessonEvidenceInput): LessonEvidenc
   let explicitListenComplete = false;
 
   for (const log of logs) {
+    if (isHanziStageLog(log)) continue;
     if (log.strand !== 'input' && log.strand !== 'fluency') continue;
     if (log.lexemeId === listenKey) {
       explicitListenComplete = true;
@@ -257,7 +261,11 @@ export function computeLessonEvidence(input: LessonEvidenceInput): LessonEvidenc
   for (const id of writableIds) {
     const rec = recordMap.get(id);
     if (!rec) continue;
-    if ((rec.writingFsrsCard?.reps ?? 0) > 0 || Boolean(rec.lastWrittenAt)) {
+    if (
+      (rec.writingFsrsCard?.reps ?? 0) > 0 ||
+      Boolean(rec.lastWrittenAt) ||
+      Boolean(rec.hanziDrill?.recallAt)
+    ) {
       writtenCount += 1;
     }
     if (computeHanziMastery(rec).tier === 'mastered') {
@@ -481,6 +489,9 @@ export function hasBookMeaningfulActivity(bookId: BookId, data: BookActivityData
   }
 
   for (const log of data.logs ?? []) {
+    if (isHanziStageLog(log)) continue;
+    const guidedLesson = getGuidedActivityLessonId(log);
+    if (guidedLesson && parseCanonicalLessonId(guidedLesson, 'b5').bookId === bookId) return true;
     const readMatch = /^read-complete-(b[1-5]-lesson-\d+|lesson-\d+)$/i.exec(log.lexemeId);
     if (readMatch && parseCanonicalLessonId(readMatch[1], 'b5').bookId === bookId) {
       return true;

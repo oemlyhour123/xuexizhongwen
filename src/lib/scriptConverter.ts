@@ -187,6 +187,33 @@ export function toTraditional(text: string): string {
   return out;
 }
 
+const SIMPLIFIED_PHRASES = PHRASE_OVERRIDE_ENTRIES.filter(([simplified, traditional]) => simplified !== traditional);
+const SIMPLIFIED_CHARS = new Map([...CHAR_MAP].map(([simplified, traditional]) => [traditional, simplified]));
+for (const [traditional, simplified] of [
+  ['遊', '游'], ['裡', '里'], ['裏', '里'], ['幹', '干'], ['乾', '干'],
+  ['隻', '只'], ['麵', '面'], ['後', '后'], ['錶', '表'], ['發', '发'],
+  ['髮', '发'], ['沖', '冲'], ['雲', '云'], ['麼', '么'],
+]) {
+  SIMPLIFIED_CHARS.set(traditional, simplified);
+}
+
+/** Convert recognized Traditional forms into the existing Simplified vocabulary. */
+export function toSimplified(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    const phrase = SIMPLIFIED_PHRASES.find(([, traditional]) => text.startsWith(traditional, i));
+    if (phrase) {
+      out += phrase[0];
+      i += phrase[1].length;
+      continue;
+    }
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    out += SIMPLIFIED_CHARS.get(ch) ?? ch;
+    i += ch.length;
+  }
+  return out;
+}
+
 export function formatScript(text: string, mode: ScriptMode): string {
   return mode === 'traditional' ? toTraditional(text) : text;
 }

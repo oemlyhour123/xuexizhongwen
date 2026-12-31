@@ -70,6 +70,19 @@ function validateFsrsCard(card: unknown, label: string): void {
   }
 }
 
+const HANZI_DRILL_FIELDS = ['traceAt', 'ghostAt', 'recallAt', 'masteredAt', 'knownPromotedAt'] as const;
+
+/** Optional per-record Hanzi Lab drill stamps; every present field must be a valid timestamp. */
+export function isValidHanziDrillProgress(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (!isPlainObject(value)) return false;
+  for (const field of HANZI_DRILL_FIELDS) {
+    const stamp = value[field];
+    if (stamp !== undefined && stamp !== null && !isValidDateLike(stamp)) return false;
+  }
+  return true;
+}
+
 export function sanitizeNumericSettings<T extends Record<string, unknown>>(partial: T): T {
   const copy: Record<string, unknown> = { ...partial };
   if ('newPerDay' in copy) {
@@ -161,6 +174,9 @@ export function validateBackupPayload(raw: unknown): ValidatedBackup {
     validateFsrsCard(rec.fsrsCard, `studyRecords[${i}].fsrsCard`);
     if (rec.writingFsrsCard !== undefined && rec.writingFsrsCard !== null) {
       validateFsrsCard(rec.writingFsrsCard, `studyRecords[${i}].writingFsrsCard`);
+    }
+    if (rec.hanziDrill !== undefined && !isValidHanziDrillProgress(rec.hanziDrill)) {
+      throw new Error(`Invalid backup: studyRecords[${i}].hanziDrill is invalid.`);
     }
     if (typeof rec.skillStage !== 'string' || !VALID_SKILL_STAGES.has(rec.skillStage)) {
       throw new Error(`Invalid backup: studyRecords[${i}].skillStage is invalid.`);

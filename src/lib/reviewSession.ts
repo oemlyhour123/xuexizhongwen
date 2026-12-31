@@ -1,5 +1,9 @@
 import {
   buildUnifiedQueue,
+  getTrackRevisionFingerprint,
+  Rating,
+  type Grade,
+  type TrackRevisionFingerprint,
   isSameLocalDay,
   reviveFsrsCard,
   State,
@@ -14,6 +18,7 @@ export interface SessionPlanItem {
   key: string;
   lexemeId: string;
   track: ReviewTrack;
+  expectedFingerprint?: TrackRevisionFingerprint;
 }
 
 export interface RequeuedSessionItem {
@@ -39,6 +44,15 @@ export interface SessionProgress {
   total: number;
   nextDueAt: number | null;
 }
+
+/**
+ * Lifecycle of a materialized review session:
+ * - `initial-empty`: created with no eligible cards (safe to rebuild automatically)
+ * - `active`: has at least one ready item
+ * - `waiting`: all remaining items are requeued for later today
+ * - `finished`: every planned item was completed and nothing is requeued
+ */
+export type ReviewSessionLifecycle = 'initial-empty' | 'active' | 'waiting' | 'finished';
 
 export function makeSessionItemKey(lexemeId: string, track: ReviewTrack): string {
   return `${lexemeId}::${track}`;
@@ -91,6 +105,7 @@ export function createReviewSession(
       key: makeSessionItemKey(entry.record.lexemeId, entry.track),
       lexemeId: entry.record.lexemeId,
       track: entry.track,
+      expectedFingerprint: getTrackRevisionFingerprint(entry.record, entry.track),
     }));
     nextDueAt = minTimestamp([
       parseIsoMs(unified.recognitionQueue.nextDueAt),
@@ -101,6 +116,7 @@ export function createReviewSession(
       key: makeSessionItemKey(rec.lexemeId, 'recognition'),
       lexemeId: rec.lexemeId,
       track: 'recognition',
+      expectedFingerprint: getTrackRevisionFingerprint(rec, 'recognition'),
     }));
     nextDueAt = parseIsoMs(unified.recognitionQueue.nextDueAt);
   } else {
@@ -108,6 +124,7 @@ export function createReviewSession(
       key: makeSessionItemKey(rec.lexemeId, 'writing'),
       lexemeId: rec.lexemeId,
       track: 'writing',
+      expectedFingerprint: getTrackRevisionFingerprint(rec, 'writing'),
     }));
     nextDueAt = parseIsoMs(unified.writingQueue.nextDueAt);
   }
@@ -131,26 +148,38 @@ export function syncSessionWithTime(
   session: ReviewSessionState,
   recordMap: ReadonlyMap<string, StudyRecord>,
   now: Date = new Date(),
-  isPlayable?: (lexemeId: string) => boolean
+  isPlayable?: (lexemeId: string) => boolean,
+  pinnedKey?: string | null
 ): ReviewSessionState {
   const nowMs = now.getTime();
   const validItem = (item: SessionPlanItem): boolean => {
     const rec = recordMap.get(item.lexemeId);
     if (!rec || rec.quarantined) return false;
     if (isPlayable && !isPlayable(item.lexemeId)) return false;
-    return true;
+    return item.expectedFingerprint === undefined ||
+      item.expectedFingerprint === getTrackRevisionFingerprint(rec, item.track);
   };
 
+  const validPlanned = session.items.filter(validItem);
+  const plannedKeys = new Set(validPlanned.map((item) => item.key));
   const promoted: SessionPlanItem[] = [];
   const stillWaiting: RequeuedSessionItem[] = [];
   const existingKeys = new Set<string>();
 
   for (const req of session.requeued) {
     if (!validItem(req.item)) continue;
+    // The card currently on screen must never be displaced by a due requeue.
+    if (pinnedKey && req.item.key === pinnedKey && plannedKeys.has(req.item.key)) {
+      stillWaiting.push(req);
+      continue;
+    }
     if (req.dueAt <= nowMs) {
-      if (!existingKeys.has(req.item.key)) {
+      if (!existingKeys.has(req.item.key) && !plannedKeys.has(req.item.key)) {
         existingKeys.add(req.item.key);
         promoted.push(req.item);
+      } else if (!existingKeys.has(req.item.key) && (!pinnedKey || req.item.key !== pinnedKey)) {
+        // Requeued item also present in the planned list: keep its planned position/pin.
+        stillWaiting.push(req);
       }
     } else {
       stillWaiting.push(req);
@@ -158,14 +187,25 @@ export function syncSessionWithTime(
   }
 
   const remainingItems: SessionPlanItem[] = [];
-  for (const item of session.items) {
-    if (!validItem(item)) continue;
+  for (const item of validPlanned) {
     if (existingKeys.has(item.key)) continue;
     existingKeys.add(item.key);
     remainingItems.push(item);
   }
 
-  const nextItems = [...promoted, ...remainingItems];
+  let nextItems: SessionPlanItem[];
+  if (pinnedKey) {
+    const pinnedItem = remainingItems.find((item) => item.key === pinnedKey);
+    if (pinnedItem) {
+      const others = remainingItems.filter((item) => item.key !== pinnedKey);
+      // Keep the displayed/pinned card at index 0; promoted due requeues follow it.
+      nextItems = [pinnedItem, ...promoted, ...others];
+    } else {
+      nextItems = [...promoted, ...remainingItems];
+    }
+  } else {
+    nextItems = [...promoted, ...remainingItems];
+  }
   const nextDueAt = minTimestamp(stillWaiting.map((r) => r.dueAt));
 
   return {
@@ -178,13 +218,14 @@ export function syncSessionWithTime(
 
 /**
  * Advances a materialized session after grading one item.
- * If the resulting card stays in same-day Learning/Relearning (e.g. Again -> 1m step),
+ * If an Again grade leaves the card in same-day Learning/Relearning,
  * it is scheduled in `requeued` so it re-enters when `due <= now` without inflating `initialTotal`.
  */
 export function advanceReviewSession(
   session: ReviewSessionState,
   gradedItem: SessionPlanItem,
   updatedRecord: StudyRecord,
+  grade: Grade,
   now: Date = new Date()
 ): ReviewSessionState {
   const nextItems = session.items.filter((i) => i.key !== gradedItem.key);
@@ -203,12 +244,16 @@ export function advanceReviewSession(
     isSameLocalDay(trackCard.due, now);
 
   let nextCompleted = session.completedKeys;
-  if (isSameDayLearning && trackCard) {
+  if (grade === Rating.Again && isSameDayLearning && trackCard) {
+    const item = {
+      ...gradedItem,
+      expectedFingerprint: getTrackRevisionFingerprint(updatedRecord, gradedItem.track),
+    };
     const dueAt = trackCard.due.getTime();
     if (dueAt <= now.getTime()) {
-      nextItems.push(gradedItem);
+      nextItems.push(item);
     } else {
-      nextRequeued.push({ item: gradedItem, dueAt });
+      nextRequeued.push({ item, dueAt });
       nextRequeued.sort((a, b) => a.dueAt - b.dueAt);
     }
   } else if (!nextCompleted.includes(gradedItem.key)) {
@@ -230,9 +275,10 @@ export function getCurrentSessionItem(
   session: ReviewSessionState,
   recordMap: ReadonlyMap<string, StudyRecord>,
   now: Date = new Date(),
-  isPlayable?: (lexemeId: string) => boolean
+  isPlayable?: (lexemeId: string) => boolean,
+  pinnedKey?: string | null
 ): { item: SessionPlanItem; record: StudyRecord } | null {
-  const synced = syncSessionWithTime(session, recordMap, now, isPlayable);
+  const synced = syncSessionWithTime(session, recordMap, now, isPlayable, pinnedKey);
   for (const item of synced.items) {
     const record = recordMap.get(item.lexemeId);
     if (record && !record.quarantined && (!isPlayable || isPlayable(item.lexemeId))) {
@@ -240,6 +286,25 @@ export function getCurrentSessionItem(
     }
   }
   return null;
+}
+
+/**
+ * Classifies the session so the UI can distinguish an empty initial plan
+ * (auto-rebuild allowed) from a completed session (must stay finished until the
+ * learner explicitly starts the next batch or the local day changes).
+ */
+export function getReviewSessionLifecycle(
+  session: ReviewSessionState,
+  recordMap: ReadonlyMap<string, StudyRecord>,
+  now: Date = new Date(),
+  isPlayable?: (lexemeId: string) => boolean,
+  pinnedKey?: string | null
+): ReviewSessionLifecycle {
+  if (session.initialTotal === 0) return 'initial-empty';
+  const synced = syncSessionWithTime(session, recordMap, now, isPlayable, pinnedKey);
+  if (synced.items.length > 0) return 'active';
+  if (synced.requeued.length > 0) return 'waiting';
+  return 'finished';
 }
 
 export function getSessionProgress(session: ReviewSessionState): SessionProgress {

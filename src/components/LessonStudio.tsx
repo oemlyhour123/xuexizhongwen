@@ -3,9 +3,11 @@ import {
   ArrowRight,
   Award,
   BookOpen,
+  BookOpenText,
   Check,
   Headphones,
   ListChecks,
+  Mic,
   PenLine,
   Plus,
   Volume2,
@@ -14,6 +16,7 @@ import { pinyin } from 'pinyin-pro';
 import { ALL_LESSONS, LEXEME_MAP, PREREQS_CATALOG, resolveCharacterLexemeId } from '../data/curriculum.ts';
 import {
   getBookIdFromNumber,
+  getBookNumberFromId,
   ZHONGWEN_BOOK_VOLUMES,
   type ZhongwenBookNumber,
 } from '../data/bookCatalog.ts';
@@ -28,12 +31,16 @@ import {
   db,
   enrollLessonIntoFsrs,
   logStudyActivity,
+  recordHanziDrillStage,
+  recordVocabularyPractice,
   recordStrokePracticeResult,
   type AppSettings,
 } from '../lib/db.ts';
 import { createInitialRecord, type ReviewLogEntry, type StudyRecord } from '../lib/fsrs.ts';
 import { computeHanziMastery } from '../lib/hanziGuidedPractice.ts';
+import { getLessonVocabulary, type CharacterTileEntry } from '../lib/lessonVocabulary.ts';
 import type { QuizAttemptRecord } from '../lib/quizEngine.ts';
+import { buildFoundationReadingParts, loadLastReaderPart, saveLastReaderPart } from '../lib/readerParts.ts';
 import { formatScript } from '../lib/scriptConverter.ts';
 import {
   getCanonicalQuizId,
@@ -46,17 +53,22 @@ import { BookCoverImage } from './BookCoverImage.tsx';
 import { OriginalReading } from './OriginalReading.tsx';
 import { SealStamp } from './SealStamp.tsx';
 import { StrokeQuizCanvas, type StrokeQuizSummary } from './StrokeQuizCanvas.tsx';
+import { GuidedPracticeModal } from './study/GuidedPracticeModal.tsx';
 import { InteractiveSentence } from './study/InteractiveSentence.tsx';
-import { Button, InlineNotice } from './ui/index.ts';
+import { LessonVocabularyGrid } from './study/LessonVocabularyGrid.tsx';
+import { SpeakingPractice } from './study/SpeakingPractice.tsx';
+import { Button, InlineNotice, SegmentedControl } from './ui/index.ts';
 import './LessonStudio.css';
 
-export type LessonStudioMode = 'reader' | 'write' | 'listen' | 'quiz';
+export type LessonStudioMode = 'read' | 'reader' | 'write' | 'listen' | 'speak' | 'quiz' | 'words';
 
 const MODES: readonly { id: LessonStudioMode; label: string; icon: typeof BookOpen }[] = [
-  { id: 'reader', label: 'Reader', icon: BookOpen },
+  { id: 'read', label: 'Listen & Read', icon: BookOpen },
   { id: 'write', label: 'Write', icon: PenLine },
   { id: 'listen', label: 'Listen', icon: Headphones },
-  { id: 'quiz', label: 'Quick check', icon: ListChecks },
+  { id: 'quiz', label: 'Quick Check', icon: ListChecks },
+  { id: 'words', label: 'Words & Hanzi', icon: BookOpenText },
+  { id: 'speak', label: 'Speak Aloud', icon: Mic },
 ];
 
 interface StudioWord {
@@ -78,6 +90,7 @@ export interface LessonStudioProps {
   book?: ZhongwenBookNumber;
   lessonNumber?: number;
   initialMode?: LessonStudioMode;
+  initialWritingChar?: string;
   hideSelectors?: boolean;
   theme?: 'light' | 'dark' | 'system';
   settings: AppSettings;
@@ -89,6 +102,7 @@ export interface LessonStudioProps {
   onEnrollLesson?: (lessonId: string) => Promise<number | void> | void;
   onOpenReader?: (lessonId: string) => void;
   onOpenInHanziLab?: (char: string, lessonId: string) => void;
+  onPracticeWriting?: (entry: CharacterTileEntry) => void;
   onOpenQuiz?: (quizId: string) => void;
 }
 
@@ -189,7 +203,7 @@ async function recordAssistedWritingPractice(lexemeId: string): Promise<void> {
 
 function modeToIndex(mode?: LessonStudioMode): number {
   if (!mode) return -1;
-  return MODES.findIndex((item) => item.id === mode);
+  return MODES.findIndex((item) => item.id === (mode === 'reader' ? 'read' : mode));
 }
 
 /**
@@ -200,6 +214,7 @@ export function LessonStudio({
   book: controlledBook,
   lessonNumber: controlledLesson,
   initialMode,
+  initialWritingChar,
   hideSelectors = false,
   settings,
   records = [],
@@ -210,12 +225,14 @@ export function LessonStudio({
   onEnrollLesson,
   onOpenReader,
   onOpenInHanziLab,
+  onPracticeWriting,
   onOpenQuiz,
 }: LessonStudioProps) {
   const [internalBook, setInternalBook] = useState<ZhongwenBookNumber>(controlledBook ?? 1);
   const [internalLesson, setInternalLesson] = useState<number>(controlledLesson ?? 1);
+  const [localWritingChar, setLocalWritingChar] = useState<string>();
   const [activeModeIndex, setActiveModeIndex] = useState<number>(() =>
-    hideSelectors ? Math.max(0, modeToIndex(initialMode)) : modeToIndex(initialMode)
+    hideSelectors ? modeToIndex(initialMode ?? ((controlledBook ?? 1) < 5 ? 'words' : 'read')) : modeToIndex(initialMode)
   );
 
   useEffect(() => {
@@ -236,6 +253,10 @@ export function LessonStudio({
   const n = controlledLesson ?? internalLesson;
   const data = useMemo(() => buildLessonData(b, n), [b, n]);
   const theme = settings.theme;
+  const mode = MODES[activeModeIndex]?.id;
+  const foundation = b < 5;
+  const modeTabs = foundation ? ['words', 'read', 'speak', 'quiz'] : ['read', 'write', 'listen', 'quiz'];
+  const writingChar = mode === 'write' ? initialWritingChar ?? localWritingChar : undefined;
 
   const selectMode = (idx: number) => {
     setActiveModeIndex(idx);
@@ -307,10 +328,12 @@ export function LessonStudio({
         </>
       )}
 
-      <div className="ls-tabs" role="tablist" aria-label="Lesson practice modes">
-        {MODES.map((item, i) => {
+      <div className="ls-tabs" data-foundation={b < 5} role="tablist" aria-label="Lesson practice modes">
+        {modeTabs.map((id) => {
+          const i = modeToIndex(id as LessonStudioMode);
+          const item = MODES[i];
           const Icon = item.icon;
-          const isSelected = activeModeIndex === i;
+          const isSelected = activeModeIndex === i || (foundation && mode === 'listen' && id === 'read');
           return (
             <button
               key={item.id}
@@ -321,18 +344,57 @@ export function LessonStudio({
               onClick={() => selectMode(i)}
             >
               <Icon size={18} aria-hidden="true" />
-              {item.label}
+              {!foundation && id === 'read' ? 'Reader' : item.label}
             </button>
           );
         })}
       </div>
 
-      {activeModeIndex >= 0 && (
+      {foundation && (mode === 'read' || mode === 'listen') && (
+        <SegmentedControl ariaLabel="Listen and read practice" semantics="radiogroup" value={mode}
+          onChange={(next) => selectMode(modeToIndex(next))}
+          options={[{ id: 'read', label: 'Read' }, { id: 'listen', label: 'Listening drill' }]} />
+      )}
+
+      {mode === 'words' && foundation ? (
+        <>
+        <LessonVocabularyGrid
+          key={data.lessonId}
+          bookId={data.bookId}
+          lessonNumber={n}
+          records={records}
+          scriptMode={settings.scriptMode}
+          voice={settings.voiceGender}
+          onRefreshData={onRefreshData}
+          onPracticeWriting={(entry) => {
+            if (onPracticeWriting) {
+              onPracticeWriting(entry);
+              return;
+            }
+            setInternalBook(getBookNumberFromId(entry.bookId));
+            setInternalLesson(entry.lessonNumber);
+            setLocalWritingChar(entry.char);
+            selectMode(modeToIndex('write'));
+          }}
+        />
+          <div className="flex justify-end">
+            <Button variant="primary" onClick={() => selectMode(modeToIndex('read'))}
+              trailingIcon={<ArrowRight className="size-4" aria-hidden="true" />}>Continue to Listen & Read</Button>
+          </div>
+        </>
+      ) : mode === 'speak' && foundation ? (
+        <FoundationSpeaking key={data.lessonId} data={data} settings={settings} onRefreshData={onRefreshData}
+          onFinish={() => selectMode(modeToIndex('quiz'))} />
+      ) : mode === 'quiz' && foundation ? (
+        <FoundationQuickCheck key={data.lessonId} data={data} lessonNumber={n} settings={settings}
+          onOpenQuiz={onOpenQuiz} onRefreshData={onRefreshData} />
+      ) : mode && mode !== 'words' && mode !== 'speak' && (
         <Practice
-          key={[b, n, activeModeIndex].join('-')}
+          key={[b, n, activeModeIndex, writingChar].join('-')}
           b={b}
           n={n}
           m={activeModeIndex}
+          initialWritingChar={writingChar}
           lessonId={data.lessonId}
           data={data}
           theme={theme}
@@ -350,7 +412,78 @@ export function LessonStudio({
           close={() => setActiveModeIndex(-1)}
         />
       )}
+      {foundation && mode && <OriginalReading key={data.lessonId} book={b} lesson={n} />}
     </section>
+  );
+}
+
+function FoundationSpeaking({ data, settings, onFinish, onRefreshData }: {
+  data: ReturnType<typeof buildLessonData>;
+  settings: AppSettings;
+  onFinish: () => void;
+  onRefreshData?: () => void | Promise<void>;
+}) {
+  const [index, setIndex] = useState(0);
+  const prompts = data.ctx.keySentence ? [{
+    text: data.ctx.keySentence,
+    pinyin: pinyin(data.ctx.keySentence),
+    translation: data.ctx.keySentenceEn,
+  }] : data.words.map((word) => ({ text: word.char, pinyin: word.pinyin, translation: word.gloss }));
+  const prompt = prompts[index];
+  const next = () => {
+    if (index + 1 < prompts.length) setIndex(index + 1);
+    else onFinish();
+  };
+  return prompt && (
+    <div className="space-y-3">
+      {prompts.length > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-[var(--ink-muted)]" aria-live="polite">Character {index + 1} of {prompts.length}</p>
+          <Button variant="quiet" size="sm" disabled={index === 0} onClick={() => setIndex(index - 1)}>Previous character</Button>
+        </div>
+      )}
+      <SpeakingPractice key={index} targetZh={prompt.text} targetPinyin={prompt.pinyin} translation={prompt.translation}
+        scriptMode={settings.scriptMode} voice={settings.voiceGender} lessonId={data.lessonId}
+        onContinue={next} onSkip={next} onRefreshData={onRefreshData} />
+    </div>
+  );
+}
+
+function FoundationQuickCheck({ data, lessonNumber, settings, onOpenQuiz, onRefreshData }: {
+  data: ReturnType<typeof buildLessonData>;
+  lessonNumber: number;
+  settings: AppSettings;
+  onOpenQuiz?: (quizId: string) => void;
+  onRefreshData?: () => void | Promise<void>;
+}) {
+  const [sessionId, setSessionId] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const scope = getLessonVocabulary(data.bookId, lessonNumber);
+  return (
+    <div className="ls-body space-y-4">
+      <h2 className="font-songti text-xl font-semibold text-[var(--ink)]">Check your lesson words</h2>
+      <div className="flex flex-wrap gap-2">
+        {scope && <Button variant="primary" onClick={() => {
+          setSessionId((previous) => previous + 1);
+          setSaveFailed(false);
+          setOpen(true);
+        }}>Start quick check</Button>}
+        {onOpenQuiz && <Button variant="secondary" onClick={() => onOpenQuiz(data.canonicalQuizId)}>
+          Take official Lesson {lessonNumber} quiz
+        </Button>}
+      </div>
+      {saveFailed && <p role="status" className="text-sm text-[var(--danger-text)]">Couldn’t save this round. Practice again to retry.</p>}
+      {scope && (
+        <GuidedPracticeModal scope={scope} open={open} sessionId={sessionId}
+          scriptMode={settings.scriptMode} voice={settings.voiceGender} onClose={() => setOpen(false)}
+          onComplete={() => {
+            void recordVocabularyPractice(data.lessonId)
+              .then(() => onRefreshData?.())
+              .catch(() => setSaveFailed(true));
+          }} />
+      )}
+    </div>
   );
 }
 
@@ -358,6 +491,7 @@ function Practice({
   b,
   n,
   m,
+  initialWritingChar,
   lessonId,
   data,
   theme,
@@ -377,6 +511,7 @@ function Practice({
   b: ZhongwenBookNumber;
   n: number;
   m: number;
+  initialWritingChar?: string;
   lessonId: string;
   data: ReturnType<typeof buildLessonData>;
   theme: 'light' | 'dark' | 'system';
@@ -394,12 +529,16 @@ function Practice({
   close: () => void;
 }) {
   const { words, lines, ctx, bookId, canonicalQuizId } = data;
-  const [i, index] = useState(0);
+  const [i, index] = useState(() => Math.max(0, words.findIndex((word) => word.char === initialWritingChar)));
   const [py, toggle] = useState(true);
   const [en, translate] = useState(false);
   const [msg, status] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [writeMode, setWriteMode] = useState<'guided' | 'recall'>('guided');
+  const [writeMode, setWriteMode] = useState<'guided' | 'ghost' | 'recall'>('guided');
+  const [readingPart, setReadingPart] = useState(() => {
+    const saved = loadLastReaderPart(lessonId, 'main');
+    return saved && /^foundation-[1-9]\d*$/.test(saved) ? Number(saved.slice('foundation-'.length)) : 0;
+  });
   const [recallOccurrence, setRecallOccurrence] = useState(0);
   const [savingRead, setSavingRead] = useState(false);
   const [savingWrite, setSavingWrite] = useState(false);
@@ -477,8 +616,24 @@ function Practice({
 
   const q = round[i];
   const w = words[i] ?? words[0];
+  const readingParts = useMemo(() => b < 5 ? buildFoundationReadingParts(ctx.keySentence, words) : [], [b, ctx.keySentence, words]);
+  const currentPart = Math.min(readingPart, readingParts.length - 1);
+  const part = readingParts[currentPart];
+  const finalPart = b === 5 || currentPart === readingParts.length - 1;
+  const currentLines = b === 5 ? lines : part?.text ? [{
+    ...lines[0],
+    text: part.text,
+    py: pinyin(part.text),
+    en: part.text === ctx.keySentence ? lines[0].en : '',
+  }] : [];
+  const currentWords = b === 5 ? words : part?.words ?? [];
+  const selectReadingPart = (next: number) => {
+    stopAllAudio();
+    setReadingPart(next);
+    saveLastReaderPart(lessonId, 'main', readingParts[next].id);
+  };
 
-  const recallAutoplayEnabled = isLessonStudioRecallActive(m, writeMode, Boolean(w));
+  const recallAutoplayEnabled = isLessonStudioRecallActive(m, writeMode === 'ghost' ? 'guided' : writeMode, Boolean(w));
   const recallOccurrenceKey =
     recallAutoplayEnabled && w ? `${lessonId}::${i}::${w.char}::${recallOccurrence}` : null;
 
@@ -498,6 +653,8 @@ function Practice({
         }),
         expectedPinyin: w.pinyin,
         voice: settings.voiceGender,
+        preferNeural: true,
+        strictCompleteWord: true,
         silentOnAutoplayBlock: true,
         onAutoplayBlocked: onBlocked,
       });
@@ -517,6 +674,8 @@ function Practice({
       }),
       expectedPinyin: w.pinyin,
       voice: settings.voiceGender,
+      preferNeural: true,
+      strictCompleteWord: true,
       onError: (code, s) => {
         if (code !== 'interrupted') setErrorMsg(s);
       },
@@ -548,6 +707,8 @@ function Practice({
         expectedPinyin: matchedWord?.pinyin,
       }),
       expectedPinyin: matchedWord?.pinyin,
+      preferNeural: true,
+      strictCompleteWord: Boolean(matchedWord),
       rate,
       onStart: () => listen(true),
       onError: (code, s) => {
@@ -594,7 +755,7 @@ function Practice({
     }
 
     const isAssisted =
-      writeMode === 'guided' || Boolean(summary.assisted) || (summary.hintsUsed ?? 0) > 0;
+      writeMode !== 'recall' || Boolean(summary.assisted) || (summary.hintsUsed ?? 0) > 0;
 
     savedAttemptTokensRef.current.add(scopeToken);
     setSavingWrite(true);
@@ -602,14 +763,24 @@ function Practice({
     status('');
 
     try {
-      if (isAssisted) {
+      if (b < 5 && writeMode !== 'recall') {
+        const stage = writeMode === 'guided' ? 'trace' : 'ghost';
+        await recordHanziDrillStage({ lexemeId, stage });
+        if (mountedRef.current && attemptScopeRef.current === scopeToken) {
+          status(stage === 'trace' ? 'Trace saved. Try again with the faint guide.' : 'Ghost saved. Now write from memory.');
+          setWriteMode(stage === 'trace' ? 'ghost' : 'recall');
+        }
+      } else if (isAssisted) {
         await recordAssistedWritingPractice(lexemeId);
         await onRefreshData?.();
         if (mountedRef.current && attemptScopeRef.current === scopeToken) {
           status(`Saved assisted practice for ${w.char} (已练).`);
         }
       } else {
-        const res = await recordStrokePracticeResult(
+        const res = b < 5 ? await recordHanziDrillStage({
+          lexemeId, stage: 'recall', desiredRetention: settings.desiredRetention,
+          strokeResult: { mistakes: summary.totalMistakes, charCount: summary.chars.length, hintsUsed: summary.hintsUsed },
+        }) : await recordStrokePracticeResult(
           lexemeId,
           summary.totalMistakes,
           Math.max(1, summary.chars.length),
@@ -735,7 +906,6 @@ function Practice({
       {/* Mode 0: Reader */}
       {m === 0 && (
         <>
-          {b < 5 && <OriginalReading book={b} lesson={n} />}
           <div className="ls-row">
             <div className="flex items-center gap-2">
               <small>{sectionLabel}</small>
@@ -764,7 +934,17 @@ function Practice({
             </p>
           )}
 
-          {lines.map((l, j) => (
+          {readingParts.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-[var(--ink-muted)]" aria-live="polite">Part {currentPart + 1} of {readingParts.length}</p>
+              <div className="flex gap-2">
+                <Button variant="quiet" className="min-h-[44px]" disabled={currentPart === 0} onClick={() => selectReadingPart(currentPart - 1)}>Previous</Button>
+                <Button variant="secondary" className="min-h-[44px]" disabled={finalPart} onClick={() => selectReadingPart(currentPart + 1)}>Next part</Button>
+              </div>
+            </div>
+          )}
+
+          {currentLines.map((l, j) => (
             <div className="ls-line" key={j}>
               <InteractiveSentence
                 sentence={l.text}
@@ -788,9 +968,13 @@ function Practice({
             </div>
           ))}
 
-          {words.length > 0 && (
+          {en && lines[0] && readingParts.filter(({ text }) => text).length > 1 && (
+            <p className="text-sm text-[var(--ink-muted)]">{lines[0].en}</p>
+          )}
+
+          {currentWords.length > 0 && (
             <div className="ls-words">
-              {words.map((x) => (
+              {currentWords.map((x) => (
                 <button
                   key={x.char}
                   type="button"
@@ -808,7 +992,7 @@ function Practice({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
-            <Button
+            {finalPart && <Button
               variant={isReadPersisted ? 'secondary' : 'primary'}
               size="sm"
               busy={savingRead}
@@ -817,7 +1001,7 @@ function Practice({
               onClick={() => void handleMarkLessonRead()}
             >
               {isReadPersisted ? 'Lesson marked read' : 'Mark lesson read'}
-            </Button>
+            </Button>}
 
             <div className="flex flex-wrap items-center gap-2">
               {b === 5 && onOpenReader && (
@@ -843,9 +1027,9 @@ function Practice({
                 variant="secondary"
                 size="sm"
                 trailingIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
-                onClick={() => onSelectMode(1)}
+                onClick={() => onSelectMode(modeToIndex(b < 5 ? 'speak' : 'write'))}
               >
-                Continue to writing
+                {b < 5 ? 'Continue to Speak Aloud' : 'Continue to writing'}
               </Button>
             </div>
           </div>
@@ -862,6 +1046,7 @@ function Practice({
                   type="button"
                   onClick={() => {
                     setRecallOccurrence((c) => c + 1);
+                    if (b < 5) setWriteMode('guided');
                     index((i + words.length - 1) % words.length);
                   }}
                 >
@@ -874,6 +1059,7 @@ function Practice({
                   type="button"
                   onClick={() => {
                     setRecallOccurrence((c) => c + 1);
+                    if (b < 5) setWriteMode('guided');
                     index((i + 1) % words.length);
                   }}
                 >
@@ -923,8 +1109,12 @@ function Practice({
                       setWriteMode('guided');
                     }}
                   >
-                    Guided trace
+                    {b < 5 ? 'Trace' : 'Guided trace'}
                   </button>
+                  {b < 5 && <button type="button" aria-pressed={writeMode === 'ghost'} onClick={() => {
+                    cancelStudioAutoplay();
+                    setWriteMode('ghost');
+                  }}>Ghost</button>}
                   <button
                     type="button"
                     aria-pressed={writeMode === 'recall'}
@@ -933,13 +1123,15 @@ function Practice({
                       setWriteMode('recall');
                     }}
                   >
-                    Recall quiz
+                    {b < 5 ? 'Recall' : 'Recall quiz'}
                   </button>
                 </div>
               </div>
 
               <p className="text-xs text-[var(--ink-muted)] m-0">
-                {writeMode === 'guided'
+                {b < 5 && writeMode !== 'recall'
+                  ? 'Follow the outline. Next, try a fainter guide and then write from memory.'
+                  : writeMode === 'guided'
                   ? 'Assisted trace practice saves as 已练 without inflating independent mastery.'
                   : 'Independent recall grades into your Writing FSRS schedule. Using hints downgrades the attempt to assisted practice (已练).'}
               </p>
@@ -948,7 +1140,8 @@ function Practice({
                 key={`${lessonId}-${w.char}-${writeMode}`}
                 word={w.char}
                 theme={theme}
-                mode={writeMode}
+                mode={writeMode === 'ghost' ? 'guided' : writeMode}
+                ghostOutline={writeMode === 'ghost'}
                 disabled={savingWrite}
                 onComplete={(summary) => void handleStrokeComplete(summary)}
               />

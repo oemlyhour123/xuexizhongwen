@@ -14,6 +14,7 @@ import {
   type LessonStudyContext,
   type StudyUnitNumber,
 } from './studyContext.ts';
+import { isNonReviewActivityLog } from './studyActivity.ts';
 
 export type EnrollmentStatus = 'added' | 'already-enrolled' | 'unavailable' | 'error';
 
@@ -93,19 +94,12 @@ export interface BookEnrollmentSummary {
   unenrolledCount: number;
 }
 
-/**
- * Matches non-FSRS activity logs written by Reader, LessonStudio, HanziLab,
- * Workshop, SpeakingWorkshop, and QuizPage so `todayReviewedCount` counts
- * actual review activity only.
- */
-const SYNTHETIC_ACTIVITY_PREFIX_RE = /^(?:read|listen|shadow|rec|speak|zaoju|py|poly|quiz)-/i;
-
 function isActualReviewLog(
   log: ReviewLogEntry,
   isPlayable?: (lexemeId: string) => boolean
 ): boolean {
   if (!log || typeof log.lexemeId !== 'string' || !log.lexemeId) return false;
-  if (SYNTHETIC_ACTIVITY_PREFIX_RE.test(log.lexemeId)) return false;
+  if (isNonReviewActivityLog(log)) return false;
   if (isPlayable && !isPlayable(log.lexemeId)) return false;
   return true;
 }

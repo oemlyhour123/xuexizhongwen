@@ -29,6 +29,7 @@ import {
   getUnitReviewQuizId,
 } from '../lib/studyContext.ts';
 import type { BookId } from '../types/curriculum.ts';
+import type { CharacterTileEntry } from '../lib/lessonVocabulary.ts';
 
 export type FoundationLessonMode = LessonStudioMode;
 
@@ -36,6 +37,7 @@ export interface FoundationLessonPageProps {
   bookId: Exclude<BookId, 'b5'>;
   lessonNumber: number;
   initialMode?: FoundationLessonMode;
+  initialWritingChar?: string;
   records: StudyRecord[];
   logs: ReviewLogEntry[];
   quizAttempts: QuizAttemptRecord[];
@@ -44,6 +46,7 @@ export interface FoundationLessonPageProps {
   onModeChange?: (mode: FoundationLessonMode) => void;
   onOpenQuiz: (quizId: string) => void;
   onOpenInHanziLab: (char: string, lessonId: string) => void;
+  onPracticeWriting: (entry: CharacterTileEntry) => void;
   onOpenDiagnostic: (lessonId: string) => void;
   onOpenBookChooser: () => void;
   onEnrollLesson: (lessonId: string) => Promise<number | void> | void;
@@ -53,11 +56,13 @@ export interface FoundationLessonPageProps {
 
 function expressionContextForMode(mode: FoundationLessonMode): StudyExpressionContext {
   switch (mode) {
+    case 'read':
     case 'reader':
       return 'reading';
     case 'write':
       return 'writing';
     case 'listen':
+    case 'speak':
       return 'listen-speak';
     case 'quiz':
     default:
@@ -68,7 +73,8 @@ function expressionContextForMode(mode: FoundationLessonMode): StudyExpressionCo
 export function FoundationLessonPage({
   bookId,
   lessonNumber,
-  initialMode = 'reader',
+  initialMode = 'words',
+  initialWritingChar,
   records,
   logs,
   quizAttempts,
@@ -77,6 +83,7 @@ export function FoundationLessonPage({
   onModeChange,
   onOpenQuiz,
   onOpenInHanziLab,
+  onPracticeWriting,
   onOpenDiagnostic,
   onOpenBookChooser,
   onEnrollLesson,
@@ -87,7 +94,7 @@ export function FoundationLessonPage({
 
   useEffect(() => {
     setActiveMode(initialMode);
-  }, [initialMode, bookId, lessonNumber]);
+  }, [initialMode, initialWritingChar, bookId, lessonNumber]);
 
   const bookNumber = getBookNumberFromId(bookId) as ZhongwenBookNumber;
   const volumeMeta = getBookVolumeMeta(bookNumber);
@@ -254,6 +261,7 @@ export function FoundationLessonPage({
         book={bookNumber}
         lessonNumber={lessonNumber}
         initialMode={activeMode}
+        initialWritingChar={initialWritingChar}
         hideSelectors={true}
         settings={settings}
         records={records}
@@ -262,6 +270,10 @@ export function FoundationLessonPage({
         onModeChange={handleModeChange}
         onOpenQuiz={onOpenQuiz}
         onOpenInHanziLab={onOpenInHanziLab}
+        onPracticeWriting={(entry) => {
+          setActiveMode('write');
+          onPracticeWriting(entry);
+        }}
         onEnrollLesson={onEnrollLesson}
         onRefreshData={onRefreshData}
       />

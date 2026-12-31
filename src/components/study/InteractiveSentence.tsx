@@ -10,9 +10,9 @@ import {
 import { segmentSentence, type SegmentedWord } from '../../lib/chineseSegmenter.ts';
 import { playMandarinAudio, type VoiceGender } from '../../lib/audio.ts';
 import type { StudyRecord } from '../../lib/fsrs.ts';
-import { formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
+import { convertTokensToScript, formatScript, type ScriptMode } from '../../lib/scriptConverter.ts';
 import type { BookId, TextToken } from '../../types/curriculum.ts';
-import { ToneColoredWord } from '../ToneText.tsx';
+import { ToneColoredPinyin, ToneColoredWord } from '../ToneText.tsx';
 import { IconButton } from '../ui/index.ts';
 import { WordDefinitionPopover } from './WordDefinitionPopover.tsx';
 
@@ -31,10 +31,20 @@ export interface InteractiveSentenceProps {
   sentencePinyin?: string;
   translation?: string;
   showAudioButton?: boolean;
+  beforeAudio?: () => void;
   onOpenInHanziLab?: (char: string, lessonId: string) => void;
   activeBookId?: BookId;
   currentLessonId?: string;
   className?: string;
+  readerTokens?: {
+    onTap: (token: TextToken) => void;
+    showPinyin: (token: TextToken) => boolean;
+    selected?: TextToken;
+    spokenIndex?: number;
+    textClass: string;
+    hanziToneColors: boolean;
+    verse?: boolean;
+  };
 }
 
 const EMPTY_RECORDS: StudyRecord[] = [];
@@ -92,10 +102,12 @@ export function InteractiveSentence({
   sentencePinyin,
   translation,
   showAudioButton = false,
+  beforeAudio,
   onOpenInHanziLab,
   activeBookId,
   currentLessonId,
   className = '',
+  readerTokens,
 }: InteractiveSentenceProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -103,9 +115,10 @@ export function InteractiveSentence({
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const isMobile = useMobileSheetBreakpoint();
 
+  const controlledTokens = Boolean(readerTokens);
   const segments = useMemo(
-    () => segmentSentence(sentence, { targetWord, preTokens, lessonId }),
-    [sentence, targetWord, preTokens, lessonId]
+    () => controlledTokens ? [] : segmentSentence(sentence, { targetWord, preTokens, lessonId }),
+    [sentence, targetWord, preTokens, lessonId, controlledTokens]
   );
   const tokenSegments = useMemo(() => segments.filter((seg) => !seg.isPunct), [segments]);
   const activeSegment = active ? segments.find((seg) => seg.key === active.key) ?? null : null;
@@ -201,11 +214,12 @@ export function InteractiveSentence({
   );
 
   const handlePlaySentence = useCallback(() => {
+    beforeAudio?.();
     setAudioNotice(null);
     void playMandarinAudio({ text: sentence, voice: voiceGender }).catch(() => {
       setAudioNotice('Sentence audio is unavailable right now.');
     });
-  }, [sentence, voiceGender]);
+  }, [beforeAudio, sentence, voiceGender]);
 
   const pinyinLine =
     sentencePinyin?.trim() ||
@@ -214,6 +228,42 @@ export function InteractiveSentence({
       .map((seg) => seg.pinyin)
       .join(' ');
   const translationText = translation?.trim();
+  const readerDisplay = readerTokens && preTokens ? convertTokensToScript(preTokens, scriptMode) : null;
+
+  if (readerTokens && preTokens && readerDisplay) {
+    return (
+      <div className={className}>
+        <p lang={scriptMode === 'traditional' ? 'zh-Hant' : 'zh-Hans'}
+          className={'break-words font-editorial-zh leading-[2.1] text-[var(--ink)] ' + readerTokens.textClass}>
+          {preTokens.map((token, index) => {
+            const text = readerDisplay[index];
+            if (token.source === 'punct') {
+              return <span key={index}>{text}{readerTokens.verse && index + 1 < preTokens.length && /[，。？！；]$/u.test(text) && <br />}</span>;
+            }
+            const selected = readerTokens.selected === token;
+            const spoken = readerTokens.spokenIndex === index;
+            return (
+              <button key={index} type="button" onClick={() => readerTokens.onTap(token)}
+                aria-pressed={selected}
+                aria-current={spoken ? 'true' : undefined}
+                aria-label={[text, token.pinyin, token.sandhi ? 'spoken ' + token.sandhi : ''].filter(Boolean).join(', ')}
+                className={'inline-flex min-h-[44px] min-w-[44px] cursor-pointer flex-col items-center justify-end rounded-md px-1 align-bottom ' +
+                  (selected ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]' : spoken ? 'bg-[var(--surface-selected)]' : 'hover:bg-[var(--surface-muted)]')}>
+                {(selected || readerTokens.showPinyin(token)) && (
+                  <ToneColoredPinyin pinyin={token.pinyin} tones={token.tones} text={token.text}
+                    enabled={toneColors} className="font-pinyin text-xs leading-none" />
+                )}
+                <span className={token.sandhi ? 'underline decoration-dotted decoration-[var(--accent-fill)] underline-offset-4' : undefined}>
+                  <ToneColoredWord text={text} tones={token.tones} enabled={readerTokens.hanziToneColors} />
+                </span>
+              </button>
+            );
+          })}
+        </p>
+        {translationText && <p className="mt-2 text-sm text-[var(--ink-secondary-text)]">{translationText}</p>}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -301,6 +351,7 @@ export function InteractiveSentence({
           displayMode={displayMode}
           anchorEl={active.anchorEl}
           onRefreshData={onRefreshData}
+          beforeAudio={beforeAudio}
           onOpenInHanziLab={onOpenInHanziLab}
           activeBookId={activeBookId}
           currentLessonId={currentLessonId ?? lessonId}

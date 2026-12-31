@@ -19,7 +19,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SealStamp } from '../components/SealStamp.tsx';
 import { InteractiveSentence } from '../components/study/InteractiveSentence.tsx';
 import { RatingDock } from '../components/study/RatingDock.tsx';
@@ -41,20 +41,19 @@ import {
 } from '../components/ui/index.ts';
 import { WordVisualCard } from '../components/WordVisualCard.tsx';
 import { getBookNumberFromId, getBookVolumeMeta } from '../data/bookCatalog.ts';
-import { LEXEME_MAP } from '../data/curriculum.ts';
+import { LEXEME_MAP, resolveCharacterLexemeId, type LexemeEntry } from '../data/curriculum.ts';
 import { playMandarinAudio, stopAllAudio } from '../lib/audio.ts';
 import {
-  db,
-  logStudyActivity,
+  commitReviewGrade,
+  getTrackRevisionFingerprint,
   recordStrokePracticeResult,
   type AppSettings,
+  type TrackRevisionFingerprint,
   type ZaojuEntry,
 } from '../lib/db.ts';
 import {
   buildUnifiedQueue,
   formatIntervalShort,
-  gradeRecord,
-  gradeWritingRecord,
   isSameLocalDay,
   previewSchedules,
   previewWritingSchedules,
@@ -65,7 +64,7 @@ import {
   type StudyRecord,
 } from '../lib/fsrs.ts';
 import { numberedToMarkedPinyin } from '../lib/pinyinTools.ts';
-import { buildPronunciationChoices, checkChineseOrPinyinInput, resolveAssistedReviewOutcome, sanitizePromptGloss } from '../lib/focusReview.ts';
+import { buildClozeChoices, buildPronunciationChoices, checkChineseOrPinyinInput, resolveAssistedReviewOutcome, sanitizePromptGloss, type ClozeChoiceSet } from '../lib/focusReview.ts';
 import { readPenOnlyPreference, writePenOnlyPreference, WRITING_PREFS_EVENT } from '../lib/strokeCalibration.ts';
 import {
   advanceReviewSession,
@@ -73,6 +72,7 @@ import {
   createReviewSession,
   getCurrentSessionItem,
   getLocalDayKey,
+  getReviewSessionLifecycle,
   getSessionProgress,
   maskClozeOccurrences,
   syncSessionWithTime,
@@ -114,6 +114,23 @@ interface ReviewPageProps {
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
 const isPlayableLexeme = (id: string) => LEXEME_MAP.has(id);
+
+/** Lean review speech: neural MP3 with active-reading pinyin and complete-word playback. */
+const lexemeSpeech = (entry: LexemeEntry) => ({
+  text: entry.word,
+  expectedPinyin: entry.pinyin,
+  tones: entry.tones,
+  lexemeId: entry.lexemeId,
+  preferNeural: true,
+  strictCompleteWord: true,
+});
+
+type OptimisticTrackEntry = {
+  /** Fingerprint of the raw DB record this optimistic overlay applies on top of. */
+  baseFingerprint: TrackRevisionFingerprint;
+  record: StudyRecord;
+};
+type OptimisticOverlay = Record<string, Partial<Record<ReviewTrack, OptimisticTrackEntry>>>;
 
 const SESSION_MODE_OPTIONS: readonly SegmentedOption<SessionMode>[] = [
   { id: 'unified', label: 'Mixed' },
@@ -190,6 +207,8 @@ export function ReviewPage({
 }: ReviewPageProps) {
   const [revealed, setRevealed] = useState(false);
   const [selectedToneChoice, setSelectedToneChoice] = useState<string | null>(null);
+  const [selectedClozeChoice, setSelectedClozeChoice] = useState<string | null>(null);
+  const [clozeChecked, setClozeChecked] = useState(false);
   const [produceInput, setProduceInput] = useState('');
   const [produceModeState, setProduceModeState] = useState<{
     cardKey: string | null;
@@ -231,8 +250,11 @@ export function ReviewPage({
   const isXlViewport = useXlViewport();
   const cardStartRef = useRef<number>(Date.now());
   const gradingRef = useRef(false);
+  const sessionGenerationRef = useRef(0);
+  const pinnedKeyRef = useRef<string | null>(null);
   const answerRegionRef = useRef<HTMLDivElement | null>(null);
   const focusAnswerOnRevealRef = useRef(false);
+  const [optimisticOverlay, setOptimisticOverlay] = useState<OptimisticOverlay>({});
 
   const isWritableLexeme = useCallback(
     (id: string) => extractHanziChars(LEXEME_MAP.get(id)?.word ?? '').length > 0,
@@ -248,7 +270,82 @@ export function ReviewPage({
     [settings.newPerDay, settings.maxReviewsPerDay, settings.desiredRetention]
   );
 
-  const recordMap = useMemo(() => new Map(records.map((r) => [r.lexemeId, r])), [records]);
+  // Optimistic per-track overlay: immediately reflects a committed grade before the
+  // async DB refresh lands, merges recognition/writing independently, and self-prunes
+  // as soon as the raw DB snapshot advances past the base fingerprint it patched.
+  const mergedRecords = useMemo(() => {
+    if (Object.keys(optimisticOverlay).length === 0) return records;
+    const rawIds = new Set(records.map((r) => r.lexemeId));
+    const out: StudyRecord[] = [];
+    for (const base of records) {
+      const ov = optimisticOverlay[base.lexemeId];
+      if (!ov) {
+        out.push(base);
+        continue;
+      }
+      let merged = base;
+      for (const track of ['recognition', 'writing'] as const) {
+        const entry = ov[track];
+        if (!entry) continue;
+        if (getTrackRevisionFingerprint(base, track) !== entry.baseFingerprint) continue;
+        if (track === 'writing') {
+          merged = {
+            ...merged,
+            writingFsrsCard: entry.record.writingFsrsCard,
+            writingLapses: entry.record.writingLapses,
+            lastWrittenAt: entry.record.lastWrittenAt,
+          };
+        } else {
+          merged = {
+            ...merged,
+            fsrsCard: entry.record.fsrsCard,
+            skillStage: entry.record.skillStage,
+            lapses: entry.record.lapses,
+            lastReviewedAt: entry.record.lastReviewedAt,
+            lastErrorType: entry.record.lastErrorType,
+            requestedReviewAt: entry.record.requestedReviewAt,
+            tapCount: entry.record.tapCount,
+          };
+        }
+      }
+      out.push(merged);
+    }
+    for (const [id, ov] of Object.entries(optimisticOverlay)) {
+      if (rawIds.has(id)) continue;
+      let synthetic: StudyRecord | undefined;
+      for (const track of ['recognition', 'writing'] as const) {
+        const entry = ov[track];
+        if (!entry) continue;
+        if (getTrackRevisionFingerprint(undefined, track) !== entry.baseFingerprint) continue;
+        synthetic = entry.record;
+      }
+      if (synthetic) out.push(synthetic);
+    }
+    return out;
+  }, [records, optimisticOverlay]);
+
+  useEffect(() => {
+    setOptimisticOverlay((prev) => {
+      const rawById = new Map(records.map((r) => [r.lexemeId, r]));
+      let changed = false;
+      const next: OptimisticOverlay = {};
+      for (const [id, ov] of Object.entries(prev)) {
+        const base = rawById.get(id);
+        const kept: Partial<Record<ReviewTrack, OptimisticTrackEntry>> = {};
+        for (const track of ['recognition', 'writing'] as const) {
+          const entry = ov[track];
+          if (!entry) continue;
+          if (getTrackRevisionFingerprint(base, track) === entry.baseFingerprint) kept[track] = entry;
+          else changed = true;
+        }
+        if (Object.keys(kept).length > 0) next[id] = kept;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [records]);
+
+  const recordMap = useMemo(() => new Map(mergedRecords.map((r) => [r.lexemeId, r])), [mergedRecords]);
 
   const [session, setSession] = useState<ReviewSessionState>(() =>
     createReviewSession(
@@ -263,9 +360,10 @@ export function ReviewPage({
 
   const rebuildSession = useCallback(
     (mode: SessionMode, nowDate: Date = new Date()) => {
+      sessionGenerationRef.current += 1;
       setSession(
         createReviewSession(
-          records,
+          mergedRecords,
           queueConfig,
           mode,
           nowDate,
@@ -274,17 +372,19 @@ export function ReviewPage({
         )
       );
     },
-    [records, queueConfig, isWritableLexeme]
+    [mergedRecords, queueConfig, isWritableLexeme]
   );
 
-  // Sync materialized session on time ticks, midnight rollover, or fresh enrollments when empty
+  // Sync materialized session on time ticks, midnight rollover, or fresh enrollments.
+  // Only an `initial-empty` plan may auto-rebuild; a `finished` session stays finished
+  // until the learner explicitly starts the next batch or the local day changes.
   useEffect(() => {
     const nowDate = new Date(clockNowMs);
     const todayKey = getLocalDayKey(nowDate);
     setSession((prev) => {
       if (prev.mode !== sessionMode || prev.dayKey !== todayKey) {
         return createReviewSession(
-          records,
+          mergedRecords,
           queueConfig,
           sessionMode,
           nowDate,
@@ -292,10 +392,12 @@ export function ReviewPage({
           isPlayableLexeme
         );
       }
-      const synced = syncSessionWithTime(prev, recordMap, nowDate, isPlayableLexeme);
-      if (synced.items.length === 0 && synced.requeued.length === 0) {
+      const pinned = pinnedKeyRef.current;
+      const lifecycle = getReviewSessionLifecycle(prev, recordMap, nowDate, isPlayableLexeme, pinned);
+      const synced = syncSessionWithTime(prev, recordMap, nowDate, isPlayableLexeme, pinned);
+      if (lifecycle === 'initial-empty' && synced.items.length === 0 && synced.requeued.length === 0) {
         const fresh = createReviewSession(
-          records,
+          mergedRecords,
           queueConfig,
           sessionMode,
           nowDate,
@@ -306,7 +408,7 @@ export function ReviewPage({
       }
       return synced;
     });
-  }, [clockNowMs, records, recordMap, queueConfig, sessionMode, isWritableLexeme]);
+  }, [clockNowMs, mergedRecords, recordMap, queueConfig, sessionMode, isWritableLexeme]);
 
   const effectiveSummary = useMemo<GlobalReviewSummary>(() => {
     if (reviewSummary) return reviewSummary;
@@ -470,12 +572,19 @@ export function ReviewPage({
     [activeBookId, activeBookMeta.titleEn, enrollBusyKey, onEnrollUnit]
   );
 
+  const pinnedKey = pinnedKeyRef.current;
   const currentEntry = useMemo(
-    () => getCurrentSessionItem(session, recordMap, new Date(clockNowMs), isPlayableLexeme),
-    [session, recordMap, clockNowMs]
+    () => getCurrentSessionItem(session, recordMap, new Date(clockNowMs), isPlayableLexeme, pinnedKey),
+    [session, recordMap, clockNowMs, pinnedKey]
   );
+  // Pin whatever is currently on screen so a due requeue can never preempt it on re-sync.
+  pinnedKeyRef.current = currentEntry?.item.key ?? null;
 
   const progress = useMemo(() => getSessionProgress(session), [session]);
+  const sessionLifecycle = useMemo(
+    () => getReviewSessionLifecycle(session, recordMap, new Date(clockNowMs), isPlayableLexeme, pinnedKey),
+    [session, recordMap, clockNowMs, pinnedKey]
+  );
 
   const currentRecord = currentEntry?.record;
   const activeTrack: ReviewTrack = currentEntry?.item.track ?? 'recognition';
@@ -483,7 +592,9 @@ export function ReviewPage({
   const currentHasHanzi = lexeme ? extractHanziChars(lexeme.word).length > 0 : false;
   const defaultProduceMode: 'pinyin' | 'stroke' =
     settings.reviewStrokeDefault === 'recall' ? 'stroke' : 'pinyin';
-  const currentCardIdentity = currentRecord ? `${currentRecord.lexemeId}::${activeTrack}` : null;
+  const currentCardIdentity = currentEntry
+    ? JSON.stringify([currentEntry.item.key, currentEntry.item.expectedFingerprint])
+    : null;
   const produceMode: 'pinyin' | 'stroke' =
     produceModeState.cardKey === currentCardIdentity ? produceModeState.mode : defaultProduceMode;
   const setProduceMode = useCallback(
@@ -495,10 +606,27 @@ export function ReviewPage({
 
   const isPronunciation = activeTrack === 'recognition' && currentRecord?.skillStage === 'recognize';
   const isTone = activeTrack === 'recognition' && currentRecord?.skillStage === 'listen-tone';
+  const isCloze = activeTrack === 'recognition' && currentRecord?.skillStage === 'cloze';
+  const isClozePreReveal = isCloze && !revealed;
+  const clozeChoiceSet: ClozeChoiceSet | null = useMemo(
+    () => (lexeme && isCloze ? buildClozeChoices(lexeme) : null),
+    [lexeme, isCloze]
+  );
   const isTyping = activeTrack === 'recognition' && currentRecord?.skillStage === 'produce' &&
     (produceMode === 'pinyin' || !currentHasHanzi);
   const isFocusWriting = activeTrack === 'writing' ||
     (activeTrack === 'recognition' && currentRecord?.skillStage === 'produce' && !isTyping);
+  const exerciseMode = tracing
+    ? 'trace'
+    : paperStep
+      ? `paper-${paperStep}`
+      : revealed
+        ? 'revealed'
+        : isFocusWriting
+          ? 'writing'
+          : isTyping
+            ? 'typing'
+            : activeTrack;
   const pronunciation = useMemo(() => lexeme && isPronunciation
     ? buildPronunciationChoices(lexeme, undefined, activeTrack)
     : null, [lexeme, isPronunciation, activeTrack]);
@@ -527,7 +655,7 @@ export function ReviewPage({
     play: (onBlocked) => {
       if (!lexeme) return;
       void playMandarinAudio({
-        text: lexeme.word,
+        ...lexemeSpeech(lexeme),
         voice: settings.voiceGender,
         silentOnAutoplayBlock: true,
         onAutoplayBlocked: onBlocked,
@@ -538,7 +666,7 @@ export function ReviewPage({
   const playManualReviewAudio = useCallback(() => {
     if (!lexeme) return;
     notifyReviewManualPlayback();
-    void playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+    void playMandarinAudio({ ...lexemeSpeech(lexeme), voice: settings.voiceGender });
   }, [lexeme, notifyReviewManualPlayback, settings.voiceGender]);
 
   const now = useMemo(
@@ -615,10 +743,12 @@ export function ReviewPage({
     return buildEqualLengthToneChoices(lexeme.tones, lexeme.lexemeId);
   }, [lexeme]);
 
-  // Reset card transient state whenever active card or track changes
-  useEffect(() => {
+  // Reset answers before painting a replacement occurrence after a refresh.
+  useLayoutEffect(() => {
     setRevealed(false);
     setSelectedToneChoice(null);
+    setSelectedClozeChoice(null);
+    setClozeChecked(false);
     setProduceInput('');
     setPronunciationChoice(null);
     setHintSignal(0);
@@ -651,7 +781,7 @@ export function ReviewPage({
       currentRecord.skillStage === 'listen-tone'
     ) {
       playMandarinAudio({
-        text: lexeme.word,
+        ...lexemeSpeech(lexeme),
         voice: settings.voiceGender,
         silentOnAutoplayBlock: true,
       });
@@ -674,7 +804,7 @@ export function ReviewPage({
       if (moveFocus) focusAnswerOnRevealRef.current = true;
       setRevealed(true);
       if (playAudio && lexeme) {
-        playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender });
+        playMandarinAudio({ ...lexemeSpeech(lexeme), voice: settings.voiceGender });
       }
     },
     [cancelReviewAutoplay, lexeme, settings.voiceGender]
@@ -689,7 +819,7 @@ export function ReviewPage({
       setRevealed(true);
       if (lexeme) {
         playMandarinAudio({
-          text: lexeme.word,
+          ...lexemeSpeech(lexeme),
           voice: settings.voiceGender,
           silentOnAutoplayBlock: true,
         });
@@ -701,35 +831,49 @@ export function ReviewPage({
   const handleScratchpadComplete = useCallback(
     async (summary: StrokeQuizSummary) => {
       if (!currentRecord) return;
-      const res = await recordStrokePracticeResult(
-        currentRecord.lexemeId,
-        summary.totalMistakes,
-        summary.chars.length,
-        summary.hintsUsed,
-        settings.desiredRetention
-      );
-      if (summary.chars.length > 1) {
-        const recordById = new Map(records.map((r) => [r.lexemeId, r]));
-        const today = new Date();
-        const updatedCharIds = new Set<string>();
-        for (let i = 0; i < summary.chars.length; i += 1) {
-          const chId = `c-${summary.chars[i]}`;
-          if (chId === currentRecord.lexemeId || updatedCharIds.has(chId)) continue;
-          const charRec = recordById.get(chId);
-          if (charRec && !isSameLocalDay(charRec.lastWrittenAt, today)) {
-            updatedCharIds.add(chId);
-            await recordStrokePracticeResult(
-              chId,
-              summary.charMistakes[i] ?? 0,
-              1,
-              summary.hintsUsed,
-              settings.desiredRetention
-            );
+      const gen = sessionGenerationRef.current;
+      const lexemeId = currentRecord.lexemeId;
+      try {
+        const res = await recordStrokePracticeResult(
+          lexemeId,
+          summary.totalMistakes,
+          summary.chars.length,
+          summary.hintsUsed,
+          settings.desiredRetention
+        );
+        if (summary.chars.length > 1) {
+          const recordById = new Map(records.map((r) => [r.lexemeId, r]));
+          const today = new Date();
+          const updatedCharIds = new Set<string>();
+          for (let i = 0; i < summary.chars.length; i += 1) {
+            const chId = resolveCharacterLexemeId(summary.chars[i]);
+            if (!chId || chId === lexemeId || updatedCharIds.has(chId)) continue;
+            const charRec = recordById.get(chId);
+            if (charRec && !isSameLocalDay(charRec.lastWrittenAt, today)) {
+              updatedCharIds.add(chId);
+              await recordStrokePracticeResult(
+                chId,
+                summary.charMistakes[i] ?? 0,
+                1,
+                summary.hintsUsed,
+                settings.desiredRetention
+              );
+            }
           }
         }
+        if (sessionGenerationRef.current === gen) {
+          setScratchpadDone(`Writing FSRS updated · next write in ${res.nextInterval}`);
+        }
+        onRefreshData();
+      } catch (err) {
+        if (sessionGenerationRef.current === gen) {
+          setGradeError(
+            err instanceof Error
+              ? `Could not save stroke practice: ${err.message}`
+              : 'Could not save stroke practice. Please try again.'
+          );
+        }
       }
-      setScratchpadDone(`Writing FSRS updated · next write in ${res.nextInterval}`);
-      onRefreshData();
     },
     [currentRecord, records, settings.desiredRetention, onRefreshData]
   );
@@ -737,6 +881,7 @@ export function ReviewPage({
   const handleSessionMode = useCallback(
     (next: SessionMode) => {
       if (next === sessionMode) return;
+      sessionGenerationRef.current += 1;
       cancelReviewAutoplay();
       setCardOccurrence((c) => c + 1);
       setSessionMode(next);
@@ -755,43 +900,100 @@ export function ReviewPage({
 
   const handleGrade = useCallback(
     async (grade: Grade) => {
-      if (!currentEntry || !currentRecord || !lexeme || gradingRef.current) return;
+      const expectedFingerprint = currentEntry?.item.expectedFingerprint;
+      if (!currentEntry || !expectedFingerprint || !currentRecord || !lexeme || gradingRef.current) return;
       cancelReviewAutoplay();
       gradingRef.current = true;
       setIsGrading(true);
       setGradeError(null);
+      const gen = sessionGenerationRef.current;
+      const gradedTrack: ReviewTrack = activeTrack;
+      const gradedItem = currentEntry.item;
+      const gradedRecord = currentRecord;
+      const gradedLexemeId = currentRecord.lexemeId;
       try {
         const nowDate = new Date();
         const elapsedSec = Math.max(2, Math.round((nowDate.getTime() - cardStartRef.current) / 1000));
-        const { updated } =
-          activeTrack === 'writing'
-            ? gradeWritingRecord(currentRecord, grade, nowDate, settings.desiredRetention)
-            : gradeRecord(currentRecord, grade, nowDate, settings.desiredRetention);
-        await db.studyRecords.put(updated);
-        await logStudyActivity(
-          currentRecord.lexemeId,
-          activeTrack === 'recognition' && currentRecord.skillStage === 'listen-tone'
-            ? 'fluency'
-            : 'language',
-          elapsedSec,
-          grade
-        );
+        const result = await commitReviewGrade({
+          lexemeId: gradedLexemeId,
+          track: gradedTrack,
+          grade,
+          expectedFingerprint,
+          now: nowDate,
+          desiredRetention: settings.desiredRetention,
+          durationSec: elapsedSec,
+          strand:
+            gradedTrack === 'recognition' && gradedRecord.skillStage === 'listen-tone'
+              ? 'fluency'
+              : 'language',
+        });
+        if (sessionGenerationRef.current !== gen) {
+          onRefreshData();
+          return;
+        }
+        if (!result.ok || !result.updated) {
+          // Another device (or tab) advanced this track while the card was open.
+          // Drop the stale overlay for this track and reload the freshest record.
+          setOptimisticOverlay((prev) => {
+            const ov = prev[gradedLexemeId];
+            if (!ov || !ov[gradedTrack]) return prev;
+            const next = { ...prev };
+            const tracks = { ...ov };
+            delete tracks[gradedTrack];
+            if (Object.keys(tracks).length > 0) next[gradedLexemeId] = tracks;
+            else delete next[gradedLexemeId];
+            return next;
+          });
+          setGradeError(
+            'This card was already updated. Refreshing the review session…'
+          );
+          onRefreshData();
+          return;
+        }
+        const updated = result.updated;
+        const rawBase = records.find((r) => r.lexemeId === gradedLexemeId);
+        const existingOverlay = optimisticOverlay[gradedLexemeId]?.[gradedTrack];
+        const baseFingerprint =
+          existingOverlay &&
+          getTrackRevisionFingerprint(rawBase, gradedTrack) === existingOverlay.baseFingerprint
+            ? existingOverlay.baseFingerprint
+            : getTrackRevisionFingerprint(rawBase, gradedTrack);
+        setOptimisticOverlay((prev) => ({
+          ...prev,
+          [gradedLexemeId]: {
+            ...prev[gradedLexemeId],
+            [gradedTrack]: { baseFingerprint, record: updated },
+          },
+        }));
+        sessionGenerationRef.current += 1;
         setCardOccurrence((c) => c + 1);
-        setSession((prev) => advanceReviewSession(prev, currentEntry.item, updated, nowDate));
+        setSession((prev) => advanceReviewSession(prev, gradedItem, updated, grade, nowDate));
         setClockNowMs(nowDate.getTime());
         onRefreshData();
       } catch (err) {
-        setGradeError(
-          err instanceof Error
-            ? `Could not save your rating: ${err.message}`
-            : 'Could not save your rating. Your card is still here — please try again.'
-        );
+        if (sessionGenerationRef.current === gen) {
+          setGradeError(
+            err instanceof Error
+              ? `Could not save your rating: ${err.message}`
+              : 'Could not save your rating. Your card is still here — please try again.'
+          );
+        }
       } finally {
         gradingRef.current = false;
         setIsGrading(false);
       }
     },
-    [cancelReviewAutoplay, currentEntry, currentRecord, activeTrack, lexeme, settings.desiredRetention, onRefreshData]
+    [
+      cancelReviewAutoplay,
+      currentEntry,
+      currentRecord,
+      activeTrack,
+      lexeme,
+      settings.desiredRetention,
+      onRefreshData,
+      records,
+      optimisticOverlay,
+    ]
   );
 
   const strokeFeatureEnabled = settings.reviewStrokeDefault !== 'off';
@@ -822,18 +1024,31 @@ export function ReviewPage({
             setPaperStep('write');
           } else if (!focusMode || !isTyping) {
             if (isPronunciation) setPronunciationChoice(null);
+            if (isCloze) {
+              setSelectedClozeChoice(null);
+              setClozeChecked(false);
+            }
             revealAnswer(true, true);
           }
         }
       } else if (e.key.toLowerCase() === 'r') {
-        if (!isPronunciation || revealed) playManualReviewAudio();
+        // Pre-reveal audio would give away the cloze word, so only replay after reveal.
+        if ((!isPronunciation && !isCloze) || revealed) playManualReviewAudio();
       } else if (e.key.toLowerCase() === 'p') {
         onUpdateSettings({
           pinyinMode: settings.pinyinMode === 'off' ? 'textbook' : 'off',
         });
+      } else if (isCloze && !revealed && clozeChoiceSet && /^[1-4]$/.test(e.key)) {
+        const option = clozeChoiceSet.options[Number(e.key) - 1];
+        if (option) {
+          e.preventDefault();
+          setSelectedClozeChoice(option.lexemeId);
+          setClozeChecked(false);
+        }
       } else if (
         !focusMode && e.key.toLowerCase() === 'w' &&
         activeTrack === 'recognition' &&
+        !isClozePreReveal &&
         currentHasHanzi &&
         strokeFeatureEnabled &&
         !isInlineProduceStroke
@@ -859,6 +1074,10 @@ export function ReviewPage({
     focusMode,
     isFocusWriting,
     isPronunciation,
+    isTone,
+    isCloze,
+    isClozePreReveal,
+    clozeChoiceSet,
     isTyping,
     cancelReviewAutoplay,
     currentRecord,
@@ -1024,7 +1243,7 @@ export function ReviewPage({
     );
   };
 
-  if (!currentRecord || !lexeme) {
+  if (!currentEntry || !currentRecord || !lexeme) {
     const waitingTimestamps = [progress.nextDueAt, effectiveSummary.futureNextDueAt].filter(
       (ts): ts is number => ts !== null && Number.isFinite(ts) && ts > clockNowMs
     );
@@ -1100,6 +1319,15 @@ export function ReviewPage({
                   }}
                 >
                   Review Learning Card Now
+                </Button>
+              )}
+              {sessionLifecycle === 'finished' && (
+                <Button
+                  variant={progress.waitingCount > 0 ? 'secondary' : 'primary'}
+                  size="md"
+                  onClick={() => rebuildSession(sessionMode, new Date())}
+                >
+                  Start next batch
                 </Button>
               )}
               <Button
@@ -1232,6 +1460,18 @@ export function ReviewPage({
             </span>
           </div>
 
+          {sessionLifecycle === 'finished' && (
+            <div className="flex justify-center">
+              <Button
+                variant="primary"
+                size="md"
+                onClick={() => rebuildSession(sessionMode, new Date())}
+              >
+                Start next batch
+              </Button>
+            </div>
+          )}
+
           {hasOtherTrackRemaining && (
             <div className="flex flex-wrap justify-center gap-2.5">
               {hasRecognizeLeft && (
@@ -1285,13 +1525,19 @@ export function ReviewPage({
   const recognitionGloss = sanitizePromptGloss(lexeme.gloss, lexeme, 'recognize');
   const recallGloss = sanitizePromptGloss(lexeme.gloss, lexeme, 'recall');
   const clozeGloss = sanitizePromptGloss(lexeme.exampleEnglish || lexeme.gloss, lexeme, 'recall');
+  const clozeCorrect =
+    isCloze && clozeChoiceSet !== null && selectedClozeChoice === clozeChoiceSet.correctLexemeId;
   const isCorrect = isPronunciation
     ? pronunciationChoice === pronunciation?.correct
     : isTone
       ? selectedToneChoice === lexeme.tones.join('-')
-      : produceCheck?.status === 'correct';
+      : isCloze
+        ? clozeCorrect
+        : produceCheck?.status === 'correct';
   const checked = isPronunciation ? pronunciationChoice !== null : isTone
-    ? selectedToneChoice !== null : produceCheck !== null && produceCheck.status !== 'pinyin-unconverted';
+    ? selectedToneChoice !== null : isCloze
+      ? clozeChecked
+      : produceCheck !== null && produceCheck.status !== 'pinyin-unconverted';
   const outcome = resolveAssistedReviewOutcome({
     assisted: cardAssisted,
     selfChecked: paperResult !== null,
@@ -1299,6 +1545,126 @@ export function ReviewPage({
     baseSuggestedRating: strokeSummary?.suggestedRating ??
       (checked ? (isCorrect ? Rating.Good : Rating.Again) : undefined),
   });
+
+  const handleClozeSelect = (lexemeId: string) => {
+    if (revealed) return;
+    setSelectedClozeChoice(lexemeId);
+    setClozeChecked(false);
+  };
+
+  const handleClozeCheck = () => {
+    if (!selectedClozeChoice || revealed) return;
+    setClozeChecked(true);
+    revealAnswer(true, true);
+  };
+
+  // Unassessed reveal: drop any pending selection so the learner grades themselves.
+  const handleClozeShowAnswer = () => {
+    setSelectedClozeChoice(null);
+    setClozeChecked(false);
+    revealAnswer(true, true);
+  };
+
+  const renderClozeExercise = () => {
+    if (!clozeChoiceSet) return null;
+    const { mode, prompt, options, sentence, answerPinyin, answerGloss, isSentenceCloze } = clozeChoiceSet;
+    const promptBlock = isSentenceCloze ? (
+      <div
+        lang="zh-Hans"
+        className="font-hanzi text-xl sm:text-2xl font-medium text-[var(--ink)] leading-[var(--leading-chinese)] max-w-lg mx-auto py-2"
+      >
+        {prompt}
+      </div>
+    ) : (
+      <div className="space-y-1.5">
+        <div className="text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
+          Choose the word that matches the meaning
+        </div>
+        <div className="text-lg sm:text-xl font-semibold text-[var(--ink)] max-w-md mx-auto">{prompt}</div>
+      </div>
+    );
+    if (mode === 'reveal-only' || options.length === 0) {
+      return <div className="text-center space-y-2 py-2">{promptBlock}</div>;
+    }
+    return (
+      <div className="space-y-4">
+        <div className="text-center space-y-1.5">
+          {promptBlock}
+          {isSentenceCloze && clozeChoiceSet.translation && (
+            <p className="text-sm text-[var(--ink-muted)] max-w-md mx-auto">{clozeChoiceSet.translation}</p>
+          )}
+        </div>
+        <div role="group" aria-label="Cloze choices" className="space-y-2 max-w-md mx-auto">
+          {options.map((option, index) => {
+            const selected = selectedClozeChoice === option.lexemeId;
+            const isAnswer = revealed && option.lexemeId === clozeChoiceSet.correctLexemeId;
+            const isWrongChoice = revealed && clozeChecked && selected && !isAnswer;
+            const toneClass = isAnswer
+              ? 'border-[var(--jade)] bg-[var(--jade-soft)]'
+              : isWrongChoice
+                ? 'border-[var(--danger)] bg-[var(--danger-soft)]'
+                : selected
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                  : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]';
+            return (
+              <button
+                key={option.lexemeId}
+                type="button"
+                aria-pressed={selected}
+                disabled={revealed}
+                data-result={isAnswer ? 'correct' : isWrongChoice ? 'incorrect' : undefined}
+                onClick={() => handleClozeSelect(option.lexemeId)}
+                className={`min-h-[58px] w-full rounded-[14px] border px-3.5 py-2.5 flex items-center gap-3 text-left cursor-pointer disabled:cursor-default transition-[background-color,border-color,color] duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-[var(--focus-ring)] ${toneClass}`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--border-strong)] font-mono text-xs font-semibold text-[var(--ink-muted)]"
+                >
+                  {index + 1}
+                </span>
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span lang="zh-Hans" className="block font-hanzi text-2xl font-semibold text-[var(--ink)]">
+                    {option.word}
+                  </span>
+                  {revealed && (
+                    <span className="block text-xs text-[var(--ink-muted)]">
+                      <span lang="zh-Latn" className="font-pinyin">{option.pinyin}</span>
+                      {' · '}
+                      {option.gloss}
+                    </span>
+                  )}
+                </span>
+                {isAnswer ? (
+                  <Check className="size-5 shrink-0 text-[var(--jade-text)]" aria-label="Correct" />
+                ) : isWrongChoice ? (
+                  <X className="size-5 shrink-0 text-[var(--danger-text)]" aria-label="Incorrect" />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        {revealed && (
+          <div
+            role="status"
+            className="panel-reveal rounded-[14px] border border-[var(--divider)] bg-[var(--surface-muted)] p-3.5 max-w-md mx-auto text-center space-y-1.5"
+          >
+            {sentence && (
+              <p lang="zh-Hans" className="font-hanzi text-lg text-[var(--ink)] leading-[var(--leading-chinese)]">
+                {sentence}
+              </p>
+            )}
+            <p className="text-sm text-[var(--ink)]">
+              <span lang="zh-Hans" className="font-hanzi font-semibold">{clozeChoiceSet.answerWord}</span>
+              {' · '}
+              <span lang="zh-Latn" className="font-pinyin text-[var(--accent-text)]">{answerPinyin}</span>
+              {' · '}
+              {answerGloss}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   if (focusMode) {
     const hanzi = extractHanziChars(lexeme.word);
@@ -1321,6 +1687,11 @@ export function ReviewPage({
     if (tracing) prompt = 'Trace each stroke in order';
     else if (isPronunciation) prompt = 'Select the correct pronunciation';
     else if (isTone) prompt = 'Listen and select the tones';
+    else if (isCloze) {
+      prompt = clozeChoiceSet?.isSentenceCloze
+        ? 'Select the word that completes the sentence'
+        : 'Select the word that matches the meaning';
+    }
     else if (isFocusWriting) prompt = 'Write “' + recallGloss + '” from memory';
     else if (isTyping) prompt = 'Type “' + recallGloss + '” in Chinese';
 
@@ -1403,12 +1774,12 @@ export function ReviewPage({
           )}
         </section>
 
-        <div key={cardOccurrence} className="focus-practice-stage card-swap-enter space-y-3">
+        <div key={`${currentEntry.item.key}::${cardOccurrence}`} className="focus-practice-stage card-swap-enter space-y-3">
           {tracing ? (
-            <StrokeQuizCanvas word={lexeme.word} theme={settings.theme} mode="guided"
+            <StrokeQuizCanvas key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::focus-trace`} word={lexeme.word} theme={settings.theme} mode="guided"
               focusLayout maxSize={460} onComplete={finishTrace} />
           ) : isFocusWriting && !revealed && !paperStep ? (
-            <StrokeQuizCanvas word={lexeme.word} theme={settings.theme} mode="recall"
+            <StrokeQuizCanvas key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::focus-recall`} word={lexeme.word} theme={settings.theme} mode="recall"
               focusLayout maxSize={460} maskTargetChars externalHintSignal={hintSignal}
               onStrokeStateChange={handleRecallStrokeState} onComplete={handleStrokeComplete} />
           ) : paperStep && !revealed ? (
@@ -1443,7 +1814,13 @@ export function ReviewPage({
             </div>
           )}
 
-          {!isPronunciation && !isTone && !isFocusWriting && !isTyping && !revealed && (
+          {isCloze && (
+            <section aria-label="Cloze choices" className="space-y-2">
+              {renderClozeExercise()}
+            </section>
+          )}
+
+          {!isPronunciation && !isTone && !isCloze && !isFocusWriting && !isTyping && !revealed && (
             <div className="text-center space-y-2">
               <p lang="zh-Hans" className="font-hanzi text-2xl">
                 {lexeme.exampleSentence ? maskClozeOccurrences(lexeme.exampleSentence, lexeme.word) : recallGloss}
@@ -1558,6 +1935,12 @@ export function ReviewPage({
                 revealAnswer(true, true);
               }}>Show answer</Button>
             </>
+          ) : isCloze ? (
+            <>
+              <Button variant="primary" size="lg" fullWidth className="min-h-[50px]" disabled={!selectedClozeChoice}
+                onClick={handleClozeCheck}>Check</Button>
+              <Button variant="quiet" fullWidth onClick={handleClozeShowAnswer}>Show answer</Button>
+            </>
           ) : (
             <Button variant="primary" size="lg" fullWidth className="min-h-[50px]" onClick={() => revealAnswer(true, true)}>Show answer</Button>
           )}
@@ -1574,9 +1957,6 @@ export function ReviewPage({
     radical: lexeme.hanziItem?.radical,
     radicalName: lexeme.hanziItem?.radicalName,
   };
-  const clozeSentence = lexeme.exampleSentence
-    ? maskClozeOccurrences(lexeme.exampleSentence, lexeme.word)
-    : null;
 
   const sessionTotal = Math.max(1, progress.total);
 
@@ -1586,8 +1966,10 @@ export function ReviewPage({
       currentRecord.skillStage === 'produce' &&
       produceMode === 'stroke');
 
-  // Keep desktop guided stroke pad collapsed/masked on recognition fronts until revealed or explicitly opened
-  const canShowGuidedSideCanvas = sidePadIsRecall || revealed || (!isPronunciation && sideGuidedRevealed);
+  // Keep desktop guided stroke pad collapsed/masked on recognition fronts until revealed or explicitly opened.
+  // Cloze prompts stay blocked pre-reveal so the pad can never spoil the missing word.
+  const canShowGuidedSideCanvas =
+    sidePadIsRecall || revealed || (!isPronunciation && !isClozePreReveal && sideGuidedRevealed);
 
   // Strictly guarantee at most ONE active StrokeQuizCanvas across all viewports & drawers
   const showInlineRecognitionDrawer =
@@ -1756,7 +2138,7 @@ export function ReviewPage({
                   size="lg"
                   leadingIcon={<Volume2 className="w-5 h-5" />}
                   onClick={() =>
-                    playMandarinAudio({ text: lexeme.word, voice: settings.voiceGender })
+                    playMandarinAudio({ ...lexemeSpeech(lexeme), voice: settings.voiceGender })
                   }
                 >
                   Play Audio ({formatCount(lexeme.tones.length)}{' '}
@@ -1808,26 +2190,20 @@ export function ReviewPage({
             </div>
           )}
 
-          {activeTrack === 'recognition' && currentRecord.skillStage === 'cloze' && (
-            <div className="text-center space-y-4 py-2 sm:py-4">
-              <div className="text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
-                Contextual cloze · Recall the missing word
+          {isCloze && (
+            <section aria-label="Cloze choices" className="space-y-4 py-2 sm:py-4">
+              <div className="text-center text-xs font-medium text-[var(--ink-muted)] tracking-[0.02em]">
+                {clozeChoiceSet?.isSentenceCloze
+                  ? 'Contextual cloze · Choose the missing word'
+                  : 'Meaning match · Choose the word'}
               </div>
-              <div
-                lang="zh-Hans"
-                className="font-hanzi text-xl sm:text-2xl font-medium text-[var(--ink)] leading-[var(--leading-chinese)] max-w-lg mx-auto py-2"
-              >
-                {clozeSentence ?? recallGloss}
-              </div>
-              <p className="text-sm text-[var(--ink-muted)] max-w-md mx-auto">
-                {clozeGloss}
-              </p>
-              {settings.reviewShowVisuals && (
+              {renderClozeExercise()}
+              {settings.reviewShowVisuals && clozeChoiceSet?.isSentenceCloze && (
                 <div className="flex justify-center pt-1">
                   <WordVisualCard {...visualCueProps} gloss={recallGloss} hideWordText className="w-full max-w-sm" />
                 </div>
               )}
-            </div>
+            </section>
           )}
 
           {activeTrack === 'recognition' && currentRecord.skillStage === 'produce' && (
@@ -1932,7 +2308,7 @@ export function ReviewPage({
               ) : (
                 <div className="flex flex-col items-center space-y-2.5">
                   <StrokeQuizCanvas
-                    key={currentRecord.lexemeId}
+                    key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::inline-recall`}
                     word={lexeme.word}
                     theme={settings.theme}
                     mode="recall"
@@ -1988,7 +2364,7 @@ export function ReviewPage({
                 </p>
               ) : (
                 <StrokeQuizCanvas
-                  key={`${currentRecord.lexemeId}-write`}
+                  key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::writing-recall`}
                   word={lexeme.word}
                   theme={settings.theme}
                   mode="recall"
@@ -2003,7 +2379,7 @@ export function ReviewPage({
           )}
 
           {/* Pre-reveal inline Write Characters drawer (below xl, recognition track only, single-canvas safe) */}
-          {!revealed && !isPronunciation && showInlineRecognitionDrawer && (
+          {!revealed && !isPronunciation && !isCloze && showInlineRecognitionDrawer && (
             <div className="space-y-3">
               <div className="flex justify-center">
                 <Button
@@ -2037,7 +2413,7 @@ export function ReviewPage({
                     FSRS track.
                   </p>
                   <StrokeQuizCanvas
-                    key={`${currentRecord.lexemeId}-pre-pad`}
+                    key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::pre-pad`}
                     word={lexeme.word}
                     theme={settings.theme}
                     mode="guided"
@@ -2067,13 +2443,23 @@ export function ReviewPage({
                 <Button fullWidth size="lg" variant="primary" disabled={!pronunciationChoice}
                   onClick={() => revealAnswer(true, true)}>Check</Button>
               )}
+              {isCloze && clozeChoiceSet && clozeChoiceSet.options.length > 0 && (
+                <Button fullWidth size="lg" variant="primary" disabled={!selectedClozeChoice}
+                  onClick={handleClozeCheck}>Check</Button>
+              )}
               <Button
-                variant={isPronunciation ? "quiet" : "primary"}
+                variant={isPronunciation || isCloze ? "quiet" : "primary"}
                 size="lg"
                 leadingIcon={<Eye className="w-4 h-4" />}
                 onClick={() => {
-                  if (isPronunciation) setPronunciationChoice(null);
-                  revealAnswer(true, true);
+                  if (isPronunciation) {
+                    setPronunciationChoice(null);
+                    revealAnswer(true, true);
+                  } else if (isCloze) {
+                    handleClozeShowAnswer();
+                  } else {
+                    revealAnswer(true, true);
+                  }
                 }}
                 className="min-w-[200px]"
               >
@@ -2175,7 +2561,12 @@ export function ReviewPage({
                     label="Play pinned 造句 audio"
                     variant="quiet"
                     onClick={() =>
-                      playMandarinAudio({ text: pinnedZaoju.input, voice: settings.voiceGender })
+                      playMandarinAudio({
+                        text: pinnedZaoju.input,
+                        voice: settings.voiceGender,
+                        preferNeural: true,
+                        strictCompleteWord: true,
+                      })
                     }
                   >
                     <Volume2 className="w-4 h-4" />
@@ -2263,7 +2654,7 @@ export function ReviewPage({
                         Writing FSRS track.
                       </p>
                       <StrokeQuizCanvas
-                        key={`${currentRecord.lexemeId}-post-pad`}
+                        key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::post-pad`}
                         word={lexeme.word}
                         theme={settings.theme}
                         mode="guided"
@@ -2309,7 +2700,7 @@ export function ReviewPage({
 
               {sidePadIsRecall ? (
                 <StrokeQuizCanvas
-                  key={`side-recall-${currentRecord.lexemeId}`}
+                  key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::side-recall`}
                   word={lexeme.word}
                   theme={settings.theme}
                   mode="recall"
@@ -2321,7 +2712,7 @@ export function ReviewPage({
                 />
               ) : canShowGuidedSideCanvas ? (
                 <StrokeQuizCanvas
-                  key={`side-guided-${currentRecord.lexemeId}`}
+                  key={`${currentEntry.item.key}::${cardOccurrence}::${exerciseMode}::side-guided`}
                   word={lexeme.word}
                   theme={settings.theme}
                   mode="guided"
@@ -2333,21 +2724,29 @@ export function ReviewPage({
               ) : (
                 <div className="rounded-[14px] border border-dashed border-[var(--border)] bg-[var(--bg)] p-6 text-center space-y-4">
                   <p className="text-sm text-[var(--ink-muted)] leading-relaxed">
-                    Guided stroke pad stays hidden before reveal so it never spoils{' '}
-                    <strong className="text-[var(--ink)]">{currentRecord.skillStage}</strong>{' '}
-                    prompts.
+                    {isClozePreReveal ? (
+                      'The stroke pad stays hidden until you answer this cloze so it never spoils the missing word.'
+                    ) : (
+                      <>
+                        Guided stroke pad stays hidden before reveal so it never spoils{' '}
+                        <strong className="text-[var(--ink)]">{currentRecord.skillStage}</strong>{' '}
+                        prompts.
+                      </>
+                    )}
                   </p>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    leadingIcon={<Pencil className="w-4 h-4" />}
-                    onClick={() => setSideGuidedRevealed(true)}
-                  >
-                    <span className="hidden fine-pointer:inline font-mono text-xs mr-1">
-                      [W]
-                    </span>
-                    Open Guided Stroke Pad
-                  </Button>
+                  {!isClozePreReveal && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<Pencil className="w-4 h-4" />}
+                      onClick={() => setSideGuidedRevealed(true)}
+                    >
+                      <span className="hidden fine-pointer:inline font-mono text-xs mr-1">
+                        [W]
+                      </span>
+                      Open Guided Stroke Pad
+                    </Button>
+                  )}
                 </div>
               )}
 

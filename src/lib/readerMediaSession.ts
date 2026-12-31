@@ -11,6 +11,7 @@ export interface ReaderMediaContext {
   lessonId: string;
   register: 'main' | 'dialogue' | 'reading' | 'adult';
   selectedPoemId: string | null;
+  partId: string | null;
   sentenceId: string | null;
   status: ReaderMediaStatus;
   takeId: number;
@@ -25,6 +26,7 @@ export function createReaderMediaContext(
     lessonId,
     register,
     selectedPoemId,
+    partId: null,
     sentenceId: null,
     status: 'idle',
     takeId: 0,
@@ -37,27 +39,39 @@ export function switchReaderMediaScope(
     lessonId?: string;
     register?: ReaderMediaContext['register'];
     selectedPoemId?: string | null;
+    partId?: string | null;
   }
 ): { context: ReaderMediaContext; changed: boolean } {
   const lessonId = next.lessonId ?? ctx.lessonId;
   const register = next.register ?? ctx.register;
   const selectedPoemId = next.selectedPoemId !== undefined ? next.selectedPoemId : ctx.selectedPoemId;
+  const partId = next.partId !== undefined ? next.partId : ctx.partId;
   const changed =
     lessonId !== ctx.lessonId ||
     register !== ctx.register ||
-    selectedPoemId !== ctx.selectedPoemId;
+    selectedPoemId !== ctx.selectedPoemId ||
+    partId !== ctx.partId;
   if (!changed) return { context: ctx, changed: false };
   return {
     context: {
       lessonId,
       register,
       selectedPoemId,
+      partId,
       sentenceId: null,
       status: 'idle',
       takeId: ctx.takeId + 1,
     },
     changed: true,
   };
+}
+
+export function isReaderMediaRunCurrent(active: ReaderMediaContext, captured: ReaderMediaContext): boolean {
+  return active.lessonId === captured.lessonId &&
+    active.register === captured.register &&
+    active.selectedPoemId === captured.selectedPoemId &&
+    active.partId === captured.partId &&
+    active.takeId === captured.takeId;
 }
 
 export function isAsrResultAttachable(

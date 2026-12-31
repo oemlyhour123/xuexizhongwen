@@ -3,6 +3,7 @@ import {
   BookMarked,
   ChevronRight,
   Compass,
+  Dumbbell,
   ListChecks,
   Moon,
   PenTool,
@@ -157,6 +158,21 @@ export function MoreSheet({
           <div className="space-y-2">
             <div className="text-xs font-medium text-[var(--ink-muted)] px-1">Study Tools</div>
             <div className="bg-[var(--surface)] rounded-[14px] border border-[var(--border)] divide-y divide-[var(--divider)] overflow-hidden">
+              <a
+                href={buildAppPath({ tab: 'practice', bookId: activeBookId })}
+                onClick={onLinkClick('practice')}
+                aria-current={activeTab === 'practice' ? 'page' : undefined}
+                className={rowBase}
+              >
+                <div className="flex items-center gap-3">
+                  <Dumbbell className="size-5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+                  <div>
+                    <div className="text-sm font-medium text-[var(--ink)]">Practice</div>
+                    <div className="text-xs text-[var(--ink-muted)]">Mistakes, listening, speaking, and words</div>
+                  </div>
+                </div>
+                <ChevronRight className="size-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+              </a>
               <a
                 href={buildAppPath({ tab: 'quiz', bookId: activeBookId })}
                 onClick={onLinkClick('quiz')}

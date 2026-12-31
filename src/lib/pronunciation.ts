@@ -169,6 +169,7 @@ export interface SpeechRecognizer {
     opts?: { onStatus?: (status: 'listening' | 'stopped') => void }
   ) => Promise<{ transcript: string; confidence: number }>;
   abort: () => void;
+  stop: () => void;
 }
 
 export function createSpeechRecognizer(): SpeechRecognizer {
@@ -181,7 +182,7 @@ export function createSpeechRecognizer(): SpeechRecognizer {
       : undefined;
   const Ctor = w?.SpeechRecognition ?? w?.webkitSpeechRecognition;
   const isSupported = Boolean(Ctor);
-  let activeSession: { abort: (err: Error) => void } | null = null;
+  let activeSession: { abort: (err: Error) => void; stop: () => void } | null = null;
 
   const abort = () => {
     activeSession?.abort(new Error('Listening cancelled.'));
@@ -190,6 +191,7 @@ export function createSpeechRecognizer(): SpeechRecognizer {
   return {
     isSupported,
     abort,
+    stop: () => activeSession?.stop(),
     listenOnce(timeoutMs = 7000, opts) {
       return new Promise((resolve, reject) => {
         if (!Ctor) {
@@ -234,6 +236,13 @@ export function createSpeechRecognizer(): SpeechRecognizer {
         };
         const session = {
           abort: (err: Error) => finish(() => reject(err), true),
+          stop: () => {
+            try {
+              rec.stop();
+            } catch {
+              finish(() => reject(new Error('Listening cancelled.')), true);
+            }
+          },
         };
         activeSession = session;
         if (typeof document !== 'undefined') {

@@ -26,6 +26,7 @@ import { ToneColoredPinyin, ToneColoredWord } from '../ToneText.tsx';
 import { Button, IconButton } from '../ui/index.ts';
 
 export interface WordDefinitionPopoverProps {
+  beforeAudio?: () => void;
   segment: SegmentedWord;
   scriptMode: ScriptMode;
   toneColors: boolean;
@@ -98,6 +99,7 @@ export function WordDefinitionPopover({
   activeBookId,
   currentLessonId,
   onClose,
+  beforeAudio,
 }: WordDefinitionPopoverProps) {
   const sheetTitleId = useId();
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -141,6 +143,7 @@ export function WordDefinitionPopover({
 
   const handlePlay = useCallback(() => {
     setNotice(null);
+    beforeAudio?.();
     void playMandarinAudio({
       text: segment.text,
       voice: voiceGender,
@@ -152,7 +155,7 @@ export function WordDefinitionPopover({
     }).catch(() => {
       setNotice('Pronunciation audio is unavailable right now.');
     });
-  }, [segment.pinyin, segment.text, voiceGender]);
+  }, [beforeAudio, segment.pinyin, segment.text, voiceGender]);
 
   const handleEnroll = useCallback(async () => {
     if (busy || missingTargetIds.length === 0) return;

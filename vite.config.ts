@@ -26,13 +26,13 @@ export default defineConfig({
             urlPattern: /\/api\/tts\?/,
             handler: 'CacheFirst',
             options: {
-              cacheName: 'tts-audio-cache-v1',
+              cacheName: 'tts-audio-cache-v3',
               rangeRequests: true,
               expiration: {
                 maxEntries: 400,
                 maxAgeSeconds: 60 * 60 * 24 * 365,
               },
-              cacheableResponse: { statuses: [200] },
+              cacheableResponse: { statuses: [200], headers: { 'x-tts-cacheable': '1' } },
             },
           },
           {

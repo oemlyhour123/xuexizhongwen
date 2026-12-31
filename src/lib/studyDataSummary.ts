@@ -4,12 +4,7 @@ import { getLessonStudyContext } from './studyContext.ts';
 import type { ReviewLogEntry, StudyRecord } from './fsrs.ts';
 import type { PrereqStatusRecord, ZaojuEntry } from './db.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
-
-/**
- * Stability threshold (days) at which a recognition or writing FSRS card is
- * considered mastered. Mirrors `computeHanziMastery()` in `hanziGuidedPractice.ts`.
- */
-const MASTERY_STABILITY_DAYS = 2;
+import { isRecognitionMastered, isWritingMastered, parseHanziStageLogKey } from './hanziGuidedPractice.ts';
 
 const NO_BOOK_LABEL = 'Choose a textbook';
 const NO_LESSON_LABEL = 'No lesson selected';
@@ -85,6 +80,14 @@ export function computeStudyDataSummary(input: ComputeStudyDataSummaryInput): St
   let recognitionMasteredCount = 0;
   let writingMasteredCount = 0;
 
+  const writingLogs = new Map<string, ReviewLogEntry[]>();
+  for (const log of logs) {
+    const stage = parseHanziStageLogKey(log.lexemeId);
+    if (!stage) continue;
+    const entries = writingLogs.get(stage.lexemeId);
+    if (entries) entries.push(log);
+    else writingLogs.set(stage.lexemeId, [log]);
+  }
   for (const record of uniqueRecords.values()) {
     if (record.quarantined) {
       quarantinedCount += 1;
@@ -92,12 +95,8 @@ export function computeStudyDataSummary(input: ComputeStudyDataSummaryInput): St
     }
 
     fsrsEnrolledCount += 1;
-    if ((record.fsrsCard?.stability ?? 0) >= MASTERY_STABILITY_DAYS) {
-      recognitionMasteredCount += 1;
-    }
-    if ((record.writingFsrsCard?.stability ?? 0) >= MASTERY_STABILITY_DAYS) {
-      writingMasteredCount += 1;
-    }
+    if (isRecognitionMastered(record)) recognitionMasteredCount += 1;
+    if (isWritingMastered(record, writingLogs.get(record.lexemeId))) writingMasteredCount += 1;
   }
 
   // Deduplicate prereq statuses by character; the last entry wins cleanly.

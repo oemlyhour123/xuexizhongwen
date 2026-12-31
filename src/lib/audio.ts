@@ -6,6 +6,8 @@ import {
   tokenIndexAtTime,
   type KaraokeTimingManifest,
 } from './karaoke.ts';
+import type { ToneNum } from '../types/curriculum.ts';
+import { validateTtsPinyin } from './ttsPinyin.mjs';
 
 export type VoiceGender = 'female' | 'male';
 
@@ -24,8 +26,16 @@ export interface PlayMandarinAudioOptions {
   text: string;
   audioKey?: string;
   lessonCharacter?: boolean;
-  /** Optional expected pinyin reading used to gate bundled polyphone clips. */
+  /** Optional expected pinyin reading used to gate bundled polyphone clips and neural TTS. */
   expectedPinyin?: string;
+  /** Active reading tones (1-5) for the lexeme, when known. */
+  tones?: readonly number[];
+  /** Canonical lexeme identifier, when known. */
+  lexemeId?: string;
+  /** Prefer neural MP3 `/api/tts` over Web Speech even on non-Apple engines. */
+  preferNeural?: boolean;
+  /** Never accept partial word playback (missing first/middle/last syllable). */
+  strictCompleteWord?: boolean;
   voice?: VoiceGender;
   rate?: number;
   /** Suppress not-allowed/timeout feedback for auto-started playback (no user gesture yet). */
@@ -59,6 +69,11 @@ export const BUNDLED_POLYPHONE_CHARS: ReadonlySet<string> = new Set([
   '切', '为', '相', '正', '中', '干', '待', '长',
   '背', '见', '载', '假', '都', '还', '散', '曲',
   '乐', '种', '发', '觉', '只', '地', '教',
+  // Audited quarantine groups: bundled clips that played the wrong reading.
+  '漂', '飘', '亮', '辆', '量',
+  '什', '十', '实', '拾', '时', '石',
+  '几', '机', '鸡', '息', '西',
+  '脏', '缝', '应', '纪',
 ]);
 
 /**
@@ -93,7 +108,7 @@ export function canUseBundledCharacterClip(
 /** Same-origin endpoint that renders a real MP3 for on-demand playback on iOS. */
 export const TTS_API_PATH = '/api/tts';
 /** Bump when the endpoint contract or voice mapping changes to bust CDN/SW caches. */
-export const TTS_CACHE_VERSION = '1';
+export const TTS_CACHE_VERSION = '2';
 /** Maximum characters sent to /api/tts per request (matches api/tts.mjs). */
 export const IOS_TTS_MAX_CHARS = 180;
 /** How long a single HTMLAudioElement candidate may load before we try the next source. */
@@ -162,24 +177,56 @@ export function splitTextForTts(
   return chunks;
 }
 
+export { sanitizeTtsPinyin, TTS_MAX_PINYIN_LENGTH } from './ttsPinyin.mjs';
+
+/** Attach a linked lexeme's reading only to audio that speaks its headword. */
+export function getWordAudioMetadata(
+  text: string,
+  lexeme?: { word: string; traditional?: string; lexemeId: string; pinyin: string; tones: readonly ToneNum[] }
+) {
+  const spoken = text.trim().normalize('NFC');
+  if (!lexeme || (spoken !== lexeme.word.normalize('NFC') && spoken !== lexeme.traditional?.normalize('NFC'))) {
+    return {};
+  }
+  return {
+    expectedPinyin: lexeme.pinyin,
+    tones: lexeme.tones,
+    lexemeId: lexeme.lexemeId,
+    strictCompleteWord: true,
+  };
+}
+
 /** Build the cacheable URL for one TTS chunk. */
-export function buildTtsAudioUrl(text: string, voice: VoiceGender): string {
+export function buildTtsAudioUrl(
+  text: string,
+  voice: VoiceGender,
+  expectedPinyin?: string
+): string {
   const params = new URLSearchParams();
   params.set('text', text);
   params.set('voice', voice);
   params.set('v', TTS_CACHE_VERSION);
+  const pinyin = validateTtsPinyin(expectedPinyin, text);
+  if (pinyin) params.set('pinyin', pinyin);
   return `${TTS_API_PATH}?${params.toString()}`;
 }
 
 /**
  * Primary iOS/iPadOS real-media source: neural MP3 clips served by /api/tts.
  * Uses HTMLAudioElement, which ignores the hardware Ring/Silent switch.
+ * The optional pinyin hint is only attached when the text is a single chunk.
  */
-export function buildIosTtsCandidates(text: string, voice: VoiceGender): IosAudioCandidate[] {
+export function buildIosTtsCandidates(
+  text: string,
+  voice: VoiceGender,
+  expectedPinyin?: string
+): IosAudioCandidate[] {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
-  return splitTextForTts(text).map((chunk) => ({
+  const chunks = splitTextForTts(text);
+  const singleChunk = chunks.length === 1;
+  return chunks.map((chunk) => ({
     kind: 'tts',
-    src: buildTtsAudioUrl(chunk.text, voice),
+    src: buildTtsAudioUrl(chunk.text, voice, singleChunk ? expectedPinyin : undefined),
     startChar: chunk.startChar,
     endChar: chunk.endChar,
   }));
@@ -199,31 +246,37 @@ export function buildIosTtsCandidates(text: string, voice: VoiceGender): IosAudi
  */
 export function buildIosCharacterCandidates(
   text: string,
-  opts?: { expectedPinyin?: string }
+  opts?: { expectedPinyin?: string; requireCompleteCoverage?: boolean }
 ): IosAudioCandidate[] {
   const candidates: IosAudioCandidate[] = [];
   const singleChar = /^\p{Script=Han}$/u.test(text);
+  let hanCount = 0;
   let index = 0;
   while (index < text.length) {
     const codePoint = text.codePointAt(index);
     if (codePoint === undefined) break;
     const ch = String.fromCodePoint(codePoint);
     const next = index + ch.length;
-    if (
-      /^\p{Script=Han}$/u.test(ch) &&
-      canUseBundledCharacterClip(ch, {
-        lessonCharacter: true,
-        expectedPinyin: singleChar ? opts?.expectedPinyin : VERIFIED_BUNDLED_POLYPHONE_READINGS[ch],
-      })
-    ) {
-      candidates.push({
-        kind: 'character',
-        src: `/mandarin/${codePoint}.mp3`,
-        startChar: index,
-        endChar: next,
-      });
+    if (/^\p{Script=Han}$/u.test(ch)) {
+      hanCount += 1;
+      if (
+        canUseBundledCharacterClip(ch, {
+          lessonCharacter: true,
+          expectedPinyin: singleChar ? opts?.expectedPinyin : VERIFIED_BUNDLED_POLYPHONE_READINGS[ch],
+        })
+      ) {
+        candidates.push({
+          kind: 'character',
+          src: `/mandarin/${codePoint}.mp3`,
+          startChar: index,
+          endChar: next,
+        });
+      }
     }
     index = next;
+  }
+  if (opts?.requireCompleteCoverage && candidates.length !== hanCount) {
+    return [];
   }
   return candidates;
 }
@@ -317,20 +370,31 @@ function normalizeVoiceLang(lang: string): string {
   return lang.replace(/_/g, '-').toLowerCase();
 }
 
+function isMainlandMandarinLang(lang: string): boolean {
+  const normalized = normalizeVoiceLang(lang);
+  return (
+    normalized === 'zh-cn' ||
+    normalized === 'zh-hans' ||
+    normalized === 'zh-hans-cn' ||
+    normalized === 'cmn' ||
+    normalized === 'cmn-cn' ||
+    normalized === 'cmn-hans-cn' ||
+    (normalized.startsWith('cmn-') && !normalized.includes('tw') && !normalized.includes('hk'))
+  );
+}
+
 export function pickZhVoiceFromList<
   T extends Pick<SpeechSynthesisVoice, 'name' | 'lang'> & { localService?: boolean },
 >(voices: readonly T[], gender: VoiceGender): T | null {
-  const zhVoices = voices.filter((v) => normalizeVoiceLang(v.lang).startsWith('zh'));
+  const zhVoices = voices.filter((v) => normalizeVoiceLang(v.lang).startsWith('zh') || normalizeVoiceLang(v.lang).startsWith('cmn'));
   if (zhVoices.length === 0) return null;
   const nonNovelty = zhVoices.filter((v) => !isNoveltyVoice(v.name));
   const usable = nonNovelty.length > 0 ? nonNovelty : zhVoices;
-  const localVoices = usable.filter((v) => v.localService === true);
-  const servicePool = localVoices.length > 0 ? localVoices : usable;
-  const zhCn = servicePool.filter((v) => {
-    const lang = normalizeVoiceLang(v.lang);
-    return lang.includes('cn') || lang.includes('hans');
-  });
-  const pool = zhCn.length > 0 ? zhCn : servicePool;
+  const mainlandVoices = usable.filter((v) => isMainlandMandarinLang(v.lang));
+  // Mainland Mandarin beats a local zh-HK voice; within the chosen region, prefer local voices.
+  const regionPool = mainlandVoices.length > 0 ? mainlandVoices : usable;
+  const localVoices = regionPool.filter((v) => v.localService === true);
+  const pool = localVoices.length > 0 ? localVoices : regionPool;
   const targetHints = gender === 'female' ? FEMALE_VOICE_HINTS : MALE_VOICE_HINTS;
   const matched = pool.find((v) => targetHints.some((h) => v.name.toLowerCase().includes(h)));
   if (matched) return matched;
@@ -1235,6 +1299,8 @@ function playIosAudioSequence(
   opts: {
     rate: number;
     token: number;
+    /** When true, any missing/failed syllable makes the whole sequence fail. */
+    strictCompleteWord?: boolean;
     onStart?: () => void;
     onCharProgress?: (charPosition: number) => void;
     /** Shared error reporter; also stored in activeOnError for background stop notices. */
@@ -1247,6 +1313,7 @@ function playIosAudioSequence(
     let cursor = 0;
     let settled = false;
     let playedAny = false;
+    let completedCount = 0;
     let sequenceStarted = false;
     let candidate: IosAudioCandidate = candidates[0];
     let candidateStart = 0;
@@ -1307,6 +1374,10 @@ function playIosAudioSequence(
         return;
       }
       if (cursor >= candidates.length) {
+        if (opts.strictCompleteWord && completedCount !== candidates.length) {
+          settle('failed');
+          return;
+        }
         settle(playedAny ? 'played' : 'failed');
         return;
       }
@@ -1345,7 +1416,15 @@ function playIosAudioSequence(
         detachHandlers();
         // Only advance karaoke progress for clips that actually finished; a
         // failed chunk must not jump the highlight to its end (or to 100%).
-        if (completed) reportChar(current.endChar);
+        if (completed) {
+          completedCount += 1;
+          reportChar(current.endChar);
+        } else if (opts.strictCompleteWord) {
+          // A word with a missing first/middle/last syllable is never a success;
+          // stop before/after any partial playback and let the caller fall back.
+          settle('failed');
+          return;
+        }
         cursor += 1;
         loadCandidate();
       };
@@ -1445,6 +1524,10 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     text,
     audioKey,
     expectedPinyin,
+    tones: _tones,
+    lexemeId: _lexemeId,
+    preferNeural: preferNeuralOption,
+    strictCompleteWord = false,
     voice = 'female',
     rate = 1.0,
     silentOnAutoplayBlock = false,
@@ -1453,6 +1536,8 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     onStart,
     onError,
   } = options;
+  const preferNeural =
+    isAppleWebKit() || preferNeuralOption === true || strictCompleteWord === true;
   ensureAudioLifecycleListeners();
   unlockMobileAudio();
   const didCancelSpeech = stopAllAudioInternal();
@@ -1613,11 +1698,11 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
   }
 
   if (activeToken !== token) return;
-  if (isAppleWebKit()) {
+  if (preferNeural) {
     // iOS/iPadOS Safari runs speechSynthesis on a separate audio session that
     // the hardware Ring/Silent switch mutes regardless of navigator.audioSession.
-    // Play real HTMLAudio media (neural MP3 via /api/tts, then bundled character
-    // clips) before ever falling back to Web Speech.
+    // Strict review playback also prefers real neural MP3s over local voices.
+    // Order: /api/tts (online) -> complete bundled character clips -> Web Speech.
     const reportCharProgress = onProgress
       ? (charPosition: number) => {
           if (activeToken !== token) return;
@@ -1632,22 +1717,32 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     const sequenceOptions = {
       rate,
       token,
+      strictCompleteWord,
       onStart,
       onCharProgress: reportCharProgress,
       onError: handleError,
     };
     const ttsOutcome = await playIosAudioSequence(
-      buildIosTtsCandidates(text, voice),
+      buildIosTtsCandidates(text, voice, expectedPinyin),
       sequenceOptions
     );
-    if (ttsOutcome !== 'failed') return;
+    if (ttsOutcome === 'blocked' || ttsOutcome === 'cancelled') return;
+    if (ttsOutcome === 'played') return;
     if (activeToken !== token) return;
-    const characterOutcome = await playIosAudioSequence(
-      buildIosCharacterCandidates(text, { expectedPinyin }),
-      sequenceOptions
-    );
-    if (characterOutcome !== 'failed') return;
-    if (activeToken !== token) return;
+    // Never accept a partial word: offline clips must cover every Hanzi, and
+    // if any single character clip fails the strict sequence reports failure.
+    const characterCandidates = buildIosCharacterCandidates(text, {
+      expectedPinyin,
+      requireCompleteCoverage: strictCompleteWord,
+    });
+    if (characterCandidates.length > 0) {
+      const characterOutcome = await playIosAudioSequence(
+        characterCandidates,
+        sequenceOptions
+      );
+      if (characterOutcome !== 'failed') return;
+      if (activeToken !== token) return;
+    }
   }
   await speakWithWebSpeech(text, voice, rate, token, didCancelSpeech, {
     onStart,

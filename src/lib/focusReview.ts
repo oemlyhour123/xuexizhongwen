@@ -1,7 +1,7 @@
-import type { LexemeEntry } from '../data/curriculum.ts';
+import { LEXEME_MAP, type LexemeEntry } from '../data/curriculum.ts';
 import type { ReviewLogEntry } from './fsrs.ts';
 import { numberedToMarkedPinyin } from './pinyinTools.ts';
-import { getLocalDayKey } from './reviewSession.ts';
+import { getLocalDayKey, maskClozeOccurrences } from './reviewSession.ts';
 import { toTraditional } from './scriptConverter.ts';
 import type { LessonEvidenceSummary as LessonEvidence } from './studyEvidence.ts';
 
@@ -188,6 +188,184 @@ export function buildPronunciationChoices(
   ).slice(0, 2);
   distractors.splice(seedHash(seed) % 3, 0, correct);
   return { correct, options: distractors };
+}
+
+export type ClozeChoiceMode = 'sentence-cloze' | 'meaning-pick' | 'reveal-only';
+
+export interface ClozeChoiceOption {
+  lexemeId: string;
+  word: string;
+  pinyin: string;
+  gloss: string;
+  isCorrect: boolean;
+}
+
+export interface ClozeChoiceSet {
+  mode: ClozeChoiceMode;
+  /** Prompt shown before answering: masked sentence or English meaning. */
+  prompt: string;
+  /** Full example sentence when the prompt came from one. */
+  sentence?: string;
+  translation?: string;
+  /** Four Hanzi-only options (empty for reveal-only). */
+  options: ClozeChoiceOption[];
+  correctLexemeId: string;
+  answerWord: string;
+  answerPinyin: string;
+  answerGloss: string;
+  /** True when the cloze is a real sentence blank with visible Hanzi context. */
+  isSentenceCloze: boolean;
+}
+
+const HANZI_ONLY_PATTERN = /^\p{Script=Han}+$/u;
+
+function isHanziOnlyWord(word: string): boolean {
+  return HANZI_ONLY_PATTERN.test(word.normalize('NFC'));
+}
+
+function clozeWordKey(word: string): string {
+  return toTraditional(word.normalize('NFC')).normalize('NFC');
+}
+
+/**
+ * Builds a deterministic, Hanzi-only cloze multiple-choice exercise for ANY lexeme.
+ *
+ * - `sentence-cloze`: example sentence contains the word and leaves Hanzi context after masking.
+ * - `meaning-pick`: unsuitable examples (missing word / non-Hanzi / no remaining Hanzi context,
+ *   e.g. 先生, 吃惊, 一……就……, 哈) fall back to picking the word from its English meaning.
+ * - `reveal-only`: when fewer than 4 distinct Hanzi options exist (tiny custom pools), the
+ *   caller should reveal the answer without choices.
+ */
+function meaningKey(prompt: string): string {
+  return prompt.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+export function buildClozeChoices(
+  lexeme: LexemeEntry,
+  pool?: readonly LexemeEntry[]
+): ClozeChoiceSet {
+  const word = lexeme.word.normalize('NFC');
+  const answerWord = word;
+  const answerPinyin = lexeme.pinyin;
+  const answerGloss = lexeme.gloss;
+  const targetKeys = new Set<string>([
+    clozeWordKey(word),
+    lexeme.traditional ? clozeWordKey(lexeme.traditional) : '',
+    lexeme.lexemeId,
+  ].filter(Boolean));
+
+  const exampleSentence = lexeme.exampleSentence?.normalize('NFC');
+  let sentenceClozeEligible = false;
+  let maskedSentence = '';
+  if (exampleSentence && isHanziOnlyWord(word) && exampleSentence.includes(word)) {
+    maskedSentence = maskClozeOccurrences(exampleSentence, word);
+    // The blank itself must leave at least one visible Hanzi character of context.
+    sentenceClozeEligible = /\p{Script=Han}/u.test(maskedSentence);
+  }
+
+  const targetMeaning = sanitizePromptGloss(lexeme.gloss, lexeme, 'recall');
+  const targetMeaningKey = meaningKey(targetMeaning);
+  const poolEntries = pool ?? [...LEXEME_MAP.values()];
+  const candidateMap = new Map<string, LexemeEntry>();
+  const matchingGlosses: string[] = [];
+  for (const candidate of poolEntries) {
+    if (!candidate || !candidate.word) continue;
+    const cWord = candidate.word.normalize('NFC');
+    if (!isHanziOnlyWord(cWord)) continue;
+    // Exclude the target and every alternate ID / traditional variant of it.
+    if (targetKeys.has(candidate.lexemeId)) continue;
+    const key = clozeWordKey(cWord);
+    if (targetKeys.has(key)) continue;
+    if (!sentenceClozeEligible && meaningKey(sanitizePromptGloss(candidate.gloss, candidate, 'recall')) === targetMeaningKey) {
+      matchingGlosses.push(candidate.gloss);
+      continue;
+    }
+    if (!candidateMap.has(key)) candidateMap.set(key, candidate);
+  }
+
+  const targetPos = lexeme.vocabItem?.pos ?? '';
+  const targetLen = [...word].length;
+  const seeded = [...candidateMap.values()].map((candidate) => {
+    const cWord = candidate.word.normalize('NFC');
+    let score = 0;
+    if (targetPos && candidate.vocabItem?.pos === targetPos) score += 40;
+    if ([...cWord].length === targetLen) score += 24;
+    if (lexeme.lessonId && candidate.lessonId === lexeme.lessonId) score += 12;
+    if (candidate.kind === lexeme.kind) score += 6;
+    // Deterministic tie-break keeps generation stable across reloads/devices.
+    const tie = seedHash(lexeme.lexemeId + ':' + cWord);
+    return { candidate, score, tie };
+  });
+  seeded.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.tie - b.tie;
+  });
+
+  const compound = matchingGlosses.length && targetLen === 1
+    ? [lexeme.gloss, ...matchingGlosses].flatMap((gloss) => gloss.match(/\p{Script=Han}{2,}/gu) ?? [])
+        .find((text) => text.includes(word) && text.split(word).join('').length > 0)
+    : undefined;
+  const meaningPrompt = compound ? targetMeaning + ' (' + maskClozeOccurrences(compound, word) + ')' : targetMeaning;
+  const distractors = seeded.slice(0, 3).map(({ candidate }) => candidate);
+  const mode: ClozeChoiceMode =
+    distractors.length < 3 ? 'reveal-only' : sentenceClozeEligible ? 'sentence-cloze' : 'meaning-pick';
+
+  if (mode === 'reveal-only') {
+    return {
+      mode,
+      prompt: sentenceClozeEligible
+        ? maskedSentence
+        : meaningPrompt,
+      sentence: sentenceClozeEligible ? exampleSentence : undefined,
+      translation: lexeme.exampleEnglish,
+      options: [],
+      correctLexemeId: lexeme.lexemeId,
+      answerWord,
+      answerPinyin,
+      answerGloss,
+      isSentenceCloze: false,
+    };
+  }
+
+  const correctOption: ClozeChoiceOption = {
+    lexemeId: lexeme.lexemeId,
+    word,
+    pinyin: answerPinyin,
+    gloss: answerGloss,
+    isCorrect: true,
+  };
+  const optionEntries: Array<{ option: ClozeChoiceOption; key: string }> = [
+    { option: correctOption, key: clozeWordKey(word) },
+    ...distractors.map((candidate) => ({
+      key: clozeWordKey(candidate.word),
+      option: {
+        lexemeId: candidate.lexemeId,
+        word: candidate.word.normalize('NFC'),
+        pinyin: candidate.pinyin,
+        gloss: candidate.gloss,
+        isCorrect: false,
+      },
+    })),
+  ];
+  // Shuffle deterministically so the correct answer is not always first.
+  const shuffleSeed = lexeme.lexemeId + ':cloze-order';
+  optionEntries.sort((a, b) => seedHash(shuffleSeed + ':' + a.key) - seedHash(shuffleSeed + ':' + b.key));
+
+  const isSentenceCloze = mode === 'sentence-cloze';
+  return {
+    mode,
+    prompt: isSentenceCloze
+      ? maskedSentence
+      : meaningPrompt,
+    sentence: isSentenceCloze ? exampleSentence : undefined,
+    translation: lexeme.exampleEnglish,
+    options: optionEntries.map((entry) => entry.option),
+    correctLexemeId: lexeme.lexemeId,
+    answerWord,
+    answerPinyin,
+    answerGloss,
+    isSentenceCloze,
+  };
 }
 
 export function checkChineseOrPinyinInput(rawInput: string, lexeme: LexemeEntry): {

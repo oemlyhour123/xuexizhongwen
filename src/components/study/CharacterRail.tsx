@@ -50,7 +50,7 @@ export function CharacterRail({
     const lexId = getHanziLexemeId(h);
     const rec = recordMap.get(lexId);
     const readMastered = (rec?.fsrsCard.stability ?? 0) >= 2;
-    const mastery = computeHanziMastery(rec, drillStagesDone[h.char]);
+    const mastery = computeHanziMastery(rec, drillStagesDone[lexId]);
     const mastered = mastery.tier === 'mastered';
     const learning = mastery.tier === 'learning';
 
@@ -126,7 +126,7 @@ export function CharacterRail({
     const active = selectedChar === h.char;
     const lexId = getHanziLexemeId(h);
     const rec = recordMap.get(lexId);
-    const mastery = computeHanziMastery(rec, drillStagesDone[h.char]);
+    const mastery = computeHanziMastery(rec, drillStagesDone[lexId]);
     const mastered = mastery.tier === 'mastered';
     return (
       <button

@@ -26,6 +26,7 @@ import {
   sanitizeNumericSettings,
   sanitizeSettingsForBackup,
 } from './backupFormat.ts';
+import { isValidHanziDrillProgress } from './backupValidation.ts';
 import type { ReviewLogEntry, StudyRecord } from './fsrs.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
 import { mergeSyncSnapshots, type SyncSnapshot } from './syncMerge.ts';
@@ -121,6 +122,10 @@ export function validateRemoteSyncSnapshot(
     validateFsrsCard(rec.fsrsCard, `study_records[${i}].fsrsCard`);
     if (rec.writingFsrsCard !== undefined && rec.writingFsrsCard !== null) {
       validateFsrsCard(rec.writingFsrsCard, `study_records[${i}].writingFsrsCard`);
+    }
+    // The JSON payload carries both drill completion and the independent Known promotion stamp.
+    if (rec.hanziDrill !== undefined && !isValidHanziDrillProgress(rec.hanziDrill)) {
+      throw new Error(`Invalid cloud data: study_records[${i}].hanziDrill is invalid.`);
     }
     if (typeof rec.skillStage !== 'string' || !VALID_SKILL_STAGES.has(rec.skillStage)) {
       throw new Error(`Invalid cloud data: study_records[${i}].skillStage is invalid.`);

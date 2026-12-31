@@ -51,6 +51,7 @@ import {
   ALL_LESSONS,
   PREREQS_CATALOG,
   UNIQUE_PREREQ_CATALOG,
+  resolveCharacterLexemeId,
 } from '../data/curriculum.ts';
 import {
   getBook1To4Lesson,
@@ -234,6 +235,7 @@ interface UndoBulkState {
   affectedChars: string[];
   priorRecords: PrereqStatusRecord[];
   createdLexemeIds: string[];
+  appliedAt?: string;
   at: number;
 }
 
@@ -441,6 +443,7 @@ export function DiagnosticPage({
           affectedChars: result.affectedChars,
           priorRecords: result.priorRecords,
           createdLexemeIds: result.createdLexemeIds,
+          appliedAt: result.appliedAt,
           at: Date.now(),
         });
         onRefreshData();
@@ -462,7 +465,8 @@ export function DiagnosticPage({
       await undoBulkPrereqUpdates(
         undoState.affectedChars,
         undoState.priorRecords,
-        undoState.createdLexemeIds
+        undoState.createdLexemeIds,
+        undoState.appliedAt
       );
       setUndoState(null);
       setPlacementApplied(null);
@@ -536,7 +540,15 @@ export function DiagnosticPage({
       } else if (e.code === 'Space') {
         e.preventDefault();
         setPeekPinyin((v) => !v);
-        playMandarinAudio({ text: activeFlashCard.char, voice: settings.voiceGender });
+        playMandarinAudio({
+          text: activeFlashCard.char,
+          voice: settings.voiceGender,
+          expectedPinyin: activeFlashCard.pinyin,
+          tones: [activeFlashCard.tone],
+          lexemeId: resolveCharacterLexemeId(activeFlashCard.char),
+          preferNeural: true,
+          strictCompleteWord: true,
+        });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -632,6 +644,7 @@ export function DiagnosticPage({
         affectedChars: txResult.affectedChars,
         priorRecords: txResult.priorRecords,
         createdLexemeIds: txResult.createdLexemeIds,
+        appliedAt: txResult.appliedAt,
         at: Date.now(),
       });
       setPlacementApplied(
@@ -1507,6 +1520,10 @@ export function DiagnosticPage({
                       playMandarinAudio({
                         text: activePlacementItem.char,
                         voice: settings.voiceGender,
+                        expectedPinyin: activePlacementItem.pinyin,
+                        lexemeId: resolveCharacterLexemeId(activePlacementItem.char),
+                        preferNeural: true,
+                        strictCompleteWord: true,
                       })
                     }
                   >
@@ -1767,6 +1784,11 @@ export function DiagnosticPage({
                                 playMandarinAudio({
                                   text: activeFlashCard.char,
                                   voice: settings.voiceGender,
+                                  expectedPinyin: activeFlashCard.pinyin,
+                                  tones: [activeFlashCard.tone],
+                                  lexemeId: resolveCharacterLexemeId(activeFlashCard.char),
+                                  preferNeural: true,
+                                  strictCompleteWord: true,
                                 })
                               }
                             >
@@ -1806,6 +1828,11 @@ export function DiagnosticPage({
                               playMandarinAudio({
                                 text: activeFlashCard.char,
                                 voice: settings.voiceGender,
+                                expectedPinyin: activeFlashCard.pinyin,
+                                tones: [activeFlashCard.tone],
+                                lexemeId: resolveCharacterLexemeId(activeFlashCard.char),
+                                preferNeural: true,
+                                strictCompleteWord: true,
                               });
                             }}
                           >
@@ -2196,7 +2223,15 @@ export function DiagnosticPage({
                       <button
                         type="button"
                         onClick={() =>
-                          playMandarinAudio({ text: item.char, voice: settings.voiceGender })
+                          playMandarinAudio({
+                            text: item.char,
+                            voice: settings.voiceGender,
+                            expectedPinyin: item.pinyin,
+                            tones: [item.tone],
+                            lexemeId: resolveCharacterLexemeId(item.char),
+                            preferNeural: true,
+                            strictCompleteWord: true,
+                          })
                         }
                         className="min-w-[44px] min-h-[44px] flex flex-col justify-center text-left cursor-pointer rounded-[8px] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                         aria-label={`Hear ${item.char}, ${item.pinyin}, Book ${item.book} Lesson ${item.lesson}`}
@@ -2218,7 +2253,15 @@ export function DiagnosticPage({
                       <button
                         type="button"
                         onClick={() =>
-                          playMandarinAudio({ text: item.char, voice: settings.voiceGender })
+                          playMandarinAudio({
+                            text: item.char,
+                            voice: settings.voiceGender,
+                            expectedPinyin: item.pinyin,
+                            tones: [item.tone],
+                            lexemeId: resolveCharacterLexemeId(item.char),
+                            preferNeural: true,
+                            strictCompleteWord: true,
+                          })
                         }
                         className="min-w-[44px] min-h-[44px] -mr-2 -mt-2 inline-flex items-center justify-center rounded-[10px] text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                         aria-label={`Speak ${item.char}`}

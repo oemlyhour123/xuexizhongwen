@@ -6,6 +6,10 @@ export interface HanziStrokeData {
 
 const charDataCache = new Map<string, HanziStrokeData>();
 
+export function loadHanziData(char: string): Promise<HanziStrokeData> {
+  return new Promise((resolve, reject) => offlineCharDataLoader(char, resolve, reject));
+}
+
 export function charToHexFile(char: string): string {
   const cp = char.codePointAt(0);
   if (!cp) throw new Error(`Invalid character: ${char}`);

@@ -13,12 +13,34 @@ import {
 } from '../src/lib/activeBook.ts';
 import { computePlacementRecommendation } from '../src/lib/placementRecommendation.ts';
 import { enrollBookUnitWith } from '../src/lib/reviewSummary.ts';
-import { buildAppPath, resolveCanonicalRoute } from '../src/lib/router.ts';
+import { buildAppPath, parseAppRoute, resolveCanonicalRoute } from '../src/lib/router.ts';
+import { getDestinationTitle, MORE_MOBILE_TABS, PRIMARY_MOBILE_TABS, STUDIO_NAV_ITEMS } from '../src/components/shell/navConfig.ts';
 import { getCanonicalLessonId, getLessonStudyContext } from '../src/lib/studyContext.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const read = (rel) => readFileSync(path.join(rootDir, rel), 'utf8');
+
+test('Practice links follow the active book on desktop, mobile, and explicit entry', () => {
+  const practice = STUDIO_NAV_ITEMS.find((item) => item.id === 'practice');
+  assert.equal(practice.group, 'primary');
+  assert.equal(getDestinationTitle(practice.id), 'Practice');
+  assert.ok(MORE_MOBILE_TABS.includes(practice.id));
+  assert.ok(PRIMARY_MOBILE_TABS.length + 1 <= 5);
+  assert.match(read('src/components/shell/MoreSheet.tsx'), /buildAppPath\(\{ tab: 'practice', bookId: activeBookId \}\)/);
+
+  for (const bookId of ['b1', 'b2', 'b3', 'b4', 'b5']) {
+    const path = buildAppPath({ tab: practice.id, bookId });
+    assert.equal(path, '/' + bookId + '/practice');
+    const route = parseAppRoute(path);
+    assert.deepEqual(route, { tab: 'practice', bookId });
+    assert.deepEqual(resolveCanonicalRoute(path).route, route);
+    assert.deepEqual(resolveBootBookContext({
+      pathname: path, ownerScope: 'test', preference: null,
+      records: [], logs: [], quizAttempts: [], zaojuEntries: [], prereqs: [],
+    }), { kind: 'route', bookId, source: 'url' });
+  }
+});
 
 function createMemoryStorage() {
   const map = new Map();

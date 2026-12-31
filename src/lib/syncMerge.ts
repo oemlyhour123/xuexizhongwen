@@ -1,7 +1,47 @@
 import type { PrereqStatusRecord, ZaojuEntry, AppSettings, ItemFlagRecord } from './db.ts';
 import { mergeImportedSettings, sanitizeSettingsForBackup } from './backupFormat.ts';
-import type { ReviewLogEntry, StudyRecord } from './fsrs.ts';
+import type { HanziDrillProgress, ReviewLogEntry, StudyRecord } from './fsrs.ts';
 import type { QuizAttemptRecord } from './quizEngine.ts';
+import {
+  deriveHanziDrillProgress,
+  parseHanziStageLogKey,
+  preserveLegacyHanziPromotion,
+  promoteCompletedHanziDrill,
+  shouldPromoteHanziDrill,
+} from './hanziGuidedPractice.ts';
+
+const HANZI_DRILL_ISO_FIELDS = ['traceAt', 'ghostAt', 'recallAt', 'masteredAt', 'knownPromotedAt'] as const;
+
+function validIsoTimestamp(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  return Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+/**
+ * Per-stage earliest-timestamp merge: drill progress is monotonic, so a stage
+ * completed on ANY device stays completed everywhere and repeated syncs agree.
+ */
+export function mergeHanziDrillProgress(
+  local: HanziDrillProgress | undefined,
+  remote: HanziDrillProgress | undefined
+): HanziDrillProgress | undefined {
+  if (!local && !remote) return undefined;
+  const merged: HanziDrillProgress = {};
+  for (const field of HANZI_DRILL_ISO_FIELDS) {
+    const a = validIsoTimestamp(local?.[field]);
+    const b = validIsoTimestamp(remote?.[field]);
+    let earliest: string | undefined;
+    if (a && b) earliest = Date.parse(b) < Date.parse(a) ? b : a;
+    else earliest = a ?? b;
+    if (earliest) merged[field] = earliest;
+  }
+  if (!merged.masteredAt && merged.traceAt && merged.ghostAt && merged.recallAt) {
+    merged.masteredAt = new Date(
+      Math.max(Date.parse(merged.traceAt), Date.parse(merged.ghostAt), Date.parse(merged.recallAt))
+    ).toISOString();
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
 
 function compareIsoDesc(a?: string, b?: string): number {
   const ta = a ? Date.parse(a) : 0;
@@ -24,9 +64,10 @@ export function mergeStudyRecords(
 ): StudyRecord[] {
   const byId = new Map<string, StudyRecord>();
   for (const r of local) {
-    byId.set(r.lexemeId, r);
+    byId.set(r.lexemeId, preserveLegacyHanziPromotion(r));
   }
-  for (const incoming of remote) {
+  for (const remoteRecord of remote) {
+    const incoming = preserveLegacyHanziPromotion(remoteRecord);
     const existing = byId.get(incoming.lexemeId);
     if (!existing) {
       byId.set(incoming.lexemeId, incoming);
@@ -90,6 +131,14 @@ export function mergeStudyRecords(
         ? incoming.requestedReviewAt
         : existing.requestedReviewAt;
 
+    const mergedDrill = mergeHanziDrillProgress(existing.hanziDrill, incoming.hanziDrill);
+    const drillTimestamps = mergedDrill
+      ? HANZI_DRILL_ISO_FIELDS.map((f) => mergedDrill[f]).filter((v): v is string => Boolean(v))
+      : [];
+    const latestOverallUpdate = [mergedUpdatedAt, ...drillTimestamps]
+      .filter((v): v is string => Boolean(v))
+      .sort((a, b) => compareIsoDesc(b, a))[0];
+
     const merged: StudyRecord = {
       lexemeId: existing.lexemeId,
       fsrsCard: recWinner.fsrsCard,
@@ -104,13 +153,47 @@ export function mergeStudyRecords(
         ? { writingLapses: writeWinner.writingLapses }
         : {}),
       ...(writeWinner?.lastWrittenAt ? { lastWrittenAt: writeWinner.lastWrittenAt } : {}),
-      ...(mergedUpdatedAt ? { updatedAt: mergedUpdatedAt } : {}),
+      ...(mergedDrill ? { hanziDrill: mergedDrill } : {}),
+      ...(latestOverallUpdate ? { updatedAt: latestOverallUpdate } : {}),
       ...(existing.quarantined && incoming.quarantined ? { quarantined: true } : {}),
     };
 
     byId.set(incoming.lexemeId, merged);
   }
   return Array.from(byId.values());
+}
+
+/**
+ * Reconciles durable stage evidence and records the first Known promotion after a merge/import.
+ */
+export function reconcileHanziDrillFromLogs(
+  records: readonly StudyRecord[],
+  reviewLogs: readonly ReviewLogEntry[],
+  now = new Date()
+): StudyRecord[] {
+  const stageLogs = new Map<string, ReviewLogEntry[]>();
+  for (const log of reviewLogs) {
+    const stage = parseHanziStageLogKey(log.lexemeId);
+    if (!stage) continue;
+    const logs = stageLogs.get(stage.lexemeId);
+    if (logs) logs.push(log);
+    else stageLogs.set(stage.lexemeId, [log]);
+  }
+  return records.map((original) => {
+    const record = preserveLegacyHanziPromotion(original);
+    const derived = deriveHanziDrillProgress(record.lexemeId, stageLogs.get(record.lexemeId), record);
+    if (shouldPromoteHanziDrill(derived)) return promoteCompletedHanziDrill(record, derived, now);
+    const current = record.hanziDrill;
+    const same =
+      HANZI_DRILL_ISO_FIELDS.every((field) => derived[field] === current?.[field]);
+    if (same) return record;
+    if (Object.keys(derived).length === 0) {
+      if (!current) return record;
+      const { hanziDrill: _removed, ...rest } = record;
+      return rest;
+    }
+    return { ...record, hanziDrill: derived };
+  });
 }
 
 /**
@@ -254,6 +337,7 @@ export function mergeSyncSnapshots(local: SyncSnapshot, remote: Partial<SyncSnap
     remote.reviewLogs ?? [],
     (r) => `${r.timestamp}|${r.lexemeId}|${r.strand}|${r.rating}`
   );
+  const reconciledStudyRecords = reconcileHanziDrillFromLogs(studyRecords, reviewLogs);
   const zaojuEntries = mergeZaojuEntries(local.zaojuEntries, remote.zaojuEntries ?? []);
   const quizAttempts = mergeAppendOnly(
     local.quizAttempts,
@@ -273,7 +357,7 @@ export function mergeSyncSnapshots(local: SyncSnapshot, remote: Partial<SyncSnap
   );
 
   return {
-    studyRecords,
+    studyRecords: reconciledStudyRecords,
     prereqStatus,
     reviewLogs,
     zaojuEntries,

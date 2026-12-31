@@ -54,7 +54,15 @@ export function GuidedBuildStep({
     if (!allFilled) return;
     const ok = puzzle.slots.every((expected, idx) => slots[idx]?.glyph === expected.glyph);
     setStatus(ok ? 'correct' : 'wrong');
-    if (ok) void playMandarinAudio({ text: puzzle.contextWord, voice: voiceGender });
+    if (ok) {
+      void playMandarinAudio({
+        text: puzzle.contextWord,
+        voice: voiceGender,
+        expectedPinyin: puzzle.contextPinyin,
+        preferNeural: true,
+        strictCompleteWord: true,
+      });
+    }
   };
 
   const handleRetry = () => {
