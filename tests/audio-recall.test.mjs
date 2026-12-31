@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import {
@@ -74,6 +75,8 @@ function withMockBrowser(setup, fn) {
     document: globalThis.document,
     navigator: globalThis.navigator,
     Audio: globalThis.Audio,
+    Node: globalThis.Node,
+    MediaMetadata: globalThis.MediaMetadata,
     SpeechSynthesisUtterance: globalThis.SpeechSynthesisUtterance,
     MediaRecorder: globalThis.MediaRecorder,
     CustomEvent: globalThis.CustomEvent,
@@ -95,8 +98,20 @@ function withMockBrowser(setup, fn) {
   const createdBlobUrls = [];
   const revokedBlobUrls = [];
 
-  class MockAudio {
+  class MockNode {}
+  if (setup.mountAudio) {
+    documentTarget.body = {
+      children: new Set(),
+      appendChild(el) {
+        this.children.add(el);
+        el.isConnected = true;
+      },
+    };
+  }
+
+  class MockAudio extends MockNode {
     constructor(src = '') {
+      super();
       this.src = src;
       this.preload = '';
       this.muted = true;
@@ -109,6 +124,9 @@ function withMockBrowser(setup, fn) {
       this.playbackRate = 1;
       this.preservesPitch = true;
       this.attrs = {};
+      this.style = {};
+      this.isConnected = false;
+      this.loadedSources = [];
       this.playCalls = 0;
       this.pauseCalls = 0;
       this.onplaying = null;
@@ -123,6 +141,13 @@ function withMockBrowser(setup, fn) {
     }
     getAttribute(k) {
       return this.attrs[k];
+    }
+    load() {
+      this.loadedSources.push(this.src);
+    }
+    remove() {
+      documentTarget.body?.children.delete(this);
+      this.isConnected = false;
     }
     play() {
       this.playCalls += 1;
@@ -216,6 +241,7 @@ function withMockBrowser(setup, fn) {
       'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
     maxTouchPoints: setup.maxTouchPoints ?? 5,
     audioSession: setup.audioSession,
+    mediaSession: setup.mediaSession,
     mediaDevices: setup.mediaDevices,
   };
 
@@ -227,6 +253,8 @@ function withMockBrowser(setup, fn) {
     writable: true,
   });
   globalThis.Audio = MockAudio;
+  if (setup.mountAudio) globalThis.Node = MockNode;
+  if (setup.MediaMetadata) globalThis.MediaMetadata = setup.MediaMetadata;
   globalThis.SpeechSynthesisUtterance = MockUtterance;
   if (setup.MediaRecorder !== undefined) {
     globalThis.MediaRecorder = setup.MediaRecorder;
@@ -284,6 +312,8 @@ function withMockBrowser(setup, fn) {
       writable: true,
     });
     globalThis.Audio = originals.Audio;
+    globalThis.Node = originals.Node;
+    globalThis.MediaMetadata = originals.MediaMetadata;
     globalThis.SpeechSynthesisUtterance = originals.SpeechSynthesisUtterance;
     globalThis.MediaRecorder = originals.MediaRecorder;
     globalThis.CustomEvent = originals.CustomEvent;
@@ -400,18 +430,27 @@ test('Shadowing recorder owns audioSession across pending/active capture and rel
           }),
       },
     },
-    async () => {
+    async ({ window, document }) => {
+      initMobileAudioLifecycle();
+      const dispatchForegroundEvents = () => {
+        document.dispatchEvent({ type: 'visibilitychange' });
+        window.dispatchEvent({ type: 'focus' });
+        window.dispatchEvent({ type: 'pageshow' });
+      };
       const rec = createShadowingRecorder();
       const startPromise = rec.start();
       // Pending getUserMedia already holds ownership in 'play-and-record'.
       assert.equal(session.type, 'play-and-record');
       assert.equal(configurePlaybackAudioSession('playback'), false);
+      dispatchForegroundEvents();
       assert.equal(session.type, 'play-and-record');
 
       resolveGUM(stream);
       await startPromise;
       assert.equal(session.type, 'play-and-record');
       assert.equal(configurePlaybackAudioSession('playback'), false);
+      dispatchForegroundEvents();
+      assert.equal(session.type, 'play-and-record');
 
       // Normal stop restores 'playback'.
       const result = await rec.stop();
@@ -2001,6 +2040,7 @@ function finishMockMediaPlayback(el, beforePlaying) {
 }
 
 test('iOS primes the shared element during the tap, fetches TTS once, and replays the cached blob', async () => {
+  const firstResponse = Promise.withResolvers();
   const calls = [];
   const primes = [];
   const played = [];
@@ -2009,17 +2049,19 @@ test('iOS primes the shared element during the tap, fetches TTS once, and replay
   await withMockBrowser(
     {
       disableAudioContext: true,
+      mountAudio: true,
       objectUrl: true,
       fetch: mockTtsFetch((url, init) => {
-        calls.push({ url, init, primeCount: primes.length });
-        return Promise.resolve(mockTtsResponse('1'));
+        calls.push({ url, init, primeCount: primes.length, looping: primes.at(-1)?.el.loop });
+        return firstResponse.promise;
       }),
       onAudioPlay: (el) => {
         if (el.src.startsWith('data:')) {
           primes.push({ el, inTap });
           return Promise.resolve();
         }
-        played.push({ el, src: el.src, rate: el.playbackRate });
+        assert.equal(el.loadedSources.at(-1), el.src, 'load runs before playing a swapped source');
+        played.push({ el, src: el.src, rate: el.playbackRate, looping: el.loop });
         return finishMockMediaPlayback(el, () => {
           el.playbackRate = 1;
           el.preservesPitch = false;
@@ -2044,15 +2086,23 @@ test('iOS primes the shared element during the tap, fetches TTS once, and replay
       assert.equal(primes[1].el, shared);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].primeCount, 2);
+      assert.equal(calls[0].looping, true);
+      await Promise.resolve();
+      assert.equal(shared.loop, true, 'silent audio keeps looping while the TTS response is pending');
+      assert.equal(shared.paused, false);
+      assert.equal(shared.getAttribute('aria-hidden'), 'true');
+      assert.equal(shared.style.cssText, 'position:fixed;width:0;height:0;opacity:0;pointer-events:none;');
+      assert.deepEqual([...ctx.document.body.children], [shared]);
       assert.equal(calls[0].init.method, 'GET');
       assert.equal(new Headers(calls[0].init.headers).has('range'), false);
       assert.equal(calls[0].url, buildTtsAudioUrl(options.text, 'female'));
+      firstResponse.resolve(mockTtsResponse('1'));
       await first;
 
       const [{ url, blob }] = ctx.createdBlobUrls;
       assert.equal(blob.size, 256);
       assert.equal(blob.type, 'audio/mpeg');
-      assert.deepEqual(played, [{ el: shared, src: url, rate: 0.75 }]);
+      assert.deepEqual(played, [{ el: shared, src: url, rate: 0.75, looping: false }]);
       const replay = playMandarinAudio(options);
       assert.equal(played.length, 2, 'cached media starts synchronously');
       await replay;
@@ -2063,8 +2113,203 @@ test('iOS primes the shared element during the tap, fetches TTS once, and replay
       assert.deepEqual(ctx.revokedBlobUrls, []);
       assert.deepEqual(rates, [[0.75, true], [0.75, true]]);
       assert.equal(ctx.speechCalls.length, 0);
+      assert.deepEqual(shared.loadedSources, [url, url]);
+      __resetAudioStateForTests();
+      assert.equal(shared.isConnected, false);
+      assert.equal(ctx.document.body.children.size, 0);
     }
   );
+});
+
+test('iOS reasserts the playback session in the tap and on each foreground event', async () => {
+  let type = 'playback';
+  const writes = [];
+  const audioSession = {
+    get type() { return type; },
+    set type(value) {
+      writes.push(value);
+      type = value;
+    },
+  };
+  const primeWrites = [];
+  await withMockBrowser(
+    {
+      audioSession,
+      disableAudioContext: true,
+      fetch: mockTtsFetch(() => Promise.resolve(mockTtsResponse('1'))),
+      onAudioPlay(el) {
+        if (el.src.startsWith('data:audio/wav')) {
+          if (el.loop) primeWrites.push(...writes.slice(-2));
+          return Promise.resolve();
+        }
+        return finishMockMediaPlayback(el);
+      },
+    },
+    async ({ window, document }) => {
+      initMobileAudioLifecycle();
+      assert.deepEqual(writes, ['playback']);
+      for (const [target, event] of [
+        [document, 'visibilitychange'],
+        [window, 'focus'],
+        [window, 'pageshow'],
+      ]) {
+        writes.length = 0;
+        target.dispatchEvent({ type: event });
+        assert.deepEqual(writes, ['auto', 'playback'], event);
+      }
+      writes.length = 0;
+      document.visibilityState = 'hidden';
+      document.dispatchEvent({ type: 'visibilitychange' });
+      assert.deepEqual(writes, []);
+      document.visibilityState = 'visible';
+      const playback = playMandarinAudio({ text: '朋友' });
+      assert.deepEqual(primeWrites, ['auto', 'playback']);
+      writes.length = 0;
+      window.dispatchEvent({ type: 'focus' });
+      assert.deepEqual(writes, ['playback'], 'the foreground callback does not cycle an active session');
+      await playback;
+      __resetAudioStateForTests();
+      assert.equal(document.listenerCount('visibilitychange'), 0);
+      assert.equal(window.listenerCount('focus'), 0);
+      assert.equal(window.listenerCount('pageshow'), 0);
+    }
+  );
+});
+
+test('iOS retries a failed TTS blob once as an MP3 data URL, including cached playback', async () => {
+  const dataUrl = `data:audio/mpeg;base64,${Buffer.alloc(256).toString('base64')}`;
+  for (const failure of [
+    'error event and stale rejection',
+    'play rejection',
+    'autoplay blocked',
+    'fallback failure',
+    'oversized blob',
+  ]) {
+    const sources = [];
+    const autoplayBlocks = [];
+    let fetches = 0;
+    await withMockBrowser(
+      {
+        disableAudioContext: true,
+        objectUrl: true,
+        fetch: mockTtsFetch(() => {
+          fetches += 1;
+          if (failure === 'oversized blob') {
+            return Promise.resolve(new Response(new Uint8Array(512 * 1024 + 1), {
+              headers: { 'Content-Type': 'audio/mpeg' },
+            }));
+          }
+          return Promise.resolve(mockTtsResponse('1'));
+        }),
+        onAudioPlay(el) {
+          if (el.src.startsWith('data:audio/wav')) return Promise.resolve();
+          sources.push(el.src);
+          if (el.src.startsWith('blob:')) {
+            if (failure === 'autoplay blocked') {
+              return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'));
+            }
+            if (failure !== 'play rejection') el.onerror?.();
+            return Promise.reject(new DOMException('Cannot decode the blob', 'NotSupportedError'));
+          }
+          if (el.src === dataUrl && failure === 'fallback failure') {
+            return Promise.reject(new DOMException('Cannot decode the data URL', 'NotSupportedError'));
+          }
+          return finishMockMediaPlayback(el);
+        },
+      },
+      async ({ speechCalls }) => {
+        const options = {
+          text: '朋友',
+          onAutoplayBlocked: (code) => autoplayBlocks.push(code),
+        };
+        await playMandarinAudio(options);
+        if (failure === 'autoplay blocked') {
+          assert.deepEqual(sources, ['blob:mock-1']);
+        } else if (failure === 'fallback failure') {
+          assert.deepEqual(sources, ['blob:mock-1', dataUrl, '/mandarin/26379.mp3', '/mandarin/21451.mp3']);
+        } else if (failure === 'oversized blob') {
+          assert.deepEqual(sources, ['blob:mock-1', '/mandarin/26379.mp3', '/mandarin/21451.mp3']);
+        } else {
+          assert.deepEqual(sources, ['blob:mock-1', dataUrl]);
+          await playMandarinAudio(options);
+          assert.deepEqual(sources, ['blob:mock-1', dataUrl, 'blob:mock-1', dataUrl]);
+        }
+        assert.equal(fetches, 1);
+        assert.deepEqual(autoplayBlocks, failure === 'autoplay blocked' ? ['not-allowed'] : []);
+        assert.deepEqual(speechCalls, []);
+      }
+    );
+  }
+});
+
+test('iOS media session tracks starts, ends and system pause or stop actions', async () => {
+  const handlers = new Map();
+  const mediaSession = {
+    setActionHandler(action, handler) { handlers.set(action, handler); },
+  };
+  class MockMediaMetadata {
+    constructor({ title }) { this.title = title; }
+  }
+
+  await withMockBrowser(
+    {
+      disableAudioContext: true,
+      mediaSession,
+      MediaMetadata: MockMediaMetadata,
+      fetch: mockTtsFetch(() => Promise.resolve(mockTtsResponse('1'))),
+    },
+    async ({ audioInstances }) => {
+      const options = { text: '你', lessonCharacter: true };
+      for (const action of ['ended', 'pause', 'stop']) {
+        const pending = playMandarinAudio(options);
+        const [, el] = audioInstances;
+        assert.equal(mediaSession.playbackState, 'none');
+        el.onplaying();
+        assert.equal(mediaSession.playbackState, 'playing');
+        assert.equal(mediaSession.metadata.title, options.text);
+        if (action === 'ended') {
+          el.ended = true;
+          el.paused = true;
+          el.onended();
+        } else {
+          handlers.get(action)();
+          assert.equal(el.paused, true);
+        }
+        await pending;
+        assert.equal(mediaSession.playbackState, 'none');
+        assert.equal(mediaSession.metadata, null);
+        assert.equal(handlers.get('pause'), null);
+        assert.equal(handlers.get('stop'), null);
+      }
+      assert.deepEqual(audioInstances[1].loadedSources, Array(3).fill('/mandarin/20320.mp3'));
+    }
+  );
+});
+
+test('iOS TTS plays when MediaSession is absent or throws', async () => {
+  const unsupported = () => { throw new Error('unsupported'); };
+  const throwingSession = Object.defineProperties(
+    { setActionHandler: unsupported },
+    { playbackState: { set: unsupported }, metadata: { set: unsupported } }
+  );
+  for (const mediaSession of [undefined, throwingSession]) {
+    await withMockBrowser(
+      {
+        disableAudioContext: true,
+        mediaSession,
+        MediaMetadata: class {},
+        fetch: mockTtsFetch(() => Promise.resolve(mockTtsResponse('1'))),
+        onAudioPlay(el) {
+          return el.src.startsWith('data:audio/wav') ? Promise.resolve() : finishMockMediaPlayback(el);
+        },
+      },
+      async () => {
+        let starts = 0;
+        await playMandarinAudio({ text: '朋友', onStart: () => { starts += 1; } });
+        assert.equal(starts, 1);
+      }
+    );
+  }
 });
 
 test('iOS TTS blob cache refreshes hits, revokes the least recently used URL, and clears on reset', async () => {
@@ -2159,6 +2404,8 @@ test('iOS reports a blocked shared-element prime and aborts TTS without calling 
       assert.deepEqual(blocked, ['not-allowed']);
       assert.equal(signal.aborted, true);
       assert.equal(plays, 2);
+      assert.equal(ctx.audioInstances[1].loop, false);
+      assert.equal(ctx.audioInstances[1].paused, true);
       assert.deepEqual(ctx.createdBlobUrls, []);
       assert.deepEqual(ctx.speechCalls, []);
       assert.deepEqual(ctx.dispatchedAudioErrors, []);
@@ -2218,10 +2465,12 @@ test('iOS stopAllAudio aborts the fetch and ignores a late prime or response', a
     async (ctx) => {
       const pending = playMandarinAudio({ text: '朋友' });
       const [, el] = ctx.audioInstances;
+      assert.equal(el.loop, true);
       stopAllAudio();
       await pending;
       assert.equal(signal.aborted, true);
       assert.equal(el.paused, true);
+      assert.equal(el.loop, false);
       prime.resolve();
       response.resolve(mockTtsResponse('1'));
       await Promise.resolve();
@@ -2537,6 +2786,90 @@ test('iOS TTS routing: Vercel serves mandarin/api directly and PWA caches /api/t
   assert.ok(vite.includes('/\\/api\\/tts\\?/'), 'PWA should runtime-cache /api/tts MP3s');
   assert.ok(vite.includes('tts-audio-cache-v3'));
   assert.ok(vite.includes('/^\\/mandarin\\//'), 'navigate fallback should exclude mandarin clips');
+});
+
+test('PWA update banner checks registration on foreground resume at most once per minute', async () => {
+  const { build } = await import('vite');
+  const [{ output: [{ code }] }] = await build({
+    configFile: false,
+    publicDir: false,
+    logLevel: 'silent',
+    build: {
+      write: false,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(new URL('../src/components/PwaUpdateBanner.tsx', import.meta.url)),
+        formats: ['cjs'],
+      },
+      rolldownOptions: {
+        external: ['react', 'react/jsx-runtime', 'lucide-react', 'virtual:pwa-register/react'],
+      },
+    },
+  });
+  const window = createEventTarget();
+  const document = Object.assign(createEventTarget(), { visibilityState: 'visible' });
+  const exports = {};
+  let now = 0;
+  let onRegisteredSW;
+  let cleanup;
+  let updates = 0;
+  runInNewContext(code, {
+    exports,
+    module: { exports },
+    window,
+    document,
+    Date: { now: () => now },
+    require(id) {
+      if (id === 'react') {
+        return {
+          useRef: (current) => ({ current }),
+          useEffect: (effect) => { cleanup = effect(); },
+        };
+      }
+      if (id === 'virtual:pwa-register/react') {
+        return {
+          useRegisterSW(options) {
+            onRegisteredSW = options.onRegisteredSW;
+            return { needRefresh: [false, () => {}] };
+          },
+        };
+      }
+      assert.ok(['lucide-react', 'react/jsx-runtime'].includes(id), id);
+      return {};
+    },
+  });
+  assert.equal(exports.PwaUpdateBanner({}), null);
+  window.dispatchEvent({ type: 'focus' });
+  assert.equal(updates, 0);
+  onRegisteredSW('/sw.js', {
+    update() {
+      updates += 1;
+      return Promise.reject(new Error('offline'));
+    },
+  });
+
+  document.visibilityState = 'hidden';
+  document.dispatchEvent({ type: 'visibilitychange' });
+  assert.equal(updates, 0);
+  document.visibilityState = 'visible';
+  document.dispatchEvent({ type: 'visibilitychange' });
+  window.dispatchEvent({ type: 'focus' });
+  assert.equal(updates, 1);
+
+  now = 59_999;
+  window.dispatchEvent({ type: 'focus' });
+  assert.equal(updates, 1);
+  now = 60_000;
+  window.dispatchEvent({ type: 'focus' });
+  document.dispatchEvent({ type: 'visibilitychange' });
+  assert.equal(updates, 2);
+
+  cleanup();
+  assert.equal(window.listenerCount('focus'), 0);
+  assert.equal(document.listenerCount('visibilitychange'), 0);
+  now = 120_000;
+  window.dispatchEvent({ type: 'focus' });
+  assert.equal(updates, 2);
 });
 
 test('Astra #2: Workbox caches only explicitly verified TTS responses', async (t) => {

@@ -443,7 +443,9 @@ let audioCtxUnlocked = false;
 let sharedAudioEl: HTMLAudioElement | null = null;
 let sharedAudioUnlocked = false;
 const MAX_TTS_BLOB_CACHE = 120;
-const ttsBlobUrlCache = new Map<string, string>();
+const MAX_TTS_DATA_URL_BYTES = 512 * 1024;
+type TtsBlob = { url: string; blob: Blob };
+const ttsBlobUrlCache = new Map<string, TtsBlob>();
 let silentKeepaliveEl: HTMLAudioElement | null = null;
 let keepaliveOwnerToken: number | null = null;
 let sharedAudioCtx: AudioContext | null = null;
@@ -476,6 +478,51 @@ export function configurePlaybackAudioSession(mode: AudioSessionMode = 'playback
     return true;
   } catch {
     return false;
+  }
+}
+
+function reassertPlaybackAudioSession(): boolean {
+  if (activeRecorderOwners.size > 0) return false;
+  try {
+    const session = getNavigatorAudioSession();
+    if (!session) return false;
+    if (isAppleWebKit() && !hasActiveSpeech() && session.type === 'playback') {
+      // WebKit can skip committing an assignment that matches its current type.
+      session.type = 'auto';
+    }
+    session.type = 'playback';
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function syncNavigatorMediaSession(state: 'playing' | 'none', title?: string): void {
+  if (typeof navigator === 'undefined') return;
+  try {
+    const session = navigator.mediaSession;
+    if (!session) return;
+    try {
+      session.playbackState = state;
+    } catch {
+      // Older WebKit builds may reject playbackState assignments.
+    }
+    try {
+      if (typeof MediaMetadata === 'function') {
+        session.metadata = state === 'playing' ? new MediaMetadata({ title }) : null;
+      }
+    } catch {
+      // Metadata is optional for playback.
+    }
+    for (const action of ['pause', 'stop'] as const) {
+      try {
+        session.setActionHandler(action, state === 'playing' ? stopAllAudio : null);
+      } catch {
+        // WebKit support varies by action.
+      }
+    }
+  } catch {
+    // MediaSession is optional for playback.
   }
 }
 
@@ -613,7 +660,20 @@ function getSharedAudioElement(): HTMLAudioElement {
     sharedAudioEl.preload = 'auto';
     applyPlaybackElementProps(sharedAudioEl);
   }
-  return sharedAudioEl;
+  const el = sharedAudioEl;
+  if (
+    typeof document !== 'undefined' &&
+    document.body &&
+    typeof document.body.appendChild === 'function' &&
+    typeof Node !== 'undefined' &&
+    el instanceof Node &&
+    !el.isConnected
+  ) {
+    el.setAttribute('aria-hidden', 'true');
+    el.style.cssText = 'position:fixed;width:0;height:0;opacity:0;pointer-events:none;';
+    document.body.appendChild(el);
+  }
+  return el;
 }
 
 function getSilentKeepaliveElement(): HTMLAudioElement | null {
@@ -945,6 +1005,7 @@ export function initMobileAudioLifecycle(): void {
   };
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') handleBackground();
+    else if (document.visibilityState === 'visible') reassertPlaybackAudioSession();
   };
   const onVoicesChanged = () => {
     try {
@@ -955,6 +1016,8 @@ export function initMobileAudioLifecycle(): void {
   };
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('pagehide', handleBackground);
+  window.addEventListener('focus', reassertPlaybackAudioSession);
+  window.addEventListener('pageshow', reassertPlaybackAudioSession);
   let synthVoicesBound = false;
   if ('speechSynthesis' in window) {
     try {
@@ -967,6 +1030,8 @@ export function initMobileAudioLifecycle(): void {
   lifecycleListenersCleanup = () => {
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', handleBackground);
+    window.removeEventListener('focus', reassertPlaybackAudioSession);
+    window.removeEventListener('pageshow', reassertPlaybackAudioSession);
     if (synthVoicesBound && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
@@ -1024,6 +1089,7 @@ function stopAllAudioInternal(): boolean {
   activeToken += 1;
   runActiveCleanup();
   activeOnError = null;
+  if (sharedAudioEl) sharedAudioEl.loop = false;
   if (activeAudioEl) {
     try {
       activeAudioEl.onpause = null;
@@ -1037,6 +1103,7 @@ function stopAllAudioInternal(): boolean {
   const didCancelSpeech = cancelSpeechIfActive();
   activeUtterance = null;
   stopKeepalive();
+  syncNavigatorMediaSession('none');
   return didCancelSpeech;
 }
 
@@ -1067,9 +1134,10 @@ export function __resetAudioStateForTests(): void {
   unlockAudioCtxInFlight = null;
   unlockSilentElInFlight = null;
   lastUnlockTickAt = -1;
+  sharedAudioEl?.remove?.();
   sharedAudioEl = null;
   sharedAudioUnlocked = false;
-  for (const blobUrl of ttsBlobUrlCache.values()) URL.revokeObjectURL(blobUrl);
+  for (const { url } of ttsBlobUrlCache.values()) URL.revokeObjectURL(url);
   ttsBlobUrlCache.clear();
   silentKeepaliveEl = null;
   keepaliveOwnerToken = null;
@@ -1311,6 +1379,7 @@ function playIosAudioSequence(
   opts: {
     rate: number;
     token: number;
+    title: string;
     /** When true, any missing/failed syllable makes the whole sequence fail. */
     strictCompleteWord?: boolean;
     onStart?: () => void;
@@ -1332,7 +1401,7 @@ function playIosAudioSequence(
     let interval: ReturnType<typeof setInterval> | null = null;
     let watchdog: ReturnType<typeof setTimeout> | null = null;
     let activeFetchController: AbortController | null = null;
-    let ephemeralBlobUrl: string | null = null;
+    let ephemeralBlob: TtsBlob | null = null;
 
     const stopInterval = () => {
       if (interval !== null) {
@@ -1364,11 +1433,12 @@ function playIosAudioSequence(
       stopInterval();
       stopWatchdog();
       detachHandlers();
+      el.loop = false;
       activeFetchController?.abort();
       activeFetchController = null;
-      if (ephemeralBlobUrl !== null) {
-        URL.revokeObjectURL(ephemeralBlobUrl);
-        ephemeralBlobUrl = null;
+      if (ephemeralBlob !== null) {
+        URL.revokeObjectURL(ephemeralBlob.url);
+        ephemeralBlob = null;
       }
     };
     const settle = (outcome: IosSequenceOutcome) => {
@@ -1381,6 +1451,7 @@ function playIosAudioSequence(
         activeAudioEl = null;
         activeCleanup = null;
         activeOnError = null;
+        syncNavigatorMediaSession('none');
       }
       resolve(outcome);
     };
@@ -1421,10 +1492,11 @@ function playIosAudioSequence(
       let candidateStarted = false;
       const isCurrentCandidate = () => !candidateDone && !settled && activeToken === opts.token;
 
-      configurePlaybackAudioSession('playback');
+      // Reassert before marking the element active so WebKit can cycle an idle session.
+      if (!sharedAudioUnlocked) reassertPlaybackAudioSession();
+      else configurePlaybackAudioSession('playback');
       applyPlaybackElementProps(el);
       detachHandlers();
-      el.loop = false;
       activeAudioEl = el;
 
       const advance = (completed: boolean) => {
@@ -1454,26 +1526,48 @@ function playIosAudioSequence(
         if (isCurrentCandidate()) {
           candidateDone = true;
           sharedAudioUnlocked = false;
-          clearCandidate();
+          settle('blocked');
           pauseElement();
           opts.onError('not-allowed', 'Audio playback was blocked. Tap Play to allow sound.');
-          settle('blocked');
         }
         return true;
       };
-      const playSource = (src: string) => {
+      const playSource = (src: string, fallback?: ArrayBuffer | Blob) => {
+        let sourceFailed = false;
+        const isCurrentSource = () => !sourceFailed && isCurrentCandidate();
+        const handleSourceError = async () => {
+          if (!isCurrentSource()) return;
+          // A failed load may both dispatch an error and reject the play promise.
+          sourceFailed = true;
+          if (!candidateStarted && fallback) {
+            try {
+              const buffer = fallback instanceof Blob ? await fallback.arrayBuffer() : fallback;
+              if (isCurrentCandidate()) {
+                playSource(`data:audio/mpeg;base64,${bytesToBase64(new Uint8Array(buffer))}`);
+              }
+              return;
+            } catch {
+              // Continue to the next candidate if the fallback cannot be prepared.
+            }
+          }
+          advance(false);
+        };
+
         stopWatchdog();
-        pauseElement();
+        detachHandlers();
+        el.loop = false;
         el.src = src;
+        el.load?.();
         applyPlaybackRate(el, opts.rate);
         el.onplaying = () => {
-          if (!isCurrentCandidate()) return;
+          if (!isCurrentSource()) return;
           stopWatchdog();
           sharedAudioUnlocked = true;
           applyPlaybackRate(el, opts.rate);
           if (!candidateStarted) {
             candidateStarted = true;
             candidateStart = performance.now();
+            syncNavigatorMediaSession('playing', opts.title);
           }
           if (!sequenceStarted) {
             sequenceStarted = true;
@@ -1485,11 +1579,13 @@ function playIosAudioSequence(
           stopInterval();
           interval = setInterval(reportCurrentTime, 90);
         };
-        el.onended = () => advance(true);
-        el.onerror = () => advance(false);
+        el.onended = () => {
+          if (isCurrentSource()) advance(true);
+        };
+        el.onerror = () => void handleSourceError();
         el.onpause = () => {
           // Replacing a source can queue a pause event for the previous clip.
-          if (!candidateStarted || !isCurrentCandidate() || el.ended) return;
+          if (!candidateStarted || !isCurrentSource() || el.ended) return;
           candidateDone = true;
           opts.onError('interrupted', 'Audio playback was paused by the system.');
           settle('cancelled');
@@ -1497,7 +1593,7 @@ function playIosAudioSequence(
         watchdog = setTimeout(() => advance(false), IOS_MEDIA_LOAD_TIMEOUT_MS);
 
         const handlePlayFailure = (err: unknown) => {
-          if (!blockPlayback(err)) advance(false);
+          if (isCurrentSource() && !blockPlayback(err)) void handleSourceError();
         };
         try {
           el.play()?.catch(handlePlayFailure);
@@ -1517,17 +1613,19 @@ function playIosAudioSequence(
         return;
       }
 
-      const cachedUrl = ttsBlobUrlCache.get(current.src);
-      if (cachedUrl !== undefined) {
+      const cachedBlob = ttsBlobUrlCache.get(current.src);
+      if (cachedBlob) {
         ttsBlobUrlCache.delete(current.src);
-        ttsBlobUrlCache.set(current.src, cachedUrl);
-        playSource(cachedUrl);
+        ttsBlobUrlCache.set(current.src, cachedBlob);
+        const fallback = cachedBlob.blob.size <= MAX_TTS_DATA_URL_BYTES ? cachedBlob.blob : undefined;
+        playSource(cachedBlob.url, fallback);
         return;
       }
 
       let primePromise: Promise<void> | undefined;
       if (!sharedAudioUnlocked) {
         // Start the shared element while the initiating gesture is still active.
+        el.loop = true;
         el.src = createSilentWavDataUri();
         try {
           primePromise = Promise.resolve(el.play()).then(
@@ -1575,27 +1673,28 @@ function playIosAudioSequence(
         }
 
         activeFetchController = null;
-        let blobUrl: string;
+        let entry: TtsBlob;
         try {
-          blobUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/mpeg' }));
+          const blob = new Blob([buffer], { type: 'audio/mpeg' });
+          entry = { url: URL.createObjectURL(blob), blob };
         } catch {
           advance(false);
           return;
         }
         if (response?.headers?.get?.('x-tts-cacheable') === '0') {
-          ephemeralBlobUrl = blobUrl;
+          ephemeralBlob = entry;
         } else {
-          ttsBlobUrlCache.set(current.src, blobUrl);
+          ttsBlobUrlCache.set(current.src, entry);
           if (ttsBlobUrlCache.size > MAX_TTS_BLOB_CACHE) {
             const oldest = ttsBlobUrlCache.entries().next().value;
             if (oldest) {
               const [url, evictedBlob] = oldest;
               ttsBlobUrlCache.delete(url);
-              URL.revokeObjectURL(evictedBlob);
+              URL.revokeObjectURL(evictedBlob.url);
             }
           }
         }
-        playSource(blobUrl);
+        playSource(entry.url, buffer.byteLength <= MAX_TTS_DATA_URL_BYTES ? buffer : undefined);
       };
       void fetchTts();
     };
@@ -1696,9 +1795,11 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
         el.onended = null;
         el.onerror = null;
         el.onpause = null;
-        configurePlaybackAudioSession('playback');
+        if (!sharedAudioUnlocked) reassertPlaybackAudioSession();
+        else configurePlaybackAudioSession('playback');
         applyPlaybackElementProps(el);
         el.src = src;
+        el.load?.();
         applyPlaybackRate(el, rate);
         activeAudioEl = el;
         activeOnError = handleError;
@@ -1727,6 +1828,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
             activeAudioEl = null;
             activeCleanup = null;
             activeOnError = null;
+            syncNavigatorMediaSession('none');
           }
           resolve(ok);
         };
@@ -1741,6 +1843,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
           sharedAudioUnlocked = true;
           applyPlaybackRate(el, rate);
           baseFailureCounts.set(baseUrl, 0);
+          syncNavigatorMediaSession('playing', text);
           onStart?.();
           if (done || activeToken !== token) return;
           stopFallback();
@@ -1810,6 +1913,7 @@ export async function playMandarinAudio(options: PlayMandarinAudioOptions): Prom
     const sequenceOptions = {
       rate,
       token,
+      title: text,
       strictCompleteWord,
       onStart,
       onCharProgress: reportCharProgress,

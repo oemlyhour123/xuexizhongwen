@@ -1,5 +1,8 @@
+import { useEffect, useRef } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
+
+const FOREGROUND_UPDATE_INTERVAL_MS = 60_000;
 
 interface PwaUpdateBannerProps {
   /** Lift the banner above the Reader's floating audio pill so neither covers the other. */
@@ -7,10 +10,38 @@ interface PwaUpdateBannerProps {
 }
 
 export function PwaUpdateBanner({ hasBottomPill = false }: PwaUpdateBannerProps) {
+  const registrationRef = useRef<ServiceWorkerRegistration | undefined>(undefined);
+  const lastUpdateAt = useRef<number | null>(null);
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
-  } = useRegisterSW();
+  } = useRegisterSW({
+    onRegisteredSW(_swUrl, registration) {
+      registrationRef.current = registration;
+    },
+  });
+
+  useEffect(() => {
+    const checkForUpdate = () => {
+      const registration = registrationRef.current;
+      if (!registration) return;
+      const now = Date.now();
+      if (lastUpdateAt.current !== null && now - lastUpdateAt.current < FOREGROUND_UPDATE_INTERVAL_MS) {
+        return;
+      }
+      lastUpdateAt.current = now;
+      void registration.update().catch(() => {});
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', checkForUpdate);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', checkForUpdate);
+    };
+  }, []);
 
   if (!needRefresh) return null;
 
