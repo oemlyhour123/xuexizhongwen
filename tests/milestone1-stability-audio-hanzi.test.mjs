@@ -10,7 +10,14 @@ import {
   gradeWritingRecord,
   promoteCardToKnownPreservingSchedule,
 } from '../src/lib/fsrs.ts';
-import { commitReviewGrade, db, getTrackRevisionFingerprint, recordHanziDrillStage } from '../src/lib/db.ts';
+import {
+  commitReviewGrade,
+  db,
+  DEFAULT_SETTINGS,
+  getTrackRevisionFingerprint,
+  migrateOrphanLexemeRecords,
+  recordHanziDrillStage,
+} from '../src/lib/db.ts';
 import {
   advanceReviewSession,
   createReviewSession,
@@ -527,6 +534,29 @@ test('1B: unsuitable examples fall back to meaning-pick and 漂亮 stays sentenc
   assert.equal(tinyPool.mode, 'reveal-only');
   assert.equal(tinyPool.options.length, 0);
   assert.equal(tinyPool.answerWord, pretty.word);
+});
+
+test('1B: the unrevealed 漂亮 cloze renders all four choices without the translation, readings or glosses', async () => {
+  const { runnerImport } = await import('vite');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { module: { ReviewPage } } = await runnerImport('./src/pages/ReviewPage.tsx', {
+    oxc: { jsx: { runtime: 'automatic' } },
+  });
+  const entry = LEXEME_MAP.get('w-piaoliang');
+  const html = renderToStaticMarkup(createElement(ReviewPage, {
+    records: [createInitialRecord(entry.lexemeId, new Date(Date.now() - 1000), 'cloze')],
+    queueInfo: { reviewedTodayCount: 0 },
+    settings: DEFAULT_SETTINGS,
+  }));
+  assert.ok(html.includes('我想买一个这么____的书包。'));
+  assert.ok(!html.includes(entry.exampleEnglish));
+  assert.doesNotMatch(html, /pretty|beautiful/i);
+  for (const { word, pinyin, gloss } of buildClozeChoices(entry).options) {
+    assert.ok(html.includes(word), word);
+    assert.ok(!html.includes(pinyin), pinyin);
+    assert.ok(!html.includes(gloss), gloss);
+  }
 });
 
 test('1B: cloze Check is assessed while Show answer/Space is an unassessed reveal', () => {
@@ -1326,6 +1356,12 @@ test('1D: multi-device sync merges drill stamps monotonically and reconciles log
   assert.equal(both.hanziDrill.traceAt, '2026-02-01T10:00:00.000Z');
   assert.equal(both.hanziDrill.masteredAt, '2026-02-01T10:02:00.000Z');
 
+  // Later recognition practice on a partial record does not imply a legacy promotion.
+  const mergedAt = new Date('2026-02-03T10:00:00.000Z');
+  const [newlyPromoted] = reconcileHanziDrillFromLogs([both], [], mergedAt);
+  assert.equal(newlyPromoted.hanziDrill.knownPromotedAt, mergedAt.toISOString());
+  assert.equal(newlyPromoted.fsrsCard.stability, 14);
+
   // Snapshot merge reconciles record.hanziDrill from append-only logs on another device.
   const localSnapshot = {
     studyRecords: [deviceA],
@@ -1362,6 +1398,28 @@ test('1D: multi-device sync merges drill stamps monotonically and reconciles log
   assert.equal(mergedAgain.studyRecords[0].hanziDrill.knownPromotedAt, snapshot.studyRecords[0].hanziDrill.knownPromotedAt);
 });
 
+test('1D: merging an imported alias completes a partial drill before the next sync', async (t) => {
+  const now = new Date('2026-03-01T10:00:00Z');
+  const canonical = gradeRecord(createInitialRecord('p-你', now, 'recognize'), Rating.Good, now, 0.88).updated;
+  const { records } = stubReviewTransaction(t, [
+    { ...canonical, hanziDrill: { traceAt: '2026-02-01T10:00:00Z', ghostAt: '2026-02-01T10:01:00Z' } },
+    { ...createInitialRecord('c-你', now, 'recognize'), hanziDrill: { recallAt: '2026-02-01T10:02:00Z' } },
+  ]);
+  t.mock.method(db.settings, 'get', async () => undefined);
+  t.mock.method(db.settings, 'put', async () => {});
+  t.mock.method(db.studyRecords, 'toArray', async () => [...records.values()]);
+  t.mock.method(db.studyRecords, 'delete', async (id) => records.delete(id));
+
+  assert.equal((await migrateOrphanLexemeRecords()).mergedAliases, 1);
+  assert.deepEqual([...records.keys()], ['p-你']);
+  const promoted = records.get('p-你');
+  assert.equal(promoted.fsrsCard.stability, 14);
+  assert.ok(promoted.hanziDrill.knownPromotedAt);
+  const [synced] = reconcileHanziDrillFromLogs(mergeStudyRecords([promoted], [canonical]), []);
+  assert.equal(synced.hanziDrill.knownPromotedAt, promoted.hanziDrill.knownPromotedAt);
+  assert.equal(synced.fsrsCard.due.getTime(), promoted.fsrsCard.due.getTime());
+});
+
 test('1D: a lapsed card is never re-promoted from stage logs or replay', () => {
   const now = new Date('2026-03-01T10:00:00.000Z');
   const lapsedCard = {
@@ -1389,7 +1447,7 @@ test('1D: a lapsed card is never re-promoted from stage logs or replay', () => {
     { lexemeId: makeHanziStageLogKey('c-行', 'ghost'), timestamp: '2026-02-01T10:01:00.000Z' },
     { lexemeId: makeHanziStageLogKey('c-行', 'recall'), timestamp: '2026-02-01T10:02:00.000Z' },
   ];
-  const [reconciled] = reconcileHanziDrillFromLogs([lapsedRecord], logs);
+  const [reconciled] = reconcileHanziDrillFromLogs(mergeStudyRecords([lapsedRecord], []), logs);
   assert.equal(reconciled.fsrsCard, lapsedCard, 'recognition card must stay lapsed');
   assert.equal(reconciled.fsrsCard.state, State.Relearning);
   assert.equal(reconciled.fsrsCard.stability, 0.2);

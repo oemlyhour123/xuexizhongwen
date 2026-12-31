@@ -1590,7 +1590,7 @@ export function ReviewPage({
       <div className="space-y-4">
         <div className="text-center space-y-1.5">
           {promptBlock}
-          {isSentenceCloze && clozeChoiceSet.translation && (
+          {revealed && isSentenceCloze && clozeChoiceSet.translation && (
             <p className="text-sm text-[var(--ink-muted)] max-w-md mx-auto">{clozeChoiceSet.translation}</p>
           )}
         </div>
@@ -2200,7 +2200,7 @@ export function ReviewPage({
               {renderClozeExercise()}
               {settings.reviewShowVisuals && clozeChoiceSet?.isSentenceCloze && (
                 <div className="flex justify-center pt-1">
-                  <WordVisualCard {...visualCueProps} gloss={recallGloss} hideWordText className="w-full max-w-sm" />
+                  <WordVisualCard {...visualCueProps} gloss={recallGloss} hideWordText hideEnglishLabel={!revealed} className="w-full max-w-sm" />
                 </div>
               )}
             </section>

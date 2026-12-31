@@ -487,6 +487,14 @@ export async function resetLocalLearnerDataForAccountSwitch(): Promise<void> {
   clearPreRestoreSnapshot();
 }
 
+function reviveImportedStudyRecord(record: StudyRecord): StudyRecord {
+  return preserveLegacyHanziPromotion({
+    ...record,
+    fsrsCard: reviveFsrsCard(record.fsrsCard),
+    ...(record.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(record.writingFsrsCard) } : {}),
+  });
+}
+
 export interface CloudAccountSnapshotInput {
   studyRecords: StudyRecord[];
   prereqStatus: PrereqStatusRecord[];
@@ -522,11 +530,7 @@ export async function replaceLocalAccountSnapshotFromCloud(
   assertCurrent();
 
   const revivedRecords = reconcileHanziDrillFromLogs(
-    remoteSnapshot.studyRecords.map((r) => ({
-      ...r,
-      fsrsCard: reviveFsrsCard(r.fsrsCard),
-      ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
-    })),
+    remoteSnapshot.studyRecords.map(reviveImportedStudyRecord),
     remoteSnapshot.reviewLogs
   );
 
@@ -690,8 +694,10 @@ export async function migrateOrphanLexemeRecords(): Promise<{
         const existingCanonical = await db.studyRecords.get(canonical);
         const remapped: StudyRecord = { ...rec, lexemeId: canonical, quarantined: false };
         if (existingCanonical) {
-          const [merged] = mergeStudyRecords([existingCanonical], [remapped]);
-          await db.studyRecords.put(merged);
+          // Combining aliases can complete a drill for the first time, just like device sync.
+          const merged = mergeStudyRecords([existingCanonical], [remapped]);
+          const [reconciled] = reconcileHanziDrillFromLogs(merged, []);
+          await db.studyRecords.put(reconciled);
         } else {
           await db.studyRecords.put(remapped);
         }
@@ -1552,11 +1558,7 @@ export async function importBackupJson(
       )
     : null;
   const revivedRecords: StudyRecord[] = reconcileHanziDrillFromLogs(
-    studyRecords.map((r) => ({
-      ...r,
-      fsrsCard: reviveFsrsCard(r.fsrsCard),
-      ...(r.writingFsrsCard ? { writingFsrsCard: reviveFsrsCard(r.writingFsrsCard) } : {}),
-    })),
+    studyRecords.map(reviveImportedStudyRecord),
     (parsed.reviewLogs ?? []) as ReviewLogEntry[]
   );
 

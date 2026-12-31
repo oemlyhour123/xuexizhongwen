@@ -165,6 +165,7 @@ export function mergeStudyRecords(
 
 /**
  * Reconciles durable stage evidence and records the first Known promotion after a merge/import.
+ * Normalize legacy promotion stamps on input records before combining stages.
  */
 export function reconcileHanziDrillFromLogs(
   records: readonly StudyRecord[],
@@ -179,8 +180,7 @@ export function reconcileHanziDrillFromLogs(
     if (logs) logs.push(log);
     else stageLogs.set(stage.lexemeId, [log]);
   }
-  return records.map((original) => {
-    const record = preserveLegacyHanziPromotion(original);
+  return records.map((record) => {
     const derived = deriveHanziDrillProgress(record.lexemeId, stageLogs.get(record.lexemeId), record);
     if (shouldPromoteHanziDrill(derived)) return promoteCompletedHanziDrill(record, derived, now);
     const current = record.hanziDrill;
